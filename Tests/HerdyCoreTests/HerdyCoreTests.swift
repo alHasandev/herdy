@@ -613,7 +613,9 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertTrue(caddyfile.contains("http://:18401 {\n    bind 127.0.0.1"))
         XCTAssertTrue(caddyfile.contains("header_up Host 127.0.0.1:4100"))
         XCTAssertTrue(caddyfile.contains("http://:18402 {\n    bind 127.0.0.1"))
-        XCTAssertFalse(caddyfile.contains("header_up Host 127.0.0.1:4101"))
+        XCTAssertTrue(caddyfile.contains("header_up Host 127.0.0.1:4101"))
+        XCTAssertTrue(caddyfile.contains("https://web.test {\n    tls internal\n    encode gzip zstd\n    reverse_proxy 127.0.0.1:4100\n"))
+        XCTAssertTrue(caddyfile.contains("https://next.test {\n    tls internal\n    encode gzip zstd\n    reverse_proxy 127.0.0.1:4101\n"))
     }
 
     func testRuntimeManagerParsingRecipesAndDefaults() throws {

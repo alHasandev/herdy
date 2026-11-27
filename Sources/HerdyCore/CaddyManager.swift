@@ -146,7 +146,7 @@ public final class CaddyManager {
             lines.append("    file_server")
         } else if let port = site.port {
             lines.append("    encode gzip zstd")
-            if forExposeBridge && site.runtime == .vite {
+            if forExposeBridge {
                 lines.append("    reverse_proxy 127.0.0.1:\(port) {")
                 lines.append("        header_up Host 127.0.0.1:\(port)")
                 lines.append("    }")
