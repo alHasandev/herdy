@@ -16,9 +16,12 @@ struct MainDashboardView: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 8) {
+                    let activeSvcCount = viewModel.serviceStates.values.filter(\.isRunning).count
                     StatusDotRow(label: "Caddy Proxy", active: viewModel.caddyRunning, detail: ":\(viewModel.config.httpsPort)")
                     StatusDotRow(label: "Wildcard DNS", active: viewModel.dnsRunning, detail: "*.\(viewModel.config.tld)")
                     StatusDotRow(label: "PHP-FPM Pools", active: !viewModel.activeFPMPools.isEmpty, detail: "\(viewModel.activeFPMPools.count) active")
+                    StatusDotRow(label: "Managed Services", active: activeSvcCount > 0, detail: "\(activeSvcCount)/\(viewModel.managedServices.count)")
+                    StatusDotRow(label: "Active Shares", active: !viewModel.exposeSessions.isEmpty, detail: "\(viewModel.exposeSessions.count)")
 
                     Button {
                         viewModel.toggleAllServices()
@@ -73,8 +76,12 @@ struct MainDashboardView: View {
                         PHPView(viewModel: viewModel)
                     case .services:
                         ServicesView(viewModel: viewModel)
+                    case .expose:
+                        ExposeView(viewModel: viewModel)
                     case .logs:
                         LogsView(viewModel: viewModel)
+                    case .infrastructure:
+                        InfrastructureView(viewModel: viewModel)
                     case .settings:
                         SettingsView(viewModel: viewModel)
                     }

@@ -113,6 +113,8 @@ struct MenuBarView: View {
     private var statusSubtitle: String {
         let caddy = viewModel.caddyRunning ? "Proxy On" : "Proxy Off"
         let dns = viewModel.dnsRunning ? "DNS On" : "DNS Off"
-        return "\(caddy) · \(dns) · \(viewModel.sites.count) sites"
+        let runningServices = viewModel.serviceStates.values.filter(\.isRunning).count
+        let shares = viewModel.exposeSessions.count
+        return "\(caddy) · \(dns) · \(runningServices) svc · \(shares) shared"
     }
 }

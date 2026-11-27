@@ -120,6 +120,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
     public var documentRoot: String?
     public var autoStart: Bool?
     public var env: [String: String]?
+    public var logFiles: [String]?
 
     public init(
         domain: String? = nil,
@@ -129,7 +130,8 @@ public struct SiteOverride: Codable, Equatable, Sendable {
         port: Int? = nil,
         documentRoot: String? = nil,
         autoStart: Bool? = nil,
-        env: [String: String]? = nil
+        env: [String: String]? = nil,
+        logFiles: [String]? = nil
     ) {
         self.domain = domain
         self.https = https
@@ -139,6 +141,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
         self.documentRoot = documentRoot
         self.autoStart = autoStart
         self.env = env
+        self.logFiles = logFiles
     }
 
     public var isEmpty: Bool {
@@ -149,7 +152,8 @@ public struct SiteOverride: Codable, Equatable, Sendable {
             port == nil &&
             documentRoot == nil &&
             autoStart == nil &&
-            (env == nil || env?.isEmpty == true)
+            (env == nil || env?.isEmpty == true) &&
+            (logFiles == nil || logFiles?.isEmpty == true)
     }
 }
 
@@ -165,6 +169,24 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
     public var caddyAdminPort: Int
     public var baseProxyPort: Int
     public var caddyBinaryPath: String?
+    public var managedServices: [ManagedServiceInstance]
+    public var cloudflareTunnelToken: String?
+
+    enum CodingKeys: String, CodingKey {
+        case tld
+        case parkedPaths
+        case linkedSites
+        case siteOverrides
+        case globalPHPVersion
+        case httpPort
+        case httpsPort
+        case dnsPort
+        case caddyAdminPort
+        case baseProxyPort
+        case caddyBinaryPath
+        case managedServices
+        case cloudflareTunnelToken
+    }
 
     public init(
         tld: String = "test",
@@ -177,7 +199,9 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         dnsPort: Int = 10053,
         caddyAdminPort: Int = 2019,
         baseProxyPort: Int = 4100,
-        caddyBinaryPath: String? = nil
+        caddyBinaryPath: String? = nil,
+        managedServices: [ManagedServiceInstance] = [],
+        cloudflareTunnelToken: String? = nil
     ) {
         self.tld = tld
         self.parkedPaths = parkedPaths
@@ -190,6 +214,25 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         self.caddyAdminPort = caddyAdminPort
         self.baseProxyPort = baseProxyPort
         self.caddyBinaryPath = caddyBinaryPath
+        self.managedServices = managedServices
+        self.cloudflareTunnelToken = cloudflareTunnelToken
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.tld = try container.decodeIfPresent(String.self, forKey: .tld) ?? "test"
+        self.parkedPaths = try container.decodeIfPresent([String].self, forKey: .parkedPaths) ?? []
+        self.linkedSites = try container.decodeIfPresent([String: String].self, forKey: .linkedSites) ?? [:]
+        self.siteOverrides = try container.decodeIfPresent([String: SiteOverride].self, forKey: .siteOverrides) ?? [:]
+        self.globalPHPVersion = try container.decodeIfPresent(String.self, forKey: .globalPHPVersion)
+        self.httpPort = try container.decodeIfPresent(Int.self, forKey: .httpPort) ?? 80
+        self.httpsPort = try container.decodeIfPresent(Int.self, forKey: .httpsPort) ?? 443
+        self.dnsPort = try container.decodeIfPresent(Int.self, forKey: .dnsPort) ?? 10053
+        self.caddyAdminPort = try container.decodeIfPresent(Int.self, forKey: .caddyAdminPort) ?? 2019
+        self.baseProxyPort = try container.decodeIfPresent(Int.self, forKey: .baseProxyPort) ?? 4100
+        self.caddyBinaryPath = try container.decodeIfPresent(String.self, forKey: .caddyBinaryPath)
+        self.managedServices = try container.decodeIfPresent([ManagedServiceInstance].self, forKey: .managedServices) ?? []
+        self.cloudflareTunnelToken = try container.decodeIfPresent(String.self, forKey: .cloudflareTunnelToken)
     }
 }
 
@@ -208,6 +251,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
     public let hasHerdyToml: Bool
     public let autoStart: Bool
     public let env: [String: String]
+    public let logFiles: [String]
 
     public init(
         id: String,
@@ -223,7 +267,8 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
         isLinked: Bool = false,
         hasHerdyToml: Bool = false,
         autoStart: Bool = false,
-        env: [String: String] = [:]
+        env: [String: String] = [:],
+        logFiles: [String] = []
     ) {
         self.id = id
         self.name = name
@@ -239,6 +284,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
         self.hasHerdyToml = hasHerdyToml
         self.autoStart = autoStart
         self.env = env
+        self.logFiles = logFiles
     }
 
     public func urlString(httpPort: Int = 80, httpsPort: Int = 443) -> String {
@@ -390,5 +436,295 @@ public struct EnvironmentDiagnostics: Equatable, Sendable {
 
     public var hasBlockingPortConflict: Bool {
         httpPortConflict != nil || httpsPortConflict != nil
+    }
+}
+
+// MARK: - Managed Services
+
+public enum ManagedServiceCategory: String, Codable, CaseIterable, Sendable {
+    case database
+    case cacheQueue
+    case broadcasting
+    case search
+    case storage
+
+    public var displayName: String {
+        switch self {
+        case .database: return "Database"
+        case .cacheQueue: return "Cache & Queue"
+        case .broadcasting: return "Broadcasting"
+        case .search: return "Search"
+        case .storage: return "Storage (S3)"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .database: return "cylinder.split.1x2.fill"
+        case .cacheQueue: return "memorychip.fill"
+        case .broadcasting: return "antenna.radiowaves.left.and.right"
+        case .search: return "magnifyingglass.circle.fill"
+        case .storage: return "externaldrive.fill"
+        }
+    }
+}
+
+public enum ManagedServiceType: String, Codable, CaseIterable, Identifiable, Sendable {
+    case mysql
+    case postgresql
+    case redis
+    case reverb
+    case centrifugo
+    case meilisearch
+    case typesense
+    case minio
+    case rustfs
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .mysql: return "MySQL"
+        case .postgresql: return "PostgreSQL"
+        case .redis: return "Redis"
+        case .reverb: return "Laravel Reverb"
+        case .centrifugo: return "Centrifugo"
+        case .meilisearch: return "Meilisearch"
+        case .typesense: return "Typesense"
+        case .minio: return "MinIO"
+        case .rustfs: return "RustFS"
+        }
+    }
+
+    public var category: ManagedServiceCategory {
+        switch self {
+        case .mysql, .postgresql: return .database
+        case .redis: return .cacheQueue
+        case .reverb, .centrifugo: return .broadcasting
+        case .meilisearch, .typesense: return .search
+        case .minio, .rustfs: return .storage
+        }
+    }
+
+    public var defaultPort: Int {
+        switch self {
+        case .mysql: return 3306
+        case .postgresql: return 5432
+        case .redis: return 6379
+        case .reverb: return 8081
+        case .centrifugo: return 8000
+        case .meilisearch: return 7700
+        case .typesense: return 8108
+        case .minio: return 9000
+        case .rustfs: return 9002
+        }
+    }
+
+    public var defaultConsolePort: Int? {
+        switch self {
+        case .minio: return 9001
+        case .rustfs: return 9003
+        default: return nil
+        }
+    }
+
+    public var symbolName: String {
+        category.symbolName
+    }
+}
+
+public struct ManagedServiceInstance: Identifiable, Codable, Equatable, Sendable {
+    public let id: String
+    public var type: ManagedServiceType
+    public var name: String
+    public var version: String?
+    public var port: Int
+    public var consolePort: Int?
+    public var autoStart: Bool
+    public var linkedSiteID: String?
+    public var reverbMode: String?
+    public var settings: [String: String]
+
+    public init(
+        id: String,
+        type: ManagedServiceType,
+        name: String,
+        version: String? = nil,
+        port: Int,
+        consolePort: Int? = nil,
+        autoStart: Bool = false,
+        linkedSiteID: String? = nil,
+        reverbMode: String? = nil,
+        settings: [String: String] = [:]
+    ) {
+        self.id = id
+        self.type = type
+        self.name = name
+        self.version = version
+        self.port = port
+        self.consolePort = consolePort
+        self.autoStart = autoStart
+        self.linkedSiteID = linkedSiteID
+        self.reverbMode = reverbMode
+        self.settings = settings
+    }
+}
+
+// MARK: - Expose (Cloudflare & Tailscale)
+
+public enum ExposeProvider: String, Codable, CaseIterable, Identifiable, Sendable {
+    case cloudflareQuick
+    case cloudflareNamed
+    case tailscaleServe
+    case tailscaleFunnel
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .cloudflareQuick: return "Cloudflare Quick Tunnel"
+        case .cloudflareNamed: return "Cloudflare Named Tunnel"
+        case .tailscaleServe: return "Tailscale Serve (Private)"
+        case .tailscaleFunnel: return "Tailscale Funnel (Public)"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .cloudflareQuick: return "Cloudflare"
+        case .cloudflareNamed: return "Cloudflare Named"
+        case .tailscaleServe: return "Tailscale Private"
+        case .tailscaleFunnel: return "Tailscale Public"
+        }
+    }
+
+    public var isTailscale: Bool {
+        self == .tailscaleServe || self == .tailscaleFunnel
+    }
+}
+
+public struct ExposeBridgeRoute: Equatable, Sendable {
+    public let id: String
+    public let site: DetectedSite
+    public let bridgePort: Int
+
+    public init(id: String, site: DetectedSite, bridgePort: Int) {
+        self.id = id
+        self.site = site
+        self.bridgePort = bridgePort
+    }
+}
+
+public struct ExposeSession: Identifiable, Equatable, Sendable {
+    public let id: String
+    public let siteID: String
+    public let siteDomain: String
+    public let provider: ExposeProvider
+    public var publicURL: String?
+    public var state: ProcessState
+    public let tailscalePort: Int?
+    public let bridgePort: Int?
+    public let startedAt: Date
+
+    public init(
+        id: String,
+        siteID: String,
+        siteDomain: String,
+        provider: ExposeProvider,
+        publicURL: String? = nil,
+        state: ProcessState = .starting,
+        tailscalePort: Int? = nil,
+        bridgePort: Int? = nil,
+        startedAt: Date = Date()
+    ) {
+        self.id = id
+        self.siteID = siteID
+        self.siteDomain = siteDomain
+        self.provider = provider
+        self.publicURL = publicURL
+        self.state = state
+        self.tailscalePort = tailscalePort
+        self.bridgePort = bridgePort
+        self.startedAt = startedAt
+    }
+}
+
+public struct TailscaleStatus: Equatable, Sendable {
+    public let installed: Bool
+    public let running: Bool
+    public let dnsName: String?
+    public let tailnetName: String?
+    public let detail: String
+
+    public init(
+        installed: Bool,
+        running: Bool,
+        dnsName: String? = nil,
+        tailnetName: String? = nil,
+        detail: String
+    ) {
+        self.installed = installed
+        self.running = running
+        self.dnsName = dnsName
+        self.tailnetName = tailnetName
+        self.detail = detail
+    }
+}
+
+// MARK: - Structured Logs
+
+public enum LogSeverity: String, CaseIterable, Sendable {
+    case debug
+    case info
+    case warning
+    case error
+    case critical
+    case raw
+
+    public var displayName: String {
+        rawValue.uppercased()
+    }
+}
+
+public struct DiscoveredLogFile: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { path }
+    public let name: String
+    public let sourceLabel: String
+    public let path: String
+    public let sizeBytes: Int64
+
+    public init(name: String, sourceLabel: String, path: String, sizeBytes: Int64) {
+        self.name = name
+        self.sourceLabel = sourceLabel
+        self.path = path
+        self.sizeBytes = sizeBytes
+    }
+}
+
+public struct ParsedLogEntry: Identifiable, Equatable, Sendable {
+    public let id: UUID
+    public let timestamp: String?
+    public let source: String
+    public let level: LogSeverity
+    public let summary: String
+    public let details: String?
+    public let filePath: String?
+
+    public init(
+        id: UUID = UUID(),
+        timestamp: String? = nil,
+        source: String,
+        level: LogSeverity,
+        summary: String,
+        details: String? = nil,
+        filePath: String? = nil
+    ) {
+        self.id = id
+        self.timestamp = timestamp
+        self.source = source
+        self.level = level
+        self.summary = summary
+        self.details = details
+        self.filePath = filePath
     }
 }

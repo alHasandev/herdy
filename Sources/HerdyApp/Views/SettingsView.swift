@@ -10,6 +10,7 @@ struct SettingsView: View {
     @State private var httpPortInput: String = ""
     @State private var httpsPortInput: String = ""
     @State private var caddyPathInput: String = ""
+    @State private var cloudflareTokenInput: String = ""
 
     var body: some View {
         ScrollView {
@@ -70,6 +71,7 @@ struct SettingsView: View {
                         }
 
                         LabeledField(title: "Caddy Binary Override (optional)", text: $caddyPathInput)
+                        LabeledField(title: "Cloudflare Named Tunnel Token (optional)", text: $cloudflareTokenInput)
 
                         HStack {
                             Spacer()
@@ -79,7 +81,8 @@ struct SettingsView: View {
                                     dnsPort: Int(dnsPortInput) ?? 10053,
                                     httpPort: Int(httpPortInput) ?? 80,
                                     httpsPort: Int(httpsPortInput) ?? 443,
-                                    caddyPath: caddyPathInput
+                                    caddyPath: caddyPathInput,
+                                    cloudflareToken: cloudflareTokenInput
                                 )
                             }
                             .buttonStyle(.borderedProminent)
@@ -123,6 +126,7 @@ struct SettingsView: View {
         httpPortInput = String(viewModel.config.httpPort)
         httpsPortInput = String(viewModel.config.httpsPort)
         caddyPathInput = viewModel.config.caddyBinaryPath ?? ""
+        cloudflareTokenInput = viewModel.config.cloudflareTunnelToken ?? ""
     }
 
     private func pickDirectory(completion: @escaping (String) -> Void) {

@@ -51,6 +51,8 @@ public enum HerdyTomlParser {
                 result.documentRoot = unquote(rawValue)
             case "auto_start", "autoStart":
                 if let b = parseBool(rawValue) { result.autoStart = b }
+            case "log_files", "logFiles":
+                result.logFiles = parseStringList(rawValue)
             default:
                 break
             }
@@ -115,6 +117,20 @@ public enum HerdyTomlParser {
         case "false", "0", "no": return false
         default: return nil
         }
+    }
+
+    private static func parseStringList(_ value: String) -> [String] {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inner: String
+        if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") {
+            inner = String(trimmed.dropFirst().dropLast())
+        } else {
+            inner = trimmed
+        }
+        return inner
+            .split(separator: ",")
+            .map { unquote(String($0)) }
+            .filter { !$0.isEmpty }
     }
 }
 

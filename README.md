@@ -7,6 +7,9 @@ Native macOS desktop app (SwiftUI + Menu Bar) and CLI (`herdy`) for **zero-confi
 - **Zero-config PHP & Laravel**: Auto-detects Laravel, Symfony, WordPress, and plain PHP projects inside parked directories; manages isolated on-demand `php-fpm` Unix sockets per PHP version (`8.1`, `8.2`, `8.4`, etc.) with per-site PHP version switching.
 - **Auto-HTTPS (`https://<site>.test`)**: Generates a Caddyfile using Caddy's built-in `tls internal` local CA and live-reloads via Caddy's Admin API without restarting processes.
 - **Polyglot Dev Server Supervisor**: Auto-detects and supervises Vite, Next.js, Nuxt, Astro, Bun, Node.js, Django, FastAPI/Uvicorn, Flask, Rust (`cargo run`), Trunk, Leptos, and Static HTML, assigning deterministic upstream ports and proxying them behind `https://<site>.test`.
+- **Managed Services (1-Click)**: Isolated multi-instance lifecycle & `.env` snippets for **MySQL**, **PostgreSQL**, **Redis**, **Laravel Reverb** (project-linked & standalone), **Centrifugo**, **Meilisearch**, **Typesense**, **MinIO**, and **RustFS**.
+- **Logs Hub**: Unified viewer for live process output and auto-discovered application log files (`storage/logs/*.log`, `php-fpm-*.log`, custom `log_files` in `herdy.toml`) with Laravel/Monolog parsing, severity filters, and stack traces.
+- **Expose (Site Sharing)**: Share any local site via **Cloudflare Tunnel** (`cloudflared` Quick/Named Tunnel) or **Tailscale** (`serve` private / `funnel` public) with QR code support for mobile testing.
 - **Embedded Wildcard DNS (`*.test`)**: Built-in RFC 1035 UDP DNS responder (`127.0.0.1:10053`) implemented directly with Apple `Network.framework`.
 - **Coexistence Mode**: Detects port conflicts on `80/443` (e.g., if Laravel Herd is currently running) and lets you switch to `8080/8443` in one click.
 - **Per-Project `herdy.toml` Overrides**: Optional config file inside any project folder.
@@ -92,12 +95,21 @@ herdy php isolate 8.2 my-legacy-laravel
 herdy secure my-site
 herdy ports coexist   # switch to 8080/8443 if port 80/443 is busy
 herdy doctor
+herdy service list
+herdy service add mysql
+herdy service add postgresql --version 16
+herdy service add redis
+herdy service add rustfs
+herdy service env redis-6379
+herdy logs my-laravel
+herdy expose my-laravel --provider cloudflare
+herdy expose my-laravel --provider tailscale-serve
 herdy serve
 ```
 
 ## `herdy.toml` Example
 
-Place an optional `herdy.toml` in any project root to customize domain, command, port, or environment variables:
+Place an optional `herdy.toml` in any project root to customize domain, command, port, log files, or environment variables:
 
 ```toml
 domain = "api.myapp.test"
@@ -105,6 +117,7 @@ https = true
 command = "bun run --hot src/server.ts"
 port = 4321
 auto_start = true
+log_files = ["logs/app.log", "storage/logs/worker.log"]
 
 [env]
 NODE_ENV = "development"

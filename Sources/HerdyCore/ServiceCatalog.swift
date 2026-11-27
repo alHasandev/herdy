@@ -1,0 +1,421 @@
+import Foundation
+
+public enum ServiceInstallStrategy: Equatable, Sendable {
+    case homebrew(formula: String, tap: String?)
+    case githubRelease(repo: String, binaryName: String)
+    case composerReverb
+}
+
+public struct ServiceBinaryVersion: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { "\(version):\(executablePath)" }
+    public let version: String
+    public let executablePath: String
+    public let binDir: String
+    public let source: String
+
+    public init(version: String, executablePath: String, binDir: String, source: String) {
+        self.version = version
+        self.executablePath = executablePath
+        self.binDir = binDir
+        self.source = source
+    }
+}
+
+public struct ServiceAvailability: Identifiable, Equatable, Sendable {
+    public var id: ManagedServiceType { type }
+    public let type: ManagedServiceType
+    public let installed: Bool
+    public let versions: [ServiceBinaryVersion]
+    public let installStrategy: ServiceInstallStrategy
+
+    public var primaryPath: String? {
+        versions.first?.executablePath
+    }
+}
+
+public enum ServiceCatalog {
+    public static func installStrategy(for type: ManagedServiceType) -> ServiceInstallStrategy {
+        switch type {
+        case .mysql:
+            return .homebrew(formula: "mysql", tap: nil)
+        case .postgresql:
+            return .homebrew(formula: "postgresql@16", tap: nil)
+        case .redis:
+            return .homebrew(formula: "redis", tap: nil)
+        case .reverb:
+            return .composerReverb
+        case .centrifugo:
+            return .homebrew(formula: "centrifugal/centrifugo/centrifugo", tap: "centrifugal/centrifugo")
+        case .meilisearch:
+            return .homebrew(formula: "meilisearch", tap: nil)
+        case .typesense:
+            return .homebrew(formula: "typesense/tap/typesense-server", tap: "typesense/tap")
+        case .minio:
+            return .homebrew(formula: "minio", tap: nil)
+        case .rustfs:
+            return .githubRelease(repo: "rustfs/rustfs", binaryName: "rustfs")
+        }
+    }
+
+    public static func description(for type: ManagedServiceType) -> String {
+        switch type {
+        case .mysql: return "MySQL relational database with isolated data directory & socket"
+        case .postgresql: return "PostgreSQL relational database (supports multi-version Homebrew)"
+        case .redis: return "In-memory cache, session store, and Laravel queue backend"
+        case .reverb: return "Laravel Reverb WebSocket server (project-linked or standalone shared)"
+        case .centrifugo: return "High-performance language-agnostic realtime messaging server"
+        case .meilisearch: return "Fast typo-tolerant search engine with built-in web dashboard"
+        case .typesense: return "Open-source instant search engine with CORS enabled"
+        case .minio: return "S3-compatible object storage with Web Console"
+        case .rustfs: return "Rust-based S3-compatible object storage with built-in Console"
+        }
+    }
+
+    public static func defaultSettings(for type: ManagedServiceType, instanceID: String) -> [String: String] {
+        switch type {
+        case .mysql:
+            return ["dbUser": "root", "dbPassword": "", "dbName": "herdy"]
+        case .postgresql:
+            return ["dbUser": "postgres", "dbPassword": "", "dbName": "herdy"]
+        case .redis:
+            return [:]
+        case .reverb:
+            return [
+                "appId": "herdy-app",
+                "appKey": "herdy-key-\(instanceID.prefix(6))",
+                "appSecret": "herdy-secret-\(UUID().uuidString.prefix(12).lowercased())"
+            ]
+        case .centrifugo:
+            return [
+                "apiKey": "herdy-centrifugo-api-\(UUID().uuidString.prefix(8).lowercased())",
+                "tokenSecret": "herdy-centrifugo-secret-\(UUID().uuidString.prefix(12).lowercased())",
+                "adminPassword": "herdy"
+            ]
+        case .meilisearch:
+            return ["masterKey": "herdy-meili-key"]
+        case .typesense:
+            return ["apiKey": "herdy-typesense-key"]
+        case .minio:
+            return ["accessKey": "minioadmin", "secretKey": "minioadmin"]
+        case .rustfs:
+            return ["accessKey": "rustfsadmin", "secretKey": "rustfsadmin"]
+        }
+    }
+
+    public static func makeInstance(
+        type: ManagedServiceType,
+        name: String? = nil,
+        version: String? = nil,
+        port: Int? = nil,
+        consolePort: Int? = nil,
+        autoStart: Bool = false,
+        linkedSiteID: String? = nil,
+        reverbMode: String? = nil,
+        existingInstances: [ManagedServiceInstance] = []
+    ) -> ManagedServiceInstance {
+        let usedPorts = Set(existingInstances.flatMap { [$0.port, $0.consolePort].compactMap { $0 } })
+
+        var chosenPort = port ?? type.defaultPort
+        while usedPorts.contains(chosenPort) {
+            chosenPort += 1
+        }
+
+        var chosenConsole = consolePort ?? type.defaultConsolePort
+        if var c = chosenConsole {
+            while usedPorts.contains(c) || c == chosenPort {
+                c += 1
+            }
+            chosenConsole = c
+        }
+
+        let slugBase = ProjectDetector.sanitizeSlug(name ?? type.rawValue)
+        let id = "\(slugBase)-\(chosenPort)"
+        let cleanName = (name?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false)
+            ? name!.trimmingCharacters(in: .whitespacesAndNewlines)
+            : "\(type.displayName)\(version.map { " \($0)" } ?? "") (:\(chosenPort))"
+
+        let settings = defaultSettings(for: type, instanceID: id)
+
+        return ManagedServiceInstance(
+            id: id,
+            type: type,
+            name: cleanName,
+            version: version,
+            port: chosenPort,
+            consolePort: chosenConsole,
+            autoStart: autoStart,
+            linkedSiteID: linkedSiteID,
+            reverbMode: type == .reverb ? (reverbMode ?? (linkedSiteID != nil ? "project" : "standalone")) : nil,
+            settings: settings
+        )
+    }
+
+    public static func discoverAllAvailability(
+        paths: HerdyPaths = HerdyPaths(),
+        phpInstallations: [PHPInstallation] = []
+    ) -> [ManagedServiceType: ServiceAvailability] {
+        var result: [ManagedServiceType: ServiceAvailability] = [:]
+        for type in ManagedServiceType.allCases {
+            let versions = discoverVersions(for: type, paths: paths, phpInstallations: phpInstallations)
+            result[type] = ServiceAvailability(
+                type: type,
+                installed: !versions.isEmpty,
+                versions: versions,
+                installStrategy: installStrategy(for: type)
+            )
+        }
+        return result
+    }
+
+    public static func discoverVersions(
+        for type: ManagedServiceType,
+        paths: HerdyPaths = HerdyPaths(),
+        phpInstallations: [PHPInstallation] = []
+    ) -> [ServiceBinaryVersion] {
+        let fm = FileManager.default
+        let optRoots = ["/opt/homebrew/opt", "/usr/local/opt"]
+        var discovered: [ServiceBinaryVersion] = []
+        var seenPaths = Set<String>()
+
+        func addIfExecutable(version: String, path: String, source: String) {
+            let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+            guard fm.isExecutableFile(atPath: path), seenPaths.insert(resolved).inserted else { return }
+            let binDir = (path as NSString).deletingLastPathComponent
+            discovered.append(ServiceBinaryVersion(version: version, executablePath: path, binDir: binDir, source: source))
+        }
+
+        switch type {
+        case .mysql:
+            for root in optRoots {
+                if let entries = try? fm.contentsOfDirectory(atPath: root) {
+                    for entry in entries.sorted().reversed() where entry == "mysql" || entry.hasPrefix("mysql@") {
+                        let bin = (root as NSString).appendingPathComponent("\(entry)/bin/mysqld")
+                        let ver = entry == "mysql" ? "latest" : String(entry.dropFirst("mysql@".count))
+                        addIfExecutable(version: ver, path: bin, source: "Homebrew (\(entry))")
+                    }
+                }
+            }
+            addIfExecutable(version: "system", path: "/opt/homebrew/bin/mysqld", source: "Homebrew")
+            addIfExecutable(version: "system", path: "/usr/local/bin/mysqld", source: "Homebrew")
+
+        case .postgresql:
+            for root in optRoots {
+                if let entries = try? fm.contentsOfDirectory(atPath: root) {
+                    for entry in entries.sorted().reversed() where entry == "postgresql" || entry.hasPrefix("postgresql@") {
+                        let bin = (root as NSString).appendingPathComponent("\(entry)/bin/postgres")
+                        let ver = entry == "postgresql" ? "latest" : String(entry.dropFirst("postgresql@".count))
+                        addIfExecutable(version: ver, path: bin, source: "Homebrew (\(entry))")
+                    }
+                }
+            }
+            addIfExecutable(version: "system", path: "/opt/homebrew/bin/postgres", source: "Homebrew")
+            addIfExecutable(version: "system", path: "/usr/local/bin/postgres", source: "Homebrew")
+
+        case .redis:
+            for root in optRoots {
+                if let entries = try? fm.contentsOfDirectory(atPath: root) {
+                    for entry in entries.sorted().reversed() where entry == "redis" || entry.hasPrefix("redis@") {
+                        let bin = (root as NSString).appendingPathComponent("\(entry)/bin/redis-server")
+                        let ver = entry == "redis" ? "latest" : String(entry.dropFirst("redis@".count))
+                        addIfExecutable(version: ver, path: bin, source: "Homebrew (\(entry))")
+                    }
+                }
+            }
+            addIfExecutable(version: "default", path: "/opt/homebrew/bin/redis-server", source: "Homebrew")
+            addIfExecutable(version: "default", path: "/usr/local/bin/redis-server", source: "Homebrew")
+
+        case .reverb:
+            for php in phpInstallations {
+                addIfExecutable(version: php.version, path: php.phpBinary, source: "PHP \(php.version)")
+            }
+
+        case .centrifugo:
+            for candidate in [
+                paths.binDir.appendingPathComponent("centrifugo").path,
+                "/opt/homebrew/bin/centrifugo",
+                "/usr/local/bin/centrifugo"
+            ] {
+                addIfExecutable(version: "default", path: candidate, source: "Homebrew")
+            }
+
+        case .meilisearch:
+            for candidate in [
+                paths.binDir.appendingPathComponent("meilisearch").path,
+                "/opt/homebrew/bin/meilisearch",
+                "/usr/local/bin/meilisearch"
+            ] {
+                addIfExecutable(version: "default", path: candidate, source: "Homebrew")
+            }
+
+        case .typesense:
+            for candidate in [
+                paths.binDir.appendingPathComponent("typesense-server").path,
+                "/opt/homebrew/bin/typesense-server",
+                "/usr/local/bin/typesense-server"
+            ] {
+                addIfExecutable(version: "default", path: candidate, source: "Homebrew")
+            }
+
+        case .minio:
+            for candidate in [
+                paths.binDir.appendingPathComponent("minio").path,
+                "/opt/homebrew/bin/minio",
+                "/usr/local/bin/minio"
+            ] {
+                addIfExecutable(version: "default", path: candidate, source: "Homebrew")
+            }
+
+        case .rustfs:
+            for candidate in [
+                paths.binDir.appendingPathComponent("rustfs").path,
+                "/opt/homebrew/bin/rustfs",
+                "/usr/local/bin/rustfs"
+            ] {
+                addIfExecutable(version: "default", path: candidate, source: candidate.contains("/Herdy/") ? "Herdy Bin" : "System")
+            }
+        }
+
+        if let pathEnv = ProcessInfo.processInfo.environment["PATH"], discovered.isEmpty {
+            let binaryName: String? = switch type {
+            case .mysql: "mysqld"
+            case .postgresql: "postgres"
+            case .redis: "redis-server"
+            case .reverb: nil
+            case .centrifugo: "centrifugo"
+            case .meilisearch: "meilisearch"
+            case .typesense: "typesense-server"
+            case .minio: "minio"
+            case .rustfs: "rustfs"
+            }
+            if let binaryName {
+                for dir in pathEnv.split(separator: ":") {
+                    let p = (String(dir) as NSString).appendingPathComponent(binaryName)
+                    addIfExecutable(version: "path", path: p, source: "PATH")
+                }
+            }
+        }
+
+        return discovered
+    }
+
+    public static func webUIURL(for instance: ManagedServiceInstance) -> String? {
+        switch instance.type {
+        case .minio, .rustfs:
+            let cPort = instance.consolePort ?? instance.type.defaultConsolePort ?? (instance.port + 1)
+            return "http://127.0.0.1:\(cPort)"
+        case .meilisearch, .centrifugo:
+            return "http://127.0.0.1:\(instance.port)"
+        default:
+            return nil
+        }
+    }
+
+    public static func cliCommand(for instance: ManagedServiceInstance, paths: HerdyPaths = HerdyPaths()) -> String? {
+        switch instance.type {
+        case .mysql:
+            let sock = paths.runDir.appendingPathComponent("mysql-\(instance.id).sock").path
+            let user = instance.settings["dbUser"] ?? "root"
+            return "mysql --protocol=tcp -h 127.0.0.1 -P \(instance.port) -u \(user) || mysql -S \"\(sock)\" -u \(user)"
+        case .postgresql:
+            let user = instance.settings["dbUser"] ?? "postgres"
+            let db = instance.settings["dbName"] ?? "postgres"
+            return "psql -h 127.0.0.1 -p \(instance.port) -U \(user) -d \(db)"
+        case .redis:
+            return "redis-cli -h 127.0.0.1 -p \(instance.port)"
+        default:
+            return nil
+        }
+    }
+
+    public static func envSnippet(for instance: ManagedServiceInstance) -> String {
+        switch instance.type {
+        case .mysql:
+            let user = instance.settings["dbUser"] ?? "root"
+            let pass = instance.settings["dbPassword"] ?? ""
+            let db = instance.settings["dbName"] ?? "laravel"
+            return """
+            DB_CONNECTION=mysql
+            DB_HOST=127.0.0.1
+            DB_PORT=\(instance.port)
+            DB_DATABASE=\(db)
+            DB_USERNAME=\(user)
+            DB_PASSWORD=\(pass)
+            """
+        case .postgresql:
+            let user = instance.settings["dbUser"] ?? "postgres"
+            let pass = instance.settings["dbPassword"] ?? ""
+            let db = instance.settings["dbName"] ?? "postgres"
+            return """
+            DB_CONNECTION=pgsql
+            DB_HOST=127.0.0.1
+            DB_PORT=\(instance.port)
+            DB_DATABASE=\(db)
+            DB_USERNAME=\(user)
+            DB_PASSWORD=\(pass)
+            """
+        case .redis:
+            return """
+            REDIS_CLIENT=phpredis
+            REDIS_HOST=127.0.0.1
+            REDIS_PASSWORD=null
+            REDIS_PORT=\(instance.port)
+            CACHE_STORE=redis
+            QUEUE_CONNECTION=redis
+            """
+        case .reverb:
+            let appId = instance.settings["appId"] ?? "herdy-app"
+            let appKey = instance.settings["appKey"] ?? "herdy-key"
+            let appSecret = instance.settings["appSecret"] ?? "herdy-secret"
+            return """
+            BROADCAST_CONNECTION=reverb
+            REVERB_APP_ID=\(appId)
+            REVERB_APP_KEY=\(appKey)
+            REVERB_APP_SECRET=\(appSecret)
+            REVERB_HOST=127.0.0.1
+            REVERB_PORT=\(instance.port)
+            REVERB_SCHEME=http
+            VITE_REVERB_APP_KEY="${REVERB_APP_KEY}"
+            VITE_REVERB_HOST="${REVERB_HOST}"
+            VITE_REVERB_PORT="${REVERB_PORT}"
+            VITE_REVERB_SCHEME="${REVERB_SCHEME}"
+            """
+        case .centrifugo:
+            let apiKey = instance.settings["apiKey"] ?? ""
+            let secret = instance.settings["tokenSecret"] ?? ""
+            return """
+            CENTRIFUGO_URL=http://127.0.0.1:\(instance.port)
+            CENTRIFUGO_WS_URL=ws://127.0.0.1:\(instance.port)/connection/websocket
+            CENTRIFUGO_API_KEY=\(apiKey)
+            CENTRIFUGO_TOKEN_HMAC_SECRET=\(secret)
+            """
+        case .meilisearch:
+            let key = instance.settings["masterKey"] ?? "herdy-meili-key"
+            return """
+            SCOUT_DRIVER=meilisearch
+            MEILISEARCH_HOST=http://127.0.0.1:\(instance.port)
+            MEILISEARCH_KEY=\(key)
+            """
+        case .typesense:
+            let key = instance.settings["apiKey"] ?? "herdy-typesense-key"
+            return """
+            SCOUT_DRIVER=typesense
+            TYPESENSE_HOST=127.0.0.1
+            TYPESENSE_PORT=\(instance.port)
+            TYPESENSE_PROTOCOL=http
+            TYPESENSE_API_KEY=\(key)
+            """
+        case .minio, .rustfs:
+            let access = instance.settings["accessKey"] ?? (instance.type == .minio ? "minioadmin" : "rustfsadmin")
+            let secret = instance.settings["secretKey"] ?? (instance.type == .minio ? "minioadmin" : "rustfsadmin")
+            return """
+            FILESYSTEM_DISK=s3
+            AWS_ACCESS_KEY_ID=\(access)
+            AWS_SECRET_ACCESS_KEY=\(secret)
+            AWS_DEFAULT_REGION=us-east-1
+            AWS_BUCKET=local
+            AWS_ENDPOINT=http://127.0.0.1:\(instance.port)
+            AWS_USE_PATH_STYLE_ENDPOINT=true
+            """
+        }
+    }
+}

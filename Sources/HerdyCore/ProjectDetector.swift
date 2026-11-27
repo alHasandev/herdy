@@ -129,6 +129,7 @@ public enum ProjectDetector {
 
         let autoStart = mergedOverride.autoStart ?? false
         let env = mergedOverride.env ?? [:]
+        let logFiles = mergedOverride.logFiles ?? []
 
         return DetectedSite(
             id: name,
@@ -144,7 +145,8 @@ public enum ProjectDetector {
             isLinked: isLinked,
             hasHerdyToml: tomlOverride != nil,
             autoStart: autoStart,
-            env: env
+            env: env,
+            logFiles: logFiles
         )
     }
 
@@ -163,7 +165,8 @@ public enum ProjectDetector {
             port: top?.port ?? base?.port,
             documentRoot: top?.documentRoot ?? base?.documentRoot,
             autoStart: top?.autoStart ?? base?.autoStart,
-            env: env.isEmpty ? nil : env
+            env: env.isEmpty ? nil : env,
+            logFiles: top?.logFiles ?? base?.logFiles
         )
     }
 

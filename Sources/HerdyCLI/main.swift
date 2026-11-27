@@ -94,6 +94,15 @@ struct CLI {
                 let config = try store.load()
                 try handleInstallDeps(dryRun: flags.contains("--dry-run"), config: config, caddyManager: caddyManager, phpManager: phpManager)
 
+            case "service", "services":
+                try handleServiceCommand(args: Array(args.dropFirst()), paths: paths, store: store, phpManager: phpManager)
+
+            case "logs":
+                try handleLogsCommand(args: Array(args.dropFirst()), paths: paths, store: store, phpManager: phpManager)
+
+            case "expose", "share":
+                try handleExposeCommand(args: Array(args.dropFirst()), paths: paths)
+
             case "serve":
                 try runForegroundServer(paths: paths, targetSite: args.dropFirst().first)
 
@@ -319,6 +328,254 @@ struct CLI {
         }
     }
 
+    private static func handleServiceCommand(
+        args: [String],
+        paths: HerdyPaths,
+        store: ConfigStore,
+        phpManager: PHPManager
+    ) throws {
+        let sub = args.first ?? "list"
+        let phps = phpManager.discoverInstallations()
+        let availability = ServiceCatalog.discoverAllAvailability(paths: paths, phpInstallations: phps)
+        let manager = ManagedServiceManager(paths: paths)
+
+        switch sub {
+        case "list", "ls":
+            let config = try store.load()
+            print("Available Service Types:")
+            for type in ManagedServiceType.allCases {
+                let avail = availability[type]
+                let status = (avail?.installed == true) ? "INSTALLED (\(avail?.versions.map(\.version).joined(separator: ", ") ?? ""))" : "not installed"
+                print("  \(pad(type.rawValue, 14)) \(pad(type.category.displayName, 16)) \(status)")
+            }
+            print("\nConfigured Instances:")
+            if config.managedServices.isEmpty {
+                print("  (none — add one with `herdy service add <type>`)")
+            } else {
+                for svc in config.managedServices {
+                    let portDesc = svc.consolePort.map { ":\(svc.port) (console :\( $0 ))" } ?? ":\(svc.port)"
+                    print("  \(pad(svc.id, 22)) \(pad(svc.type.displayName, 16)) \(pad(portDesc, 22)) \(svc.name)")
+                }
+            }
+
+        case "add":
+            guard let rawType = args.dropFirst().first,
+                  let type = ManagedServiceType(rawValue: rawType.lowercased()) else {
+                fputs("Usage: herdy service add <\(ManagedServiceType.allCases.map(\.rawValue).joined(separator: "|"))> [--port <p>] [--name <n>] [--version <v>] [--site <site>] [--standalone]\n", stderr)
+                Foundation.exit(1)
+            }
+            let opts = parseFlagMap(Array(args.dropFirst(2)))
+            let port = opts["--port"].flatMap(Int.init)
+            let consolePort = opts["--console-port"].flatMap(Int.init)
+            let name = opts["--name"]
+            let version = opts["--version"]
+            let siteID = opts["--site"]
+            let standalone = args.contains("--standalone")
+            let reverbMode = type == .reverb ? (standalone ? "standalone" : (siteID != nil ? "project" : "standalone")) : nil
+
+            let config = try store.load()
+            let instance = ServiceCatalog.makeInstance(
+                type: type,
+                name: name,
+                version: version,
+                port: port,
+                consolePort: consolePort,
+                linkedSiteID: siteID,
+                reverbMode: reverbMode,
+                existingInstances: config.managedServices
+            )
+            _ = try store.update { $0.managedServices.append(instance) }
+            print("Added service \(instance.id) (\(instance.type.displayName)) on port \(instance.port)")
+            if availability[type]?.installed != true {
+                print("Note: \(type.displayName) binary not detected yet. Run `herdy service install \(type.rawValue)` to install it.")
+            }
+
+        case "install":
+            guard let rawType = args.dropFirst().first,
+                  let type = ManagedServiceType(rawValue: rawType.lowercased()) else {
+                fputs("Usage: herdy service install <type> [--dry-run]\n", stderr)
+                Foundation.exit(1)
+            }
+            if args.contains("--dry-run") {
+                if let existing = availability[type]?.primaryPath {
+                    print("[OK] \(type.displayName) already installed at \(existing) — skipping")
+                } else {
+                    print("[DRY-RUN] Would install \(type.displayName) using \(ServiceCatalog.installStrategy(for: type))")
+                }
+                return
+            }
+            try manager.installBinary(for: type, phpInstallations: phps) { line in
+                print(line)
+            }
+
+        case "remove", "rm", "delete":
+            guard let id = args.dropFirst().first else {
+                fputs("Usage: herdy service remove <id> [--purge]\n", stderr)
+                Foundation.exit(1)
+            }
+            if args.contains("--purge") {
+                try manager.deleteData(for: id)
+            }
+            _ = try store.update { $0.managedServices.removeAll { $0.id == id } }
+            print("Removed service \(id)")
+
+        case "env":
+            guard let id = args.dropFirst().first else {
+                fputs("Usage: herdy service env <id>\n", stderr)
+                Foundation.exit(1)
+            }
+            let config = try store.load()
+            guard let svc = config.managedServices.first(where: { $0.id == id }) else {
+                fputs("Service '\(id)' not found.\n", stderr)
+                Foundation.exit(1)
+            }
+            print(ServiceCatalog.envSnippet(for: svc))
+
+        case "start":
+            guard let id = args.dropFirst().first else {
+                fputs("Usage: herdy service start <id>\n", stderr)
+                Foundation.exit(1)
+            }
+            let engine = try HerdyEngine(paths: paths)
+            engine.onLogAppended = { entry in
+                print("[\(entry.source)] \(entry.message)")
+            }
+            guard let svc = engine.config.managedServices.first(where: { $0.id == id }) else {
+                fputs("Service '\(id)' not found.\n", stderr)
+                Foundation.exit(1)
+            }
+            try engine.startManagedService(svc.id)
+            print("Running \(svc.name) on 127.0.0.1:\(svc.port). Press Ctrl+C to stop.")
+            signal(SIGINT, SIG_IGN)
+            let sigSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+            sigSource.setEventHandler {
+                engine.stopManagedService(svc.id)
+                Foundation.exit(0)
+            }
+            sigSource.resume()
+            dispatchMain()
+
+        default:
+            fputs("Unknown service subcommand: \(sub)\n", stderr)
+            Foundation.exit(1)
+        }
+    }
+
+    private static func handleLogsCommand(
+        args: [String],
+        paths: HerdyPaths,
+        store: ConfigStore,
+        phpManager: PHPManager
+    ) throws {
+        let opts = parseFlagMap(args)
+        let target = args.first(where: { !$0.hasPrefix("-") })
+        let limit = opts["--lines"].flatMap(Int.init) ?? 50
+
+        let config = try store.load()
+        let phps = phpManager.discoverInstallations()
+        let sites = ProjectDetector.scanAllSites(config: config, installedPHPs: phps)
+        let files = LogFileWatcher.discoverLogFiles(sites: sites, paths: paths)
+
+        if files.isEmpty {
+            print("No application or PHP-FPM log files found yet.")
+            return
+        }
+
+        let matching: [DiscoveredLogFile]
+        if let target {
+            matching = files.filter {
+                $0.sourceLabel.lowercased() == target.lowercased() ||
+                    $0.name.lowercased().contains(target.lowercased())
+            }
+        } else {
+            matching = files
+        }
+
+        if matching.isEmpty {
+            print("No log files matching '\(target ?? "")'. Available files:")
+            for f in files {
+                print("  [\(f.sourceLabel)] \(f.path)")
+            }
+            return
+        }
+
+        for file in matching {
+            print("=== [\(file.sourceLabel)] \(file.name) (\(file.path)) ===")
+            let (text, _) = LogFileWatcher.readTailText(path: file.path)
+            let entries = LogFileWatcher.parseLogText(text, source: file.sourceLabel, filePath: file.path)
+            for entry in entries.suffix(limit) {
+                let ts = entry.timestamp.map { "[\($0)] " } ?? ""
+                print("\(ts)\(entry.level.displayName): \(entry.summary)")
+                if let details = entry.details {
+                    print(details)
+                }
+            }
+        }
+    }
+
+    private static func handleExposeCommand(args: [String], paths: HerdyPaths) throws {
+        let opts = parseFlagMap(args)
+        let cwd = FileManager.default.currentDirectoryPath
+        let rawSite = args.first(where: { !$0.hasPrefix("-") }) ?? URL(fileURLWithPath: cwd).lastPathComponent
+        let siteID = ProjectDetector.sanitizeSlug(rawSite)
+
+        let provider: ExposeProvider
+        switch opts["--provider"]?.lowercased() {
+        case "tailscale-serve", "tailscale":
+            provider = .tailscaleServe
+        case "tailscale-funnel", "funnel":
+            provider = .tailscaleFunnel
+        case "cloudflare-named":
+            provider = .cloudflareNamed
+        default:
+            provider = .cloudflareQuick
+        }
+
+        let engine = try HerdyEngine(paths: paths)
+        engine.onLogAppended = { entry in
+            print("[\(entry.source)] \(entry.message)")
+        }
+        engine.onExposeSessionsChanged = { sessions in
+            for s in sessions {
+                if let url = s.publicURL {
+                    print(">>> Public URL (\(s.provider.shortName)): \(url)")
+                }
+            }
+        }
+
+        let session = try engine.startExpose(siteID: siteID, provider: provider)
+        if let url = session.publicURL {
+            print("Sharing \(session.siteDomain) at: \(url)")
+        } else {
+            print("Starting \(provider.displayName) for \(session.siteDomain)...")
+        }
+        print("Press Ctrl+C to stop sharing.")
+
+        signal(SIGINT, SIG_IGN)
+        let sigSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
+        sigSource.setEventHandler {
+            engine.shutdown()
+            Foundation.exit(0)
+        }
+        sigSource.resume()
+        dispatchMain()
+    }
+
+    private static func parseFlagMap(_ args: [String]) -> [String: String] {
+        var map: [String: String] = [:]
+        var i = 0
+        while i < args.count {
+            let arg = args[i]
+            if arg.hasPrefix("--") && i + 1 < args.count && !args[i + 1].hasPrefix("--") {
+                map[arg] = args[i + 1]
+                i += 2
+            } else {
+                i += 1
+            }
+        }
+        return map
+    }
+
     private static func pad(_ s: String, _ width: Int) -> String {
         if s.count >= width { return s + " " }
         return s + String(repeating: " ", count: width - s.count)
@@ -344,6 +601,12 @@ struct CLI {
           herdy doctor                       Check Caddy, PHP-FPM, DNS resolver, and ports
           herdy install-deps [--dry-run]     Install missing Caddy / PHP via Homebrew (skips installed)
           herdy setup [--apply] [--dry-run]  Print macOS setup commands (or apply dependency install)
+          herdy service list                 List available & configured managed services
+          herdy service add <type> [opts]    Add MySQL, PostgreSQL, Redis, Reverb, Search, S3 service
+          herdy service install <type>       Install a managed service binary (idempotent)
+          herdy service start|remove|env <id> Start, remove, or print .env for a service
+          herdy logs [site] [--lines N]      Inspect application & PHP-FPM logs
+          herdy expose [site] [--provider p] Share site via cloudflare | tailscale-serve | tailscale-funnel
           herdy start [site]                 Start a polyglot site's dev server in foreground
           herdy serve [site]                 Run DNS + PHP-FPM + Caddy (+ optional site)
         """)

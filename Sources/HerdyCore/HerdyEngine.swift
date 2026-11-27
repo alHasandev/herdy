@@ -7,20 +7,26 @@ public final class HerdyEngine {
     public let caddyManager: CaddyManager
     public let dnsServer: EmbeddedDNSServer
     public let supervisor: ProcessSupervisor
+    public let serviceManager: ManagedServiceManager
+    public let logWatcher: LogFileWatcher
+    public let exposeManager: ExposeManager
 
     private var directoryWatchers: [DispatchSourceFileSystemObject] = []
     private let logLock = NSLock()
     private var logBuffer: [LogEntry] = []
-    private let maxLogs = 800
+    private let maxLogs = 1200
 
     public private(set) var config: HerdyConfig
     public private(set) var phpInstallations: [PHPInstallation] = []
     public private(set) var sites: [DetectedSite] = []
+    public private(set) var discoveredLogFiles: [DiscoveredLogFile] = []
 
     public var onSitesChanged: (([DetectedSite]) -> Void)?
     public var onLogAppended: ((LogEntry) -> Void)?
     public var onServiceStateChanged: (() -> Void)?
     public var onSiteProcessStateChanged: ((String, ProcessState) -> Void)?
+    public var onManagedServiceStateChanged: ((String, ProcessState) -> Void)?
+    public var onExposeSessionsChanged: (([ExposeSession]) -> Void)?
 
     public init(paths: HerdyPaths = HerdyPaths()) throws {
         self.paths = paths
@@ -29,6 +35,9 @@ public final class HerdyEngine {
         self.caddyManager = CaddyManager(paths: paths)
         self.dnsServer = EmbeddedDNSServer()
         self.supervisor = ProcessSupervisor()
+        self.serviceManager = ManagedServiceManager(paths: paths)
+        self.logWatcher = LogFileWatcher()
+        self.exposeManager = ExposeManager()
 
         try paths.ensureDirectories()
         self.config = try configStore.load()
@@ -45,6 +54,8 @@ public final class HerdyEngine {
         caddyManager.onLog = logSink
         dnsServer.onLog = logSink
         supervisor.onLog = logSink
+        serviceManager.onLog = logSink
+        exposeManager.onLog = logSink
 
         caddyManager.onStateChange = { [weak self] _ in
             self?.onServiceStateChanged?()
@@ -54,6 +65,12 @@ public final class HerdyEngine {
         }
         supervisor.onStateChange = { [weak self] siteId, state in
             self?.onSiteProcessStateChanged?(siteId, state)
+        }
+        serviceManager.onStateChange = { [weak self] serviceId, state in
+            self?.onManagedServiceStateChanged?(serviceId, state)
+        }
+        exposeManager.onSessionsChanged = { [weak self] sessions in
+            self?.onExposeSessionsChanged?(sessions)
         }
     }
 
@@ -85,6 +102,7 @@ public final class HerdyEngine {
         }
         phpInstallations = phpManager.discoverInstallations()
         sites = ProjectDetector.scanAllSites(config: config, installedPHPs: phpInstallations)
+        discoveredLogFiles = LogFileWatcher.discoverLogFiles(sites: sites, paths: paths)
         rebuildDirectoryWatchers()
         onSitesChanged?(sites)
     }
@@ -96,7 +114,12 @@ public final class HerdyEngine {
             try phpManager.ensurePools(for: neededPHPs, installations: phpInstallations)
         }
         if caddyManager.isRunning {
-            try caddyManager.reload(config: config, sites: sites, phpManager: phpManager)
+            try caddyManager.reload(
+                config: config,
+                sites: sites,
+                phpManager: phpManager,
+                exposeBridges: exposeManager.activeBridgeRoutes()
+            )
         }
     }
 
@@ -110,22 +133,108 @@ public final class HerdyEngine {
         let neededPHPs = Set(sites.compactMap { $0.runtime.usesPHPFPM ? $0.phpVersion : nil })
         try phpManager.ensurePools(for: neededPHPs, installations: phpInstallations)
 
-        try caddyManager.start(config: config, sites: sites, phpManager: phpManager)
+        try caddyManager.start(
+            config: config,
+            sites: sites,
+            phpManager: phpManager,
+            exposeBridges: exposeManager.activeBridgeRoutes()
+        )
 
         for site in sites where site.autoStart && site.runtime.usesReverseProxy {
             if !supervisor.state(for: site.id).isRunning {
                 try? supervisor.start(site: site)
             }
         }
+        for svc in config.managedServices where svc.autoStart {
+            if !serviceManager.state(for: svc.id).isRunning {
+                try? serviceManager.start(instance: svc, sites: sites, phpInstallations: phpInstallations)
+            }
+        }
         onServiceStateChanged?()
     }
 
     public func stopCoreServices() {
+        exposeManager.stopAll { routes in
+            if caddyManager.isRunning {
+                try caddyManager.reload(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
+            }
+        }
         supervisor.stopAll()
+        serviceManager.stopAll()
         caddyManager.stop()
         phpManager.stopAllPools()
         dnsServer.stop()
         onServiceStateChanged?()
+    }
+
+    // MARK: - Managed Services
+
+    public func addManagedService(_ instance: ManagedServiceInstance) throws {
+        config = try configStore.update { cfg in
+            cfg.managedServices.removeAll { $0.id == instance.id }
+            cfg.managedServices.append(instance)
+        }
+        refresh()
+    }
+
+    public func updateManagedService(_ instance: ManagedServiceInstance) throws {
+        config = try configStore.update { cfg in
+            if let idx = cfg.managedServices.firstIndex(where: { $0.id == instance.id }) {
+                cfg.managedServices[idx] = instance
+            }
+        }
+        refresh()
+    }
+
+    public func removeManagedService(_ instanceID: String, purgeData: Bool = false) throws {
+        if purgeData {
+            try serviceManager.deleteData(for: instanceID)
+        } else {
+            serviceManager.stop(instanceID: instanceID)
+        }
+        config = try configStore.update { cfg in
+            cfg.managedServices.removeAll { $0.id == instanceID }
+        }
+        refresh()
+    }
+
+    public func startManagedService(_ instanceID: String) throws {
+        guard let svc = config.managedServices.first(where: { $0.id == instanceID }) else { return }
+        try serviceManager.start(instance: svc, sites: sites, phpInstallations: phpInstallations)
+    }
+
+    public func stopManagedService(_ instanceID: String) {
+        serviceManager.stop(instanceID: instanceID)
+    }
+
+    public func restartManagedService(_ instanceID: String) throws {
+        guard let svc = config.managedServices.first(where: { $0.id == instanceID }) else { return }
+        try serviceManager.restart(instance: svc, sites: sites, phpInstallations: phpInstallations)
+    }
+
+    // MARK: - Expose
+
+    @discardableResult
+    public func startExpose(siteID: String, provider: ExposeProvider) throws -> ExposeSession {
+        guard let site = sites.first(where: { $0.id == siteID }) else {
+            throw ManagedServiceError.missingLinkedSite(siteID)
+        }
+        if provider.isTailscale && !caddyManager.isRunning {
+            try startCoreServices()
+        }
+        return try exposeManager.startExpose(site: site, provider: provider, config: config) { routes in
+            if caddyManager.isRunning {
+                try caddyManager.reload(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
+            }
+        }
+    }
+
+    public func stopExpose(sessionID: String) {
+        exposeManager.stopExpose(sessionID: sessionID) { routes in
+            if caddyManager.isRunning {
+                try caddyManager.reload(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
+            }
+        }
     }
 
     public func startSite(_ siteId: String) throws {
@@ -185,11 +294,12 @@ public final class HerdyEngine {
             try? dnsServer.start(port: config.dnsPort, tld: config.tld)
         }
         if wasCaddyRunning {
+            let bridges = exposeManager.activeBridgeRoutes()
             if oldHttp != config.httpPort || oldHttps != config.httpsPort {
                 caddyManager.stop()
-                try caddyManager.start(config: config, sites: sites, phpManager: phpManager)
+                try caddyManager.start(config: config, sites: sites, phpManager: phpManager, exposeBridges: bridges)
             } else {
-                try caddyManager.reload(config: config, sites: sites, phpManager: phpManager)
+                try caddyManager.reload(config: config, sites: sites, phpManager: phpManager, exposeBridges: bridges)
             }
         }
         onServiceStateChanged?()
@@ -205,6 +315,7 @@ public final class HerdyEngine {
     }
 
     public func shutdown() {
+        logWatcher.stopWatching()
         for watcher in directoryWatchers {
             watcher.cancel()
         }

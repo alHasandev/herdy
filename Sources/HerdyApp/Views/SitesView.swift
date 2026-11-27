@@ -228,6 +228,30 @@ private struct SiteDetailView: View {
                     Spacer()
 
                     HStack(spacing: 8) {
+                        Menu {
+                            Button("Cloudflare Quick Tunnel") {
+                                viewModel.startExpose(siteID: site.id, provider: .cloudflareQuick)
+                                viewModel.selectedTab = .expose
+                            }
+                            Button("Tailscale Serve (Private)") {
+                                viewModel.startExpose(siteID: site.id, provider: .tailscaleServe)
+                                viewModel.selectedTab = .expose
+                            }
+                            Button("Tailscale Funnel (Public)") {
+                                viewModel.startExpose(siteID: site.id, provider: .tailscaleFunnel)
+                                viewModel.selectedTab = .expose
+                            }
+                        } label: {
+                            Label("Share", systemImage: "antenna.radiowaves.left.and.right")
+                        }
+                        Button {
+                            if let siteLog = viewModel.discoveredLogFiles.first(where: { $0.sourceLabel == site.name }) {
+                                viewModel.selectLogFile(siteLog.path)
+                            }
+                            viewModel.selectedTab = .logs
+                        } label: {
+                            Label("Logs", systemImage: "doc.text")
+                        }
                         Button {
                             viewModel.openInFinder(site.path)
                         } label: {

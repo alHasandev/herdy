@@ -338,6 +338,170 @@ final class HerdyCoreTests: XCTestCase {
         )
     }
 
+    func testServiceCatalogEnvAndConfigBackwardsCompatibility() throws {
+        // Every service type should have a category, default port, and non-empty env snippet
+        var existing: [ManagedServiceInstance] = []
+        for type in ManagedServiceType.allCases {
+            let inst = ServiceCatalog.makeInstance(type: type, existingInstances: existing)
+            existing.append(inst)
+            XCTAssertFalse(inst.id.isEmpty)
+            let env = ServiceCatalog.envSnippet(for: inst)
+            XCTAssertFalse(env.isEmpty)
+        }
+        // MinIO and RustFS expose console ports and Web UI URLs
+        let minio = existing.first(where: { $0.type == .minio })!
+        let rustfs = existing.first(where: { $0.type == .rustfs })!
+        XCTAssertNotNil(minio.consolePort)
+        XCTAssertNotNil(rustfs.consolePort)
+        XCTAssertNotEqual(minio.port, rustfs.port)
+        XCTAssertNotNil(ServiceCatalog.webUIURL(for: minio))
+        XCTAssertNotNil(ServiceCatalog.webUIURL(for: rustfs))
+
+        // Backwards-compatible decoding of legacy HerdyConfig JSON without managedServices / cloudflareTunnelToken
+        let legacyJSON = """
+        {
+          "tld": "test",
+          "parkedPaths": ["/tmp/sites"],
+          "linkedSites": {},
+          "siteOverrides": {},
+          "httpPort": 8080,
+          "httpsPort": 8443,
+          "dnsPort": 10053,
+          "caddyAdminPort": 2019,
+          "baseProxyPort": 4100
+        }
+        """
+        let decoded = try JSONDecoder().decode(HerdyConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.httpPort, 8080)
+        XCTAssertEqual(decoded.managedServices, [])
+        XCTAssertNil(decoded.cloudflareTunnelToken)
+    }
+
+    func testManagedServiceCommandGeneration() throws {
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("Herdy Services", isDirectory: true))
+        try paths.ensureDirectories()
+        let manager = ManagedServiceManager(paths: paths)
+
+        // Create fake executables inside paths.binDir so buildLaunchSpec finds binaries cleanly without host dependency
+        for bin in ["centrifugo", "meilisearch", "typesense-server", "minio", "rustfs"] {
+            let url = paths.binDir.appendingPathComponent(bin)
+            try "#!/bin/sh\nexit 0\n".write(to: url, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
+        }
+
+        let phpFake = tempRoot.appendingPathComponent("fake-php", isDirectory: false)
+        try "#!/bin/sh\nexit 0\n".write(to: phpFake, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: phpFake.path)
+        let phps = [PHPInstallation(version: "8.4", fullVersion: "8.4.25", phpBinary: phpFake.path, phpFpmBinary: phpFake.path, source: "Test")]
+
+        let laravelDir = tempRoot.appendingPathComponent("my-laravel", isDirectory: true)
+        try createFiles(in: laravelDir, files: ["artisan": "<?php"])
+        let site = DetectedSite(id: "my-laravel", name: "my-laravel", domain: "my-laravel.test", path: laravelDir.path, runtime: .laravel, documentRoot: "public", phpVersion: "8.4")
+
+        // Centrifugo
+        let cent = ServiceCatalog.makeInstance(type: .centrifugo, port: 8000)
+        let centSpec = try manager.buildLaunchSpec(for: cent, sites: [site], phpInstallations: phps)
+        XCTAssertTrue(centSpec.arguments.contains("--port=8000"))
+        XCTAssertNotNil(centSpec.configFileContents)
+
+        // Meilisearch
+        let meili = ServiceCatalog.makeInstance(type: .meilisearch, port: 7700)
+        let meiliSpec = try manager.buildLaunchSpec(for: meili, sites: [site], phpInstallations: phps)
+        XCTAssertTrue(meiliSpec.arguments.contains("127.0.0.1:7700"))
+
+        // Typesense
+        let ts = ServiceCatalog.makeInstance(type: .typesense, port: 8108)
+        let tsSpec = try manager.buildLaunchSpec(for: ts, sites: [site], phpInstallations: phps)
+        XCTAssertTrue(tsSpec.arguments.contains("--listen-port=8108"))
+
+        // MinIO
+        let minio = ServiceCatalog.makeInstance(type: .minio, port: 9000, consolePort: 9001)
+        let minioSpec = try manager.buildLaunchSpec(for: minio, sites: [site], phpInstallations: phps)
+        XCTAssertEqual(minioSpec.environment["MINIO_ROOT_USER"], "minioadmin")
+        XCTAssertTrue(minioSpec.arguments.contains("127.0.0.1:9001"))
+
+        // RustFS
+        let rustfs = ServiceCatalog.makeInstance(type: .rustfs, port: 9002, consolePort: 9003)
+        let rustfsSpec = try manager.buildLaunchSpec(for: rustfs, sites: [site], phpInstallations: phps)
+        XCTAssertTrue(rustfsSpec.arguments.contains("--console-address"))
+        XCTAssertTrue(rustfsSpec.arguments.contains("127.0.0.1:9003"))
+        XCTAssertEqual(rustfsSpec.environment["RUSTFS_ACCESS_KEY"], "rustfsadmin")
+
+        // Reverb Project-linked
+        let reverbProj = ServiceCatalog.makeInstance(type: .reverb, port: 8081, linkedSiteID: "my-laravel", reverbMode: "project")
+        let reverbProjSpec = try manager.buildLaunchSpec(for: reverbProj, sites: [site], phpInstallations: phps)
+        XCTAssertEqual(reverbProjSpec.workingDirectory, laravelDir.path)
+        XCTAssertTrue(reverbProjSpec.arguments.contains("reverb:start"))
+
+        // Reverb Standalone
+        try createFiles(in: paths.reverbRuntimeDir, files: ["artisan": "<?php"])
+        let reverbStandalone = ServiceCatalog.makeInstance(type: .reverb, port: 8082, reverbMode: "standalone")
+        let reverbStdSpec = try manager.buildLaunchSpec(for: reverbStandalone, sites: [site], phpInstallations: phps)
+        XCTAssertEqual(reverbStdSpec.workingDirectory, paths.reverbRuntimeDir.path)
+        XCTAssertEqual(reverbStdSpec.environment["REVERB_PORT"], "8082")
+    }
+
+    func testLogFileParserAndTruncate() throws {
+        let logContent = """
+        [2026-11-27 23:45:10] local.ERROR: SQLSTATE[HY000] [2002] Connection refused {"exception":"[object] (PDOException)
+        [stacktrace]
+        #0 /app/vendor/laravel/framework/Connection.php(123): PDO->__construct()
+        #1 /app/public/index.php(52): Kernel->handle()
+        "}
+        [2026-11-27 23:46:00] local.WARNING: Deprecated driver detected
+        [2026-11-27 23:46:12] local.INFO: Cache warmed successfully
+        """
+        let entries = LogFileWatcher.parseLogText(logContent, source: "my-laravel", filePath: "/tmp/laravel.log")
+        XCTAssertEqual(entries.count, 3)
+        XCTAssertEqual(entries[0].level, .error)
+        XCTAssertEqual(entries[0].timestamp, "2026-11-27 23:45:10")
+        XCTAssertTrue(entries[0].summary.contains("SQLSTATE"))
+        XCTAssertTrue(entries[0].details?.contains("#0 /app/vendor") == true)
+        XCTAssertEqual(entries[1].level, .warning)
+        XCTAssertEqual(entries[2].level, .info)
+
+        // Truncate verification
+        let logFile = tempRoot.appendingPathComponent("app.log")
+        try logContent.write(to: logFile, atomically: true, encoding: .utf8)
+        try LogFileWatcher.truncateFile(at: logFile.path)
+        let after = try String(contentsOf: logFile, encoding: .utf8)
+        XCTAssertEqual(after, "")
+    }
+
+    func testExposeParsersAndCaddyBridge() {
+        let stderrLine = "2026-11-27T15:50:00Z INF +--------------------------------------------------------------------------------------------+ https://brave-otter-dev.trycloudflare.com"
+        XCTAssertEqual(
+            ExposeManager.parseCloudflareURL(from: stderrLine),
+            "https://brave-otter-dev.trycloudflare.com"
+        )
+        XCTAssertNil(ExposeManager.parseCloudflareURL(from: "Starting metrics server on 127.0.0.1:49201"))
+
+        let tsJSON = """
+        {
+          "BackendState": "Running",
+          "Self": { "DNSName": "macbook.tail1234.ts.net." },
+          "CurrentTailnet": { "Name": "tail1234.ts.net" }
+        }
+        """
+        let tsStatus = ExposeManager.parseTailscaleStatusJSON(Data(tsJSON.utf8))
+        XCTAssertTrue(tsStatus.running)
+        XCTAssertEqual(tsStatus.dnsName, "macbook.tail1234.ts.net")
+        XCTAssertEqual(tsStatus.tailnetName, "tail1234.ts.net")
+
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy-bridge", isDirectory: true))
+        let phpManager = PHPManager(paths: paths)
+        let site = DetectedSite(id: "app", name: "app", domain: "app.test", path: "/tmp/app", runtime: .laravel, documentRoot: "public", phpVersion: "8.4")
+        let bridge = ExposeBridgeRoute(id: "share-1", site: site, bridgePort: 18400)
+        let caddyfile = CaddyManager.generateCaddyfile(
+            config: HerdyConfig(),
+            sites: [site],
+            phpManager: phpManager,
+            exposeBridges: [bridge]
+        )
+        XCTAssertTrue(caddyfile.contains("http://127.0.0.1:18400 {"))
+        XCTAssertTrue(caddyfile.contains("php_fastcgi"))
+    }
+
     private func createFiles(in dir: URL, files: [String: String]) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)

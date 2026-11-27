@@ -7,7 +7,9 @@ public enum SidebarTab: String, CaseIterable, Identifiable {
     case sites = "Sites"
     case php = "PHP"
     case services = "Services"
+    case expose = "Expose"
     case logs = "Logs"
+    case infrastructure = "Infrastructure"
     case settings = "Settings"
 
     public var id: String { rawValue }
@@ -16,8 +18,10 @@ public enum SidebarTab: String, CaseIterable, Identifiable {
         switch self {
         case .sites: return "globe"
         case .php: return "chevron.left.forwardslash.chevron.right"
-        case .services: return "server.rack"
+        case .services: return "cylinder.split.1x2"
+        case .expose: return "network"
         case .logs: return "doc.text.magnifyingglass"
+        case .infrastructure: return "server.rack"
         case .settings: return "gearshape"
         }
     }
@@ -42,6 +46,26 @@ public final class AppViewModel: ObservableObject {
     @Published public var isInstallingDependencies: Bool = false
     @Published public var installProgressLines: [String] = []
     @Published public var showOnboardingSheet: Bool = false
+
+    // Managed Services
+    @Published public var managedServices: [ManagedServiceInstance] = []
+    @Published public var serviceStates: [String: ProcessState] = [:]
+    @Published public var serviceAvailability: [ManagedServiceType: ServiceAvailability] = [:]
+    @Published public var isInstallingService: Bool = false
+    @Published public var serviceInstallLogs: [String] = []
+    @Published public var showAddServiceSheet: Bool = false
+    @Published public var standaloneReverbProvisioned: Bool = false
+
+    // Expose
+    @Published public var exposeSessions: [ExposeSession] = []
+    @Published public var cloudflaredPath: String? = nil
+    @Published public var tailscaleStatus: TailscaleStatus = TailscaleStatus(installed: false, running: false, detail: "Checking...")
+    @Published public var isInstallingCloudflared: Bool = false
+
+    // Logs Hub
+    @Published public var discoveredLogFiles: [DiscoveredLogFile] = []
+    @Published public var selectedLogFilePath: String? = nil
+    @Published public var parsedFileLogs: [ParsedLogEntry] = []
 
     @Published public var searchText: String = ""
     @Published public var selectedCategory: RuntimeCategory? = nil
@@ -74,12 +98,22 @@ public final class AppViewModel: ObservableObject {
                 self?.siteStates[siteId] = state
             }
         }
+        engine.onManagedServiceStateChanged = { [weak self] serviceId, state in
+            Task { @MainActor in
+                self?.serviceStates[serviceId] = state
+            }
+        }
+        engine.onExposeSessionsChanged = { [weak self] sessions in
+            Task { @MainActor in
+                self?.exposeSessions = sessions
+            }
+        }
         engine.onLogAppended = { [weak self] entry in
             Task { @MainActor in
                 guard let self else { return }
                 self.logs.append(entry)
-                if self.logs.count > 800 {
-                    self.logs.removeFirst(self.logs.count - 800)
+                if self.logs.count > 1200 {
+                    self.logs.removeFirst(self.logs.count - 1200)
                 }
             }
         }
@@ -107,7 +141,12 @@ public final class AppViewModel: ObservableObject {
     }
 
     public var generatedCaddyfilePreview: String {
-        CaddyManager.generateCaddyfile(config: config, sites: sites, phpManager: engine.phpManager)
+        CaddyManager.generateCaddyfile(
+            config: config,
+            sites: sites,
+            phpManager: engine.phpManager,
+            exposeBridges: engine.exposeManager.activeBridgeRoutes()
+        )
     }
 
     public var setupInstructions: String {
@@ -124,6 +163,11 @@ public final class AppViewModel: ObservableObject {
         phpInstallations = engine.phpInstallations
         logs = engine.logs()
         siteStates = engine.supervisor.allStates()
+        managedServices = engine.config.managedServices
+        serviceStates = engine.serviceManager.allStates()
+        exposeSessions = engine.exposeManager.sessions()
+        discoveredLogFiles = engine.discoveredLogFiles
+        standaloneReverbProvisioned = engine.serviceManager.isStandaloneReverbProvisioned()
         syncServiceStates()
         if selectedSiteID == nil || !sites.contains(where: { $0.id == selectedSiteID }) {
             selectedSiteID = sites.first?.id
@@ -134,6 +178,7 @@ public final class AppViewModel: ObservableObject {
         dnsRunning = engine.dnsServer.isRunning
         caddyRunning = engine.caddyManager.isRunning
         activeFPMPools = engine.phpManager.runningVersions()
+        serviceStates = engine.serviceManager.allStates()
     }
 
     public func refreshAll() {
@@ -151,9 +196,17 @@ public final class AppViewModel: ObservableObject {
                 caddyManager: eng.caddyManager,
                 phpManager: eng.phpManager
             )
+            let avail = ServiceCatalog.discoverAllAvailability(paths: eng.paths, phpInstallations: eng.phpInstallations)
+            let cf = eng.exposeManager.findCloudflaredBinary()
+            let ts = eng.exposeManager.inspectTailscaleStatus()
+            let reverbReady = eng.serviceManager.isStandaloneReverbProvisioned()
             await MainActor.run {
                 self.diagnostics = diag
                 self.requirements = reqs
+                self.serviceAvailability = avail
+                self.cloudflaredPath = cf
+                self.tailscaleStatus = ts
+                self.standaloneReverbProvisioned = reverbReady
                 if !self.hasEvaluatedInitialOnboarding {
                     self.hasEvaluatedInitialOnboarding = true
                     if diag.caddyPath == nil {
@@ -416,20 +469,236 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
-    public func updateNetworkSettings(tld: String, dnsPort: Int, httpPort: Int, httpsPort: Int, caddyPath: String?) {
+    public func updateNetworkSettings(
+        tld: String,
+        dnsPort: Int,
+        httpPort: Int,
+        httpsPort: Int,
+        caddyPath: String?,
+        cloudflareToken: String? = nil
+    ) {
         lastError = nil
         do {
             let cleanTld = tld.trimmingCharacters(in: CharacterSet(charactersIn: ". ")).lowercased()
             let cleanCaddy = caddyPath?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let cleanToken = cloudflareToken?.trimmingCharacters(in: .whitespacesAndNewlines)
             try engine.updateConfig {
                 $0.tld = cleanTld.isEmpty ? "test" : cleanTld
                 $0.dnsPort = dnsPort
                 $0.httpPort = httpPort
                 $0.httpsPort = httpsPort
                 $0.caddyBinaryPath = (cleanCaddy?.isEmpty == false) ? cleanCaddy : nil
+                if cloudflareToken != nil {
+                    $0.cloudflareTunnelToken = (cleanToken?.isEmpty == false) ? cleanToken : nil
+                }
             }
             syncFromEngine()
             refreshDiagnostics()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    // MARK: - Managed Services Actions
+
+    public func addManagedService(
+        type: ManagedServiceType,
+        name: String?,
+        version: String?,
+        port: Int?,
+        consolePort: Int?,
+        autoStart: Bool,
+        linkedSiteID: String?,
+        reverbMode: String?
+    ) {
+        lastError = nil
+        do {
+            let instance = ServiceCatalog.makeInstance(
+                type: type,
+                name: name,
+                version: version,
+                port: port,
+                consolePort: consolePort,
+                autoStart: autoStart,
+                linkedSiteID: linkedSiteID,
+                reverbMode: reverbMode,
+                existingInstances: config.managedServices
+            )
+            try engine.addManagedService(instance)
+            syncFromEngine()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func installManagedServiceBinary(_ type: ManagedServiceType) {
+        guard !isInstallingService else { return }
+        lastError = nil
+        isInstallingService = true
+        serviceInstallLogs = ["Checking \(type.displayName)..."]
+        let eng = engine
+        let phps = phpInstallations
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                try eng.serviceManager.installBinary(for: type, phpInstallations: phps) { line in
+                    Task { @MainActor in
+                        self.serviceInstallLogs.append(line)
+                    }
+                }
+                await MainActor.run {
+                    self.isInstallingService = false
+                    self.refreshAll()
+                }
+            } catch {
+                await MainActor.run {
+                    self.isInstallingService = false
+                    self.lastError = error.localizedDescription
+                    self.serviceInstallLogs.append("ERROR: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func startManagedService(_ id: String) {
+        lastError = nil
+        do {
+            try engine.startManagedService(id)
+            syncServiceStates()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func stopManagedService(_ id: String) {
+        engine.stopManagedService(id)
+        syncServiceStates()
+    }
+
+    public func restartManagedService(_ id: String) {
+        lastError = nil
+        do {
+            try engine.restartManagedService(id)
+            syncServiceStates()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func removeManagedService(_ id: String, purgeData: Bool) {
+        lastError = nil
+        do {
+            try engine.removeManagedService(id, purgeData: purgeData)
+            syncFromEngine()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func toggleManagedServiceAutoStart(_ id: String, enabled: Bool) {
+        guard var svc = managedServices.first(where: { $0.id == id }) else { return }
+        svc.autoStart = enabled
+        do {
+            try engine.updateManagedService(svc)
+            syncFromEngine()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func copyServiceEnv(_ instance: ManagedServiceInstance) {
+        copyToClipboard(ServiceCatalog.envSnippet(for: instance))
+    }
+
+    public func openServiceWebUI(_ instance: ManagedServiceInstance) {
+        guard let urlStr = ServiceCatalog.webUIURL(for: instance), let url = URL(string: urlStr) else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    public func openServiceCLI(_ instance: ManagedServiceInstance) {
+        guard let cmd = ServiceCatalog.cliCommand(for: instance, paths: engine.paths) else { return }
+        let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "tell application \"Terminal\" to activate\ntell application \"Terminal\" to do script \"\(escaped)\""
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = ["-e", script]
+        try? proc.run()
+    }
+
+    // MARK: - Expose Actions
+
+    public func startExpose(siteID: String, provider: ExposeProvider) {
+        lastError = nil
+        do {
+            _ = try engine.startExpose(siteID: siteID, provider: provider)
+            exposeSessions = engine.exposeManager.sessions()
+            syncServiceStates()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func stopExpose(_ sessionID: String) {
+        engine.stopExpose(sessionID: sessionID)
+        exposeSessions = engine.exposeManager.sessions()
+    }
+
+    public func installCloudflared() {
+        guard !isInstallingCloudflared else { return }
+        lastError = nil
+        isInstallingCloudflared = true
+        let eng = engine
+        Task.detached(priority: .userInitiated) {
+            do {
+                try eng.exposeManager.installCloudflared { line in
+                    Task { @MainActor in
+                        self.logs.append(LogEntry(source: "expose", stream: .system, message: line))
+                    }
+                }
+                await MainActor.run {
+                    self.isInstallingCloudflared = false
+                    self.refreshDiagnostics()
+                }
+            } catch {
+                await MainActor.run {
+                    self.isInstallingCloudflared = false
+                    self.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    // MARK: - Logs Hub Actions
+
+    public func selectLogFile(_ path: String?) {
+        selectedLogFilePath = path
+        guard let path else {
+            engine.logWatcher.stopWatching()
+            parsedFileLogs = []
+            return
+        }
+        let label = discoveredLogFiles.first(where: { $0.path == path })?.sourceLabel ?? "file"
+        engine.logWatcher.watchFile(path: path, source: label) { [weak self] entries, replace in
+            Task { @MainActor in
+                guard let self else { return }
+                if replace {
+                    self.parsedFileLogs = entries
+                } else {
+                    self.parsedFileLogs.append(contentsOf: entries)
+                    if self.parsedFileLogs.count > 1500 {
+                        self.parsedFileLogs.removeFirst(self.parsedFileLogs.count - 1500)
+                    }
+                }
+            }
+        }
+    }
+
+    public func truncateSelectedLogFile() {
+        guard let path = selectedLogFilePath else { return }
+        do {
+            try LogFileWatcher.truncateFile(at: path)
+            parsedFileLogs = []
+            refreshAll()
         } catch {
             lastError = error.localizedDescription
         }

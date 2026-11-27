@@ -47,9 +47,29 @@ public struct HerdyPaths: Equatable, Sendable {
         rootDir.appendingPathComponent("logs", isDirectory: true)
     }
 
+    public var servicesDir: URL {
+        rootDir.appendingPathComponent("services", isDirectory: true)
+    }
+
+    public var binDir: URL {
+        rootDir.appendingPathComponent("bin", isDirectory: true)
+    }
+
+    public var reverbRuntimeDir: URL {
+        servicesDir.appendingPathComponent("reverb-runtime", isDirectory: true)
+    }
+
+    public func serviceDataDir(for instanceID: String) -> URL {
+        servicesDir.appendingPathComponent(instanceID, isDirectory: true).appendingPathComponent("data", isDirectory: true)
+    }
+
+    public func serviceConfigDir(for instanceID: String) -> URL {
+        servicesDir.appendingPathComponent(instanceID, isDirectory: true).appendingPathComponent("config", isDirectory: true)
+    }
+
     public func ensureDirectories() throws {
         let fm = FileManager.default
-        let dirs = [rootDir, caddyDir, caddyDataDir, caddyConfigDir, fpmDir, runDir, logsDir]
+        let dirs = [rootDir, caddyDir, caddyDataDir, caddyConfigDir, fpmDir, runDir, logsDir, servicesDir, binDir]
         for dir in dirs {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
