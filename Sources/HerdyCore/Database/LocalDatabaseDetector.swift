@@ -83,6 +83,30 @@ public struct DetectedLocalDatabaseService: Identifiable, Equatable, Hashable, S
             managedServiceID: nil
         )
     }
+
+    public static func isLocalHost(_ host: String) -> Bool {
+        switch host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "", "127.0.0.1", "localhost", "::1", "0.0.0.0", "*":
+            return true
+        default:
+            return false
+        }
+    }
+
+    public func matchesSavedConnection(_ connection: DatabaseConnectionConfig) -> Bool {
+        guard connection.engine == engine, connection.port == port else {
+            return false
+        }
+        if Self.isLocalHost(host) && Self.isLocalHost(connection.host) {
+            return true
+        }
+        return host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            == connection.host.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    public func isSaved(in connections: [DatabaseConnectionConfig]) -> Bool {
+        connections.contains { matchesSavedConnection($0) }
+    }
 }
 
 public enum LocalDatabaseDetector {

@@ -5,21 +5,44 @@ struct DBConnectionSheetView: View {
     @ObservedObject var dbViewModel: HerdyDBViewModel
     @ObservedObject var appViewModel: AppViewModel
     let existing: DatabaseConnectionConfig?
-    var prefill: DatabaseConnectionConfig? = nil
+    let prefill: DatabaseConnectionConfig?
     @Environment(\.dismiss) private var dismiss
 
-    @State private var name: String = ""
-    @State private var engine: DatabaseEngine = .mysql
-    @State private var host: String = "127.0.0.1"
-    @State private var portInput: String = "3306"
-    @State private var username: String = "root"
-    @State private var password: String = ""
-    @State private var defaultDatabase: String = ""
-    @State private var redisDBInput: String = "0"
+    @State private var name: String
+    @State private var engine: DatabaseEngine
+    @State private var host: String
+    @State private var portInput: String
+    @State private var username: String
+    @State private var password: String
+    @State private var defaultDatabase: String
+    @State private var redisDBInput: String
 
     @State private var isTesting = false
     @State private var testStatus: String?
     @State private var testSucceeded = false
+
+    init(
+        dbViewModel: HerdyDBViewModel,
+        appViewModel: AppViewModel,
+        existing: DatabaseConnectionConfig?,
+        prefill: DatabaseConnectionConfig? = nil
+    ) {
+        self.dbViewModel = dbViewModel
+        self.appViewModel = appViewModel
+        self.existing = existing
+        self.prefill = prefill
+
+        let source = existing ?? prefill
+        let initialEngine = source?.engine ?? .mysql
+        _name = State(initialValue: source?.name ?? "")
+        _engine = State(initialValue: initialEngine)
+        _host = State(initialValue: source?.host ?? "127.0.0.1")
+        _portInput = State(initialValue: String(source?.port ?? initialEngine.defaultPort))
+        _username = State(initialValue: source?.username ?? (initialEngine == .mysql ? "root" : (initialEngine == .postgresql ? "postgres" : "")))
+        _password = State(initialValue: source?.password ?? "")
+        _defaultDatabase = State(initialValue: source?.defaultDatabase ?? "")
+        _redisDBInput = State(initialValue: String(source?.redisDB ?? 0))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -95,18 +118,6 @@ struct DBConnectionSheetView: View {
         }
         .padding(20)
         .frame(width: 470, height: 430)
-        .onAppear {
-            if let source = existing ?? prefill {
-                name = source.name
-                engine = source.engine
-                host = source.host
-                portInput = String(source.port)
-                username = source.username
-                password = source.password
-                defaultDatabase = source.defaultDatabase
-                redisDBInput = String(source.redisDB)
-            }
-        }
     }
 
     private func buildConfig() -> DatabaseConnectionConfig {

@@ -682,4 +682,124 @@ final class HerdyDatabaseTests: XCTestCase {
         try Data("CREATE TABLE users (id INT);".utf8).write(to: sqlFile)
         XCTAssertEqual(DatabaseDumpManager.detectImportFormat(atPath: sqlFile.path), .plainSQL)
     }
+
+    func testDetectedDatabaseMatchingAndClientOnlyCatalogHelpers() {
+        XCTAssertEqual(DatabaseEngine.mysql.serviceCategory, .database)
+        XCTAssertEqual(DatabaseEngine.postgresql.serviceCategory, .database)
+        XCTAssertEqual(DatabaseEngine.redis.serviceCategory, .cacheQueue)
+
+        let detectedMySQL = DetectedLocalDatabaseService(
+            engine: .mysql,
+            processName: "mysqld",
+            pid: 1015,
+            host: "127.0.0.1",
+            port: 3306,
+            source: "Homebrew",
+            dataDirectory: "/opt/homebrew/var/mysql"
+        )
+
+        let savedLocalhost = DatabaseConnectionConfig(
+            id: "saved-mysql",
+            name: "MySQL Homebrew",
+            engine: .mysql,
+            host: "localhost",
+            port: 3306,
+            username: "root",
+            password: "secret'pw",
+            defaultDatabase: "app_db"
+        )
+        let savedDifferentPort = DatabaseConnectionConfig(
+            id: "saved-mysql-alt",
+            name: "MySQL 3307",
+            engine: .mysql,
+            host: "127.0.0.1",
+            port: 3307,
+            username: "root"
+        )
+        let savedRemoteHost = DatabaseConnectionConfig(
+            id: "saved-mysql-remote",
+            name: "Remote MySQL",
+            engine: .mysql,
+            host: "10.0.0.5",
+            port: 3306,
+            username: "root"
+        )
+        let savedPg = DatabaseConnectionConfig(
+            id: "saved-pg",
+            name: "Postgres Homebrew",
+            engine: .postgresql,
+            host: "127.0.0.1",
+            port: 5432,
+            username: "dev",
+            password: "pg'pass",
+            defaultDatabase: "herdy"
+        )
+        let savedRedis = DatabaseConnectionConfig(
+            id: "saved-redis",
+            name: "Redis Homebrew",
+            engine: .redis,
+            host: "127.0.0.1",
+            port: 6379,
+            password: "rpass",
+            redisDB: 2
+        )
+
+        XCTAssertTrue(detectedMySQL.matchesSavedConnection(savedLocalhost))
+        XCTAssertFalse(detectedMySQL.matchesSavedConnection(savedDifferentPort))
+        XCTAssertFalse(detectedMySQL.matchesSavedConnection(savedRemoteHost))
+        XCTAssertFalse(detectedMySQL.matchesSavedConnection(savedPg))
+
+        XCTAssertTrue(detectedMySQL.isSaved(in: [savedDifferentPort, savedLocalhost]))
+        XCTAssertFalse(detectedMySQL.isSaved(in: [savedDifferentPort, savedRemoteHost, savedPg]))
+
+        let mysqlCLI = ServiceCatalog.cliCommand(for: savedLocalhost)
+        XCTAssertEqual(
+            mysqlCLI,
+            "MYSQL_PWD='secret'\\''pw' mysql --protocol=tcp -h 'localhost' -P 3306 -u 'root' 'app_db'"
+        )
+        XCTAssertEqual(
+            ServiceCatalog.envSnippet(for: savedLocalhost),
+            """
+            DB_CONNECTION=mysql
+            DB_HOST=localhost
+            DB_PORT=3306
+            DB_DATABASE=app_db
+            DB_USERNAME=root
+            DB_PASSWORD=secret'pw
+            """
+        )
+
+        XCTAssertEqual(
+            ServiceCatalog.cliCommand(for: savedPg),
+            "PGPASSWORD='pg'\\''pass' psql -h '127.0.0.1' -p 5432 -U 'dev' -d 'herdy'"
+        )
+        XCTAssertEqual(
+            ServiceCatalog.envSnippet(for: savedPg),
+            """
+            DB_CONNECTION=pgsql
+            DB_HOST=127.0.0.1
+            DB_PORT=5432
+            DB_DATABASE=herdy
+            DB_USERNAME=dev
+            DB_PASSWORD=pg'pass
+            """
+        )
+
+        XCTAssertEqual(
+            ServiceCatalog.cliCommand(for: savedRedis),
+            "REDISCLI_AUTH='rpass' redis-cli -h '127.0.0.1' -p 6379 -n 2"
+        )
+        XCTAssertEqual(
+            ServiceCatalog.envSnippet(for: savedRedis),
+            """
+            REDIS_CLIENT=phpredis
+            REDIS_HOST=127.0.0.1
+            REDIS_PASSWORD=rpass
+            REDIS_PORT=6379
+            REDIS_DB=2
+            CACHE_STORE=redis
+            QUEUE_CONNECTION=redis
+            """
+        )
+    }
 }

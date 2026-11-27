@@ -337,7 +337,9 @@ public final class HerdyDBViewModel: ObservableObject {
         cancellables.removeAll()
 
         syncConnections(managedServices: appVM.managedServices, custom: appVM.config.databaseConnections)
-        detectedLocalDatabases = appVM.detectedLocalDatabases.filter { !$0.isManagedByHerdy }
+        detectedLocalDatabases = appVM.detectedLocalDatabases.filter {
+            !$0.isManagedByHerdy && !$0.isSaved(in: appVM.config.databaseConnections)
+        }
         serviceStates = appVM.serviceStates
 
         appVM.$managedServices
@@ -349,9 +351,12 @@ public final class HerdyDBViewModel: ObservableObject {
             .store(in: &cancellables)
 
         appVM.$detectedLocalDatabases
+            .combineLatest(appVM.$config)
             .receive(on: DispatchQueue.main)
-            .sink { [weak self] detected in
-                self?.detectedLocalDatabases = detected.filter { !$0.isManagedByHerdy }
+            .sink { [weak self] detected, config in
+                self?.detectedLocalDatabases = detected.filter {
+                    !$0.isManagedByHerdy && !$0.isSaved(in: config.databaseConnections)
+                }
             }
             .store(in: &cancellables)
 
@@ -403,6 +408,16 @@ public final class HerdyDBViewModel: ObservableObject {
         focusedStoppedService = nil
         Task {
             await connect(conn, openDefaultTab: true)
+        }
+    }
+
+    public func openSavedConnection(_ connection: DatabaseConnectionConfig) {
+        selectedConnectionID = connection.id
+        expandedNodeIDs.insert("conn:\(connection.id)")
+        inspectorTarget = .connection(connection.id)
+        focusedStoppedService = nil
+        Task {
+            await connect(connection, openDefaultTab: true)
         }
     }
 

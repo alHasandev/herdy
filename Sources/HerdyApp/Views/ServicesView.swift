@@ -8,9 +8,20 @@ struct ServicesView: View {
     @State private var selectedCategory: ManagedServiceCategory? = nil
     @State private var deleteCandidate: ManagedServiceInstance? = nil
     @State private var editingService: ManagedServiceInstance? = nil
+    @State private var showConnectionSheet = false
+    @State private var editingClientConnection: DatabaseConnectionConfig? = nil
+    @State private var prefillClientConnection: DatabaseConnectionConfig? = nil
+    @State private var deleteClientConnectionCandidate: DatabaseConnectionConfig? = nil
 
-    private var externalDetectedDatabases: [DetectedLocalDatabaseService] {
+    private var allExternalDetectedDatabases: [DetectedLocalDatabaseService] {
         viewModel.detectedLocalDatabases.filter { !$0.isManagedByHerdy }
+    }
+
+    private var unsavedDetectedDatabases: [DetectedLocalDatabaseService] {
+        allExternalDetectedDatabases.filter { svc in
+            !svc.isSaved(in: viewModel.config.databaseConnections)
+                && (selectedCategory == nil || svc.engine.serviceCategory == selectedCategory)
+        }
     }
 
     private var filteredServices: [ManagedServiceInstance] {
@@ -19,8 +30,14 @@ struct ServicesView: View {
         }
     }
 
+    private var filteredClientConnections: [DatabaseConnectionConfig] {
+        viewModel.config.databaseConnections.filter { conn in
+            selectedCategory == nil || conn.engine.serviceCategory == selectedCategory
+        }
+    }
+
     private var showsDetectedLocalDatabases: Bool {
-        !externalDetectedDatabases.isEmpty && (selectedCategory == nil || selectedCategory == .database || selectedCategory == .cacheQueue)
+        !unsavedDetectedDatabases.isEmpty
     }
 
     var body: some View {
@@ -53,12 +70,14 @@ struct ServicesView: View {
 
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
-                    CategoryPill(title: "All (\(viewModel.managedServices.count))", selected: selectedCategory == nil) {
+                    let totalCount = viewModel.managedServices.count + viewModel.config.databaseConnections.count
+                    CategoryPill(title: "All (\(totalCount))", selected: selectedCategory == nil) {
                         selectedCategory = nil
                     }
                     ForEach(ManagedServiceCategory.allCases, id: \.self) { cat in
-                        let count = viewModel.managedServices.filter { $0.type.category == cat }.count
-                        CategoryPill(title: "\(cat.displayName) (\(count))", selected: selectedCategory == cat) {
+                        let managedCount = viewModel.managedServices.filter { $0.type.category == cat }.count
+                        let clientCount = viewModel.config.databaseConnections.filter { $0.engine.serviceCategory == cat }.count
+                        CategoryPill(title: "\(cat.displayName) (\(managedCount + clientCount))", selected: selectedCategory == cat) {
                             selectedCategory = cat
                         }
                     }
@@ -69,12 +88,12 @@ struct ServicesView: View {
 
             Divider()
 
-            if filteredServices.isEmpty && !showsDetectedLocalDatabases {
+            if filteredServices.isEmpty && filteredClientConnections.isEmpty && !showsDetectedLocalDatabases {
                 VStack(spacing: 14) {
                     Image(systemName: "cylinder.split.1x2")
                         .font(.system(size: 42))
                         .foregroundStyle(.secondary)
-                    Text(viewModel.managedServices.isEmpty ? "No Managed Services Added" : "No Services in This Category")
+                    Text((viewModel.managedServices.isEmpty && viewModel.config.databaseConnections.isEmpty) ? "No Managed Services Added" : "No Services in This Category")
                         .font(.headline)
                     Text("Click Add Service for 1-click local installation & setup of MySQL, PostgreSQL, Redis, Reverb, Centrifugo, Meilisearch, Typesense, MinIO, RustFS, or Online S3 (AWS, R2, Spaces, etc.).")
                         .font(.callout)
@@ -94,10 +113,31 @@ struct ServicesView: View {
                     LazyVStack(spacing: 12) {
                         if showsDetectedLocalDatabases {
                             DetectedLocalDatabasesSection(
-                                services: externalDetectedDatabases,
+                                services: unsavedDetectedDatabases,
+                                onRefresh: { viewModel.refreshDetectedLocalDatabases() },
+                                onAddConnection: { svc in
+                                    editingClientConnection = nil
+                                    prefillClientConnection = svc.toConnectionConfig(id: UUID().uuidString)
+                                    showConnectionSheet = true
+                                }
+                            )
+                        }
+
+                        ForEach(filteredClientConnections) { connection in
+                            ClientOnlyDatabaseCard(
+                                viewModel: viewModel,
                                 dbViewModel: dbViewModel,
                                 openWindow: openWindow,
-                                onRefresh: { viewModel.refreshDetectedLocalDatabases() }
+                                connection: connection,
+                                matchedDetected: allExternalDetectedDatabases.first(where: { $0.matchesSavedConnection(connection) }),
+                                onEditRequested: {
+                                    editingClientConnection = connection
+                                    prefillClientConnection = nil
+                                    showConnectionSheet = true
+                                },
+                                onDeleteRequested: {
+                                    deleteClientConnectionCandidate = connection
+                                }
                             )
                         }
 
@@ -108,7 +148,7 @@ struct ServicesView: View {
                                 openWindow: openWindow,
                                 instance: instance,
                                 state: viewModel.serviceStates[instance.id] ?? .stopped,
-                                conflictingLocalDB: instance.isRemote ? nil : externalDetectedDatabases.first(where: { $0.port == instance.port }),
+                                conflictingLocalDB: instance.isRemote ? nil : allExternalDetectedDatabases.first(where: { $0.port == instance.port }),
                                 onEditRequested: { editingService = instance },
                                 onDeleteRequested: { deleteCandidate = instance }
                             )
@@ -126,6 +166,38 @@ struct ServicesView: View {
         }
         .sheet(item: $editingService) { svc in
             AddServiceSheetView(viewModel: viewModel, editingInstance: svc)
+        }
+        .sheet(isPresented: $showConnectionSheet, onDismiss: {
+            editingClientConnection = nil
+            prefillClientConnection = nil
+        }) {
+            DBConnectionSheetView(
+                dbViewModel: dbViewModel,
+                appViewModel: viewModel,
+                existing: editingClientConnection,
+                prefill: prefillClientConnection
+            )
+        }
+        .confirmationDialog(
+            "Remove \(deleteClientConnectionCandidate?.name ?? "Connection")?",
+            isPresented: Binding(
+                get: { deleteClientConnectionCandidate != nil },
+                set: { if !$0 { deleteClientConnectionCandidate = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let conn = deleteClientConnectionCandidate {
+                Button("Remove Saved Connection", role: .destructive) {
+                    dbViewModel.disconnect(conn.id)
+                    viewModel.deleteDatabaseConnection(id: conn.id)
+                    deleteClientConnectionCandidate = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    deleteClientConnectionCandidate = nil
+                }
+            }
+        } message: {
+            Text("Removing this Client Only connection only deletes the saved connection from Herdy. The external database server and its data are not affected.")
         }
         .confirmationDialog(
             "Remove \(deleteCandidate?.name ?? "Service")?",
@@ -174,9 +246,8 @@ struct ServicesView: View {
 
 private struct DetectedLocalDatabasesSection: View {
     let services: [DetectedLocalDatabaseService]
-    @ObservedObject var dbViewModel: HerdyDBViewModel
-    let openWindow: OpenWindowAction
     let onRefresh: () -> Void
+    let onAddConnection: (DetectedLocalDatabaseService) -> Void
 
     var body: some View {
         GroupBox {
@@ -200,7 +271,7 @@ private struct DetectedLocalDatabasesSection: View {
                     .help("Re-scan active local databases")
                 }
 
-                Text("External database servers currently running on this Mac (visible to DBeaver/Navicat). Open directly in Herdy DB without port conflicts.")
+                Text("External database servers currently running on this Mac. Click + to configure and add as a Client Only connection without port conflicts.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
@@ -235,23 +306,13 @@ private struct DetectedLocalDatabasesSection: View {
                         Spacer()
 
                         Button {
-                            NSApp.activate(ignoringOtherApps: true)
-                            openWindow(id: "herdy-db")
-                            dbViewModel.prepareSaveDetectedConnection(svc)
+                            onAddConnection(svc)
                         } label: {
-                            Text("Save Connection…")
-                        }
-                        .controlSize(.small)
-
-                        Button {
-                            NSApp.activate(ignoringOtherApps: true)
-                            openWindow(id: "herdy-db")
-                            dbViewModel.openDetectedLocalDatabase(svc)
-                        } label: {
-                            Label("Open in Herdy DB", systemImage: "tablecells")
+                            Image(systemName: "plus")
                         }
                         .buttonStyle(.borderedProminent)
                         .controlSize(.small)
+                        .help("Add as Client Only connection")
                     }
                     .padding(8)
                     .background(Color.secondary.opacity(0.06))
@@ -259,6 +320,164 @@ private struct DetectedLocalDatabasesSection: View {
                 }
             }
             .padding(6)
+        }
+    }
+}
+
+private struct ClientOnlyDatabaseCard: View {
+    @ObservedObject var viewModel: AppViewModel
+    @ObservedObject var dbViewModel: HerdyDBViewModel
+    let openWindow: OpenWindowAction
+    let connection: DatabaseConnectionConfig
+    let matchedDetected: DetectedLocalDatabaseService?
+    let onEditRequested: () -> Void
+    let onDeleteRequested: () -> Void
+
+    @State private var showEnvPreview = false
+
+    private var statusDotColor: Color {
+        if matchedDetected != nil {
+            return .green
+        }
+        return DetectedLocalDatabaseService.isLocalHost(connection.host) ? .secondary.opacity(0.4) : .blue
+    }
+
+    private var statusLabel: String {
+        if let det = matchedDetected {
+            return "Running · \(det.source) (PID \(det.pid))"
+        }
+        return DetectedLocalDatabaseService.isLocalHost(connection.host) ? "Offline" : "External"
+    }
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 10) {
+                    Image(systemName: connection.engine.symbolName)
+                        .font(.title3)
+                        .foregroundStyle(.mint)
+                        .frame(width: 26)
+
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 8) {
+                            Text(connection.name)
+                                .font(.headline)
+                            Text(connection.engine.serviceCategory.displayName)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.secondary.opacity(0.14))
+                                .clipShape(Capsule())
+                            Text("Client Only")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 7)
+                                .padding(.vertical, 2)
+                                .background(Color.mint.opacity(0.16))
+                                .foregroundStyle(.mint)
+                                .clipShape(Capsule())
+                            Text(connection.engine.displayName)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(.secondary)
+                        }
+
+                        HStack(spacing: 12) {
+                            HStack(spacing: 5) {
+                                Circle()
+                                    .fill(statusDotColor)
+                                    .frame(width: 8, height: 8)
+                                Text(statusLabel)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                            }
+
+                            Text("\(connection.host):\(connection.port)")
+                                .font(.caption.monospaced())
+                                .foregroundStyle(.secondary)
+
+                            if let dir = matchedDetected?.dataDirectory {
+                                Text("Data: \(dir)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else if !connection.defaultDatabase.isEmpty {
+                                Text("DB: \(connection.defaultDatabase)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            } else if connection.engine == .redis {
+                                Text("DB \(connection.redisDB)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+
+                    Spacer()
+                }
+
+                Divider()
+
+                HStack(spacing: 10) {
+                    Button {
+                        NSApp.activate(ignoringOtherApps: true)
+                        openWindow(id: "herdy-db")
+                        dbViewModel.openSavedConnection(connection)
+                    } label: {
+                        Label("Herdy DB", systemImage: "tablecells")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .help("Open in Herdy DB viewer & editor")
+
+                    Button {
+                        viewModel.openDatabaseConnectionCLI(connection)
+                    } label: {
+                        Label("Open CLI", systemImage: "terminal")
+                    }
+                    .controlSize(.small)
+
+                    Button {
+                        viewModel.copyDatabaseConnectionEnv(connection)
+                    } label: {
+                        Label("Copy .env", systemImage: "doc.on.doc")
+                    }
+                    .controlSize(.small)
+
+                    Button(showEnvPreview ? "Hide .env" : "Preview .env") {
+                        showEnvPreview.toggle()
+                    }
+                    .controlSize(.small)
+
+                    Spacer()
+
+                    Button {
+                        onEditRequested()
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Edit connection configuration")
+
+                    Button(role: .destructive) {
+                        onDeleteRequested()
+                    } label: {
+                        Image(systemName: "trash")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Remove saved connection")
+                }
+
+                if showEnvPreview {
+                    Text(ServiceCatalog.envSnippet(for: connection))
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                        .padding(8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.secondary.opacity(0.08))
+                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            .padding(8)
         }
     }
 }

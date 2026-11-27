@@ -848,6 +848,18 @@ public final class AppViewModel: ObservableObject {
 
     public func openServiceCLI(_ instance: ManagedServiceInstance) {
         guard let cmd = ServiceCatalog.cliCommand(for: instance, paths: engine.paths) else { return }
+        runInTerminal(cmd)
+    }
+
+    public func copyDatabaseConnectionEnv(_ connection: DatabaseConnectionConfig) {
+        copyToClipboard(ServiceCatalog.envSnippet(for: connection))
+    }
+
+    public func openDatabaseConnectionCLI(_ connection: DatabaseConnectionConfig) {
+        runInTerminal(ServiceCatalog.cliCommand(for: connection))
+    }
+
+    private func runInTerminal(_ cmd: String) {
         let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let script = "tell application \"Terminal\" to activate\ntell application \"Terminal\" to do script \"\(escaped)\""
         let proc = Process()

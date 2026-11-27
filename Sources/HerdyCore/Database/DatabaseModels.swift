@@ -42,6 +42,13 @@ public enum DatabaseEngine: String, Codable, CaseIterable, Identifiable, Hashabl
     public var isRelational: Bool {
         self == .mysql || self == .postgresql
     }
+
+    public var serviceCategory: ManagedServiceCategory {
+        switch self {
+        case .mysql, .postgresql: return .database
+        case .redis: return .cacheQueue
+        }
+    }
 }
 
 public struct DatabaseConnectionConfig: Identifiable, Codable, Equatable, Hashable, Sendable {

@@ -697,4 +697,102 @@ public enum ServiceCatalog {
             return lines.joined(separator: "\n")
         }
     }
+
+    private static func shellQuote(_ value: String) -> String {
+        "'\(value.replacingOccurrences(of: "'", with: "'\\''"))'"
+    }
+
+    public static func cliCommand(for connection: DatabaseConnectionConfig) -> String {
+        let host = connection.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "127.0.0.1" : connection.host
+        let user = connection.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let db = connection.defaultDatabase.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch connection.engine {
+        case .mysql:
+            var parts: [String] = []
+            if !connection.password.isEmpty {
+                parts.append("MYSQL_PWD=\(shellQuote(connection.password))")
+            }
+            parts.append("mysql --protocol=tcp -h \(shellQuote(host)) -P \(connection.port)")
+            if !user.isEmpty {
+                parts.append("-u \(shellQuote(user))")
+            }
+            if !db.isEmpty {
+                parts.append(shellQuote(db))
+            }
+            return parts.joined(separator: " ")
+
+        case .postgresql:
+            var parts: [String] = []
+            if !connection.password.isEmpty {
+                parts.append("PGPASSWORD=\(shellQuote(connection.password))")
+            }
+            parts.append("psql -h \(shellQuote(host)) -p \(connection.port)")
+            if !user.isEmpty {
+                parts.append("-U \(shellQuote(user))")
+            }
+            if !db.isEmpty {
+                parts.append("-d \(shellQuote(db))")
+            }
+            return parts.joined(separator: " ")
+
+        case .redis:
+            var parts: [String] = []
+            if !connection.password.isEmpty {
+                parts.append("REDISCLI_AUTH=\(shellQuote(connection.password))")
+            }
+            parts.append("redis-cli -h \(shellQuote(host)) -p \(connection.port)")
+            if connection.redisDB != 0 {
+                parts.append("-n \(connection.redisDB)")
+            }
+            return parts.joined(separator: " ")
+        }
+    }
+
+    public static func envSnippet(for connection: DatabaseConnectionConfig) -> String {
+        let host = connection.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "127.0.0.1" : connection.host
+        let user = connection.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let db = connection.defaultDatabase.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        switch connection.engine {
+        case .mysql:
+            let resolvedUser = user.isEmpty ? "root" : user
+            let resolvedDB = db.isEmpty ? "laravel" : db
+            return """
+            DB_CONNECTION=mysql
+            DB_HOST=\(host)
+            DB_PORT=\(connection.port)
+            DB_DATABASE=\(resolvedDB)
+            DB_USERNAME=\(resolvedUser)
+            DB_PASSWORD=\(connection.password)
+            """
+
+        case .postgresql:
+            let resolvedUser = user.isEmpty ? "postgres" : user
+            let resolvedDB = db.isEmpty ? "postgres" : db
+            return """
+            DB_CONNECTION=pgsql
+            DB_HOST=\(host)
+            DB_PORT=\(connection.port)
+            DB_DATABASE=\(resolvedDB)
+            DB_USERNAME=\(resolvedUser)
+            DB_PASSWORD=\(connection.password)
+            """
+
+        case .redis:
+            let resolvedPass = connection.password.isEmpty ? "null" : connection.password
+            var lines = [
+                "REDIS_CLIENT=phpredis",
+                "REDIS_HOST=\(host)",
+                "REDIS_PASSWORD=\(resolvedPass)",
+                "REDIS_PORT=\(connection.port)"
+            ]
+            if connection.redisDB != 0 {
+                lines.append("REDIS_DB=\(connection.redisDB)")
+            }
+            lines.append("CACHE_STORE=redis")
+            lines.append("QUEUE_CONNECTION=redis")
+            return lines.joined(separator: "\n")
+        }
+    }
 }
