@@ -1266,6 +1266,223 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile))
     }
 
+    func testRemoteStorageCatalogInstanceEnvAndBackwardsCompat() throws {
+        XCTAssertTrue(ManagedServiceType.remoteS3.isRemote)
+        XCTAssertEqual(ManagedServiceType.remoteS3.category, .storage)
+        XCTAssertEqual(ServiceCatalog.installStrategy(for: .remoteS3), .remote)
+
+        let availability = ServiceCatalog.discoverAllAvailability(paths: HerdyPaths(rootDir: tempRoot))
+        XCTAssertEqual(availability[.remoteS3]?.installed, true)
+        XCTAssertEqual(availability[.remoteS3]?.versions, [])
+        XCTAssertEqual(availability[.remoteS3]?.installStrategy, .remote)
+
+        let r2 = ServiceCatalog.makeInstance(
+            type: .remoteS3,
+            name: "Media R2",
+            settingsOverrides: [
+                "provider": RemoteStorageProvider.cloudflareR2.rawValue,
+                "endpoint": "acct123.r2.cloudflarestorage.com/",
+                "region": "auto",
+                "bucket": "assets",
+                "accessKey": "r2-key",
+                "secretKey": "r2-secret",
+                "publicURL": "https://cdn.example.com",
+                "usePathStyle": "false"
+            ]
+        )
+        XCTAssertEqual(r2.port, 0)
+        XCTAssertNil(r2.consolePort)
+        XCTAssertFalse(r2.autoStart)
+        XCTAssertEqual(r2.remoteEndpoint, "https://acct123.r2.cloudflarestorage.com")
+        XCTAssertEqual(r2.endpointDisplaySummary, "acct123.r2.cloudflarestorage.com/assets")
+        XCTAssertEqual(ServiceCatalog.webUIURL(for: r2), RemoteStorageProvider.cloudflareR2.defaultConsoleURL)
+
+        let r2Env = ServiceCatalog.envSnippet(for: r2)
+        XCTAssertTrue(r2Env.contains("FILESYSTEM_DISK=s3"))
+        XCTAssertTrue(r2Env.contains("AWS_ACCESS_KEY_ID=r2-key"))
+        XCTAssertTrue(r2Env.contains("AWS_SECRET_ACCESS_KEY=r2-secret"))
+        XCTAssertTrue(r2Env.contains("AWS_DEFAULT_REGION=auto"))
+        XCTAssertTrue(r2Env.contains("AWS_BUCKET=assets"))
+        XCTAssertTrue(r2Env.contains("AWS_URL=https://cdn.example.com"))
+        XCTAssertTrue(r2Env.contains("AWS_ENDPOINT=https://acct123.r2.cloudflarestorage.com"))
+        XCTAssertTrue(r2Env.contains("AWS_USE_PATH_STYLE_ENDPOINT=false"))
+
+        let r2Second = ServiceCatalog.makeInstance(
+            type: .remoteS3,
+            name: "Media R2",
+            existingInstances: [r2]
+        )
+        XCTAssertEqual(r2Second.id, "media-r2-2")
+
+        let aws = ServiceCatalog.makeInstance(
+            type: .remoteS3,
+            settingsOverrides: [
+                "provider": RemoteStorageProvider.awsS3.rawValue,
+                "region": "ap-southeast-1",
+                "bucket": "prod-uploads",
+                "accessKey": "AKIA_TEST",
+                "secretKey": "SECRET_TEST",
+                "consoleURL": "https://console.aws.amazon.com/s3/buckets/prod-uploads"
+            ],
+            existingInstances: [r2, r2Second]
+        )
+        XCTAssertEqual(aws.name, "Amazon S3 (prod-uploads)")
+        XCTAssertEqual(ServiceCatalog.webUIURL(for: aws), "https://console.aws.amazon.com/s3/buckets/prod-uploads")
+        let awsEnv = ServiceCatalog.envSnippet(for: aws)
+        XCTAssertFalse(awsEnv.contains("AWS_ENDPOINT="))
+        XCTAssertTrue(awsEnv.contains("AWS_DEFAULT_REGION=ap-southeast-1"))
+        XCTAssertTrue(awsEnv.contains("AWS_BUCKET=prod-uploads"))
+
+        let manager = ManagedServiceManager(paths: HerdyPaths(rootDir: tempRoot))
+        XCTAssertThrowsError(try manager.buildLaunchSpec(for: r2, sites: [], phpInstallations: [])) { error in
+            guard case ManagedServiceError.remoteServiceNotStartable = error else {
+                XCTFail("Expected remoteServiceNotStartable error, got \(error)")
+                return
+            }
+        }
+
+        let cfg = HerdyConfig(managedServices: [r2, aws])
+        let encoded = try JSONEncoder().encode(cfg)
+        let decoded = try JSONDecoder().decode(HerdyConfig.self, from: encoded)
+        XCTAssertEqual(decoded.managedServices, [r2, aws])
+    }
+
+    func testRemoteStorageURLBuilderSigV4SigningAndResponseInterpretation() throws {
+        XCTAssertEqual(RemoteStorageClient.normalizeEndpoint("  s3.example.com/// "), "https://s3.example.com")
+        XCTAssertEqual(RemoteStorageClient.normalizeEndpoint("http://192.168.1.50:9000/"), "http://192.168.1.50:9000")
+
+        // AWS virtual-hosted style
+        let awsVHost = ServiceCatalog.makeInstance(
+            type: .remoteS3,
+            settingsOverrides: [
+                "provider": RemoteStorageProvider.awsS3.rawValue,
+                "region": "us-east-1",
+                "bucket": "my-bucket",
+                "accessKey": "AKIATESTKEY",
+                "secretKey": "test-secret-key",
+                "usePathStyle": "false"
+            ]
+        )
+        let awsVHostProbe = try RemoteStorageClient.buildProbeURL(for: awsVHost)
+        XCTAssertEqual(awsVHostProbe.url.absoluteString, "https://my-bucket.s3.us-east-1.amazonaws.com/")
+        XCTAssertEqual(awsVHostProbe.method, "HEAD")
+
+        // AWS path style
+        let awsPath = ServiceCatalog.makeInstance(
+            type: .remoteS3,
+            settingsOverrides: [
+                "provider": RemoteStorageProvider.awsS3.rawValue,
+                "region": "us-east-1",
+                "bucket": "my-bucket",
+                "usePathStyle": "true"
+            ]
+        )
+        let awsPathProbe = try RemoteStorageClient.buildProbeURL(for: awsPath)
+        XCTAssertEqual(awsPathProbe.url.absoluteString, "https://s3.us-east-1.amazonaws.com/my-bucket")
+        XCTAssertEqual(awsPathProbe.method, "HEAD")
+
+        // Cloudflare R2 custom endpoint
+        let r2 = ServiceCatalog.makeInstance(
+            type: .remoteS3,
+            settingsOverrides: [
+                "provider": RemoteStorageProvider.cloudflareR2.rawValue,
+                "endpoint": "https://acct.r2.cloudflarestorage.com",
+                "region": "auto",
+                "bucket": "my-bucket",
+                "usePathStyle": "false"
+            ]
+        )
+        let r2Probe = try RemoteStorageClient.buildProbeURL(for: r2)
+        XCTAssertEqual(r2Probe.url.absoluteString, "https://my-bucket.acct.r2.cloudflarestorage.com/")
+        XCTAssertEqual(r2Probe.method, "HEAD")
+
+        // Supabase subpath endpoint
+        let supabase = ServiceCatalog.makeInstance(
+            type: .remoteS3,
+            settingsOverrides: [
+                "provider": RemoteStorageProvider.supabaseStorage.rawValue,
+                "endpoint": "https://abc.supabase.co/storage/v1/s3",
+                "region": "ap-southeast-1",
+                "bucket": "avatars"
+            ]
+        )
+        let supaProbe = try RemoteStorageClient.buildProbeURL(for: supabase)
+        XCTAssertEqual(supaProbe.url.absoluteString, "https://abc.supabase.co/storage/v1/s3/avatars")
+        XCTAssertEqual(supaProbe.method, "HEAD")
+
+        // Missing required endpoint
+        let missingEndpoint = ServiceCatalog.makeInstance(
+            type: .remoteS3,
+            settingsOverrides: [
+                "provider": RemoteStorageProvider.cloudflareR2.rawValue,
+                "endpoint": "",
+                "region": "auto"
+            ]
+        )
+        XCTAssertThrowsError(try RemoteStorageClient.buildProbeURL(for: missingEndpoint)) { error in
+            XCTAssertEqual(error as? RemoteStorageError, .missingEndpoint(.cloudflareR2))
+        }
+
+        // Empty bucket uses GET on root
+        let noBucket = ServiceCatalog.makeInstance(
+            type: .remoteS3,
+            settingsOverrides: [
+                "provider": RemoteStorageProvider.customS3.rawValue,
+                "endpoint": "https://s3.example.com",
+                "bucket": ""
+            ]
+        )
+        let noBucketProbe = try RemoteStorageClient.buildProbeURL(for: noBucket)
+        XCTAssertEqual(noBucketProbe.url.absoluteString, "https://s3.example.com/")
+        XCTAssertEqual(noBucketProbe.method, "GET")
+
+        // SigV4 signing with fixed UTC date
+        let fixedDate = Date(timeIntervalSince1970: 1795824000) // 2026-11-28T00:00:00Z
+        let signedReq = try RemoteStorageClient.buildSignedRequest(for: awsVHost, now: fixedDate)
+        XCTAssertEqual(signedReq.value(forHTTPHeaderField: "x-amz-date"), "20261128T000000Z")
+        XCTAssertEqual(
+            signedReq.value(forHTTPHeaderField: "x-amz-content-sha256"),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        )
+        let authHeader = signedReq.value(forHTTPHeaderField: "Authorization") ?? ""
+        XCTAssertTrue(
+            authHeader.hasPrefix("AWS4-HMAC-SHA256 Credential=AKIATESTKEY/20261128/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=")
+        )
+
+        // Without credentials -> unsigned
+        let unsignedReq = try RemoteStorageClient.buildSignedRequest(for: noBucket, now: fixedDate)
+        XCTAssertNil(unsignedReq.value(forHTTPHeaderField: "Authorization"))
+
+        // HTTP response interpretation
+        let okRes = RemoteStorageClient.interpretHTTPResponse(statusCode: 200, headers: [:], bucket: "my-bucket", authenticatedRequest: true, targetURL: "https://example.com")
+        XCTAssertTrue(okRes.reachable)
+        XCTAssertTrue(okRes.authenticated)
+
+        let redirectRes = RemoteStorageClient.interpretHTTPResponse(statusCode: 301, headers: ["x-amz-bucket-region": "ap-southeast-1"], bucket: "my-bucket", authenticatedRequest: true, targetURL: "https://example.com")
+        XCTAssertTrue(redirectRes.reachable)
+        XCTAssertFalse(redirectRes.authenticated)
+        XCTAssertTrue(redirectRes.summary.contains("ap-southeast-1"))
+
+        let deniedAuth = RemoteStorageClient.interpretHTTPResponse(statusCode: 403, headers: [:], bucket: "my-bucket", authenticatedRequest: true, targetURL: "https://example.com")
+        XCTAssertTrue(deniedAuth.reachable)
+        XCTAssertFalse(deniedAuth.authenticated)
+        XCTAssertTrue(deniedAuth.summary.contains("Access denied"))
+
+        let deniedAnon = RemoteStorageClient.interpretHTTPResponse(statusCode: 403, headers: [:], bucket: "my-bucket", authenticatedRequest: false, targetURL: "https://example.com")
+        XCTAssertTrue(deniedAnon.reachable)
+        XCTAssertFalse(deniedAnon.authenticated)
+        XCTAssertTrue(deniedAnon.summary.contains("add Access Key"))
+
+        let notFound = RemoteStorageClient.interpretHTTPResponse(statusCode: 404, headers: [:], bucket: "my-bucket", authenticatedRequest: true, targetURL: "https://example.com")
+        XCTAssertTrue(notFound.reachable)
+        XCTAssertFalse(notFound.authenticated)
+        XCTAssertTrue(notFound.summary.contains("not found"))
+
+        let serverErr = RemoteStorageClient.interpretHTTPResponse(statusCode: 500, headers: [:], bucket: "my-bucket", authenticatedRequest: true, targetURL: "https://example.com")
+        XCTAssertFalse(serverErr.reachable)
+        XCTAssertFalse(serverErr.authenticated)
+    }
+
     private func createFiles(in dir: URL, files: [String: String]) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)

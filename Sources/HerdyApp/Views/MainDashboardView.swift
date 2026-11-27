@@ -48,10 +48,15 @@ struct MainDashboardView: View {
 
                 VStack(alignment: .leading, spacing: 8) {
                     let activeSvcCount = viewModel.serviceStates.values.filter(\.isRunning).count
+                    let localServices = viewModel.managedServices.filter { !$0.isRemote }
+                    let remoteCount = viewModel.managedServices.count - localServices.count
+                    let svcDetail = remoteCount > 0
+                        ? "\(activeSvcCount)/\(localServices.count) · \(remoteCount) cloud"
+                        : "\(activeSvcCount)/\(localServices.count)"
                     StatusDotRow(label: "Caddy Proxy", active: viewModel.caddyRunning, detail: ":\(viewModel.config.httpsPort)")
                     StatusDotRow(label: "Wildcard DNS", active: viewModel.dnsRunning, detail: "*.\(viewModel.config.tld)")
                     StatusDotRow(label: "PHP-FPM Pools", active: !viewModel.activeFPMPools.isEmpty, detail: "\(viewModel.activeFPMPools.count) active")
-                    StatusDotRow(label: "Managed Services", active: activeSvcCount > 0, detail: "\(activeSvcCount)/\(viewModel.managedServices.count)")
+                    StatusDotRow(label: "Managed Services", active: activeSvcCount > 0 || remoteCount > 0, detail: svcDetail)
                     StatusDotRow(label: "Active Shares", active: !viewModel.exposeSessions.isEmpty, detail: "\(viewModel.exposeSessions.count)")
 
                     Button {

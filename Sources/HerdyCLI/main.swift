@@ -540,7 +540,12 @@ struct CLI {
             print("Available Service Types:")
             for type in ManagedServiceType.allCases {
                 let avail = availability[type]
-                let status = (avail?.installed == true) ? "INSTALLED (\(avail?.versions.map(\.version).joined(separator: ", ") ?? ""))" : "not installed"
+                let status: String
+                if type.isRemote {
+                    status = "CLOUD / REMOTE (no local install)"
+                } else {
+                    status = (avail?.installed == true) ? "INSTALLED (\(avail?.versions.map(\.version).joined(separator: ", ") ?? ""))" : "not installed"
+                }
                 print("  \(pad(type.rawValue, 14)) \(pad(type.category.displayName, 16)) \(status)")
             }
             print("\nConfigured Instances:")
@@ -548,9 +553,14 @@ struct CLI {
                 print("  (none — add one with `herdy service add <type>`)")
             } else {
                 for svc in config.managedServices {
-                    let portDesc = svc.consolePort.map { ":\(svc.port) (console :\( $0 ))" } ?? ":\(svc.port)"
-                    let dirNote = svc.usesCustomDataDirectory ? " [custom: \(svc.customDataDirectory ?? "")]" : ""
-                    print("  \(pad(svc.id, 22)) \(pad(svc.type.displayName, 16)) \(pad(portDesc, 22)) \(svc.name)\(dirNote)")
+                    if svc.isRemote {
+                        let summary = "\(svc.endpointDisplaySummary) [\(svc.remoteStorageProvider.displayName)]"
+                        print("  \(pad(svc.id, 22)) \(pad(svc.type.displayName, 16)) \(pad(summary, 36)) \(svc.name)")
+                    } else {
+                        let portDesc = svc.consolePort.map { ":\(svc.port) (console :\($0))" } ?? ":\(svc.port)"
+                        let dirNote = svc.usesCustomDataDirectory ? " [custom: \(svc.customDataDirectory ?? "")]" : ""
+                        print("  \(pad(svc.id, 22)) \(pad(svc.type.displayName, 16)) \(pad(portDesc, 22)) \(svc.name)\(dirNote)")
+                    }
                 }
             }
 
@@ -571,7 +581,7 @@ struct CLI {
         case "add":
             guard let rawType = args.dropFirst().first,
                   let type = ManagedServiceType(rawValue: rawType.lowercased()) else {
-                fputs("Usage: herdy service add <\(ManagedServiceType.allCases.map(\.rawValue).joined(separator: "|"))> [--port <p>] [--name <n>] [--version <v>] [--data-dir <path>] [--db-user <u>] [--db-password <p>] [--site <site>] [--standalone]\n", stderr)
+                fputs("Usage: herdy service add <\(ManagedServiceType.allCases.map(\.rawValue).joined(separator: "|"))> [--port <p>] [--name <n>] [--version <v>] [--data-dir <path>] [--db-user <u>] [--db-password <p>] [--site <site>] [--standalone] [--provider <p>] [--endpoint <url>] [--region <r>] [--bucket <b>] [--access-key <k>] [--secret-key <s>] [--public-url <url>] [--console-url <url>] [--path-style|--no-path-style]\n", stderr)
                 Foundation.exit(1)
             }
             let opts = parseFlagMap(Array(args.dropFirst(2)))
@@ -592,6 +602,37 @@ struct CLI {
                 settingsOverrides["dbPassword"] = dbPass
             }
 
+            if type.isRemote {
+                let provider: RemoteStorageProvider
+                if let rawProvider = opts["--provider"] {
+                    guard let parsed = RemoteStorageProvider(rawValue: rawProvider.lowercased()) else {
+                        let valid = RemoteStorageProvider.allCases.map(\.rawValue).joined(separator: "|")
+                        fputs("Unknown remote storage provider '\(rawProvider)'. Valid providers: \(valid)\n", stderr)
+                        Foundation.exit(1)
+                    }
+                    provider = parsed
+                } else if opts["--endpoint"] != nil {
+                    provider = .customS3
+                } else {
+                    provider = .cloudflareR2
+                }
+                settingsOverrides["provider"] = provider.rawValue
+                settingsOverrides["region"] = opts["--region"] ?? provider.defaultRegion
+                settingsOverrides["endpoint"] = opts["--endpoint"] ?? provider.defaultEndpoint
+                if let bucket = opts["--bucket"] { settingsOverrides["bucket"] = bucket }
+                if let accessKey = opts["--access-key"] { settingsOverrides["accessKey"] = accessKey }
+                if let secretKey = opts["--secret-key"] { settingsOverrides["secretKey"] = secretKey }
+                if let publicURL = opts["--public-url"] { settingsOverrides["publicURL"] = publicURL }
+                if let consoleURL = opts["--console-url"] { settingsOverrides["consoleURL"] = consoleURL }
+                if args.contains("--path-style") {
+                    settingsOverrides["usePathStyle"] = "true"
+                } else if args.contains("--no-path-style") {
+                    settingsOverrides["usePathStyle"] = "false"
+                } else {
+                    settingsOverrides["usePathStyle"] = provider.defaultUsePathStyle ? "true" : "false"
+                }
+            }
+
             let config = try store.load()
             let instance = ServiceCatalog.makeInstance(
                 type: type,
@@ -606,10 +647,14 @@ struct CLI {
                 existingInstances: config.managedServices
             )
             _ = try store.update { $0.managedServices.append(instance) }
-            let dirSummary = instance.usesCustomDataDirectory ? " (data dir: \(instance.customDataDirectory ?? ""))" : ""
-            print("Added service \(instance.id) (\(instance.type.displayName)) on port \(instance.port)\(dirSummary)")
-            if availability[type]?.installed != true {
-                print("Note: \(type.displayName) binary not detected yet. Run `herdy service install \(type.rawValue)` to install it.")
+            if instance.isRemote {
+                print("Added remote storage \(instance.id) (\(instance.remoteStorageProvider.displayName)) -> \(instance.endpointDisplaySummary)")
+            } else {
+                let dirSummary = instance.usesCustomDataDirectory ? " (data dir: \(instance.customDataDirectory ?? ""))" : ""
+                print("Added service \(instance.id) (\(instance.type.displayName)) on port \(instance.port)\(dirSummary)")
+                if availability[type]?.installed != true {
+                    print("Note: \(type.displayName) binary not detected yet. Run `herdy service install \(type.rawValue)` to install it.")
+                }
             }
 
         case "install":
@@ -664,6 +709,10 @@ struct CLI {
             }
             guard let svc = engine.config.managedServices.first(where: { $0.id == id }) else {
                 fputs("Service '\(id)' not found.\n", stderr)
+                Foundation.exit(1)
+            }
+            if svc.isRemote {
+                fputs("\(svc.name) is an online/remote storage profile and does not run locally. Use `herdy service env \(svc.id)` to print its .env snippet.\n", stderr)
                 Foundation.exit(1)
             }
             try engine.startManagedService(svc.id)

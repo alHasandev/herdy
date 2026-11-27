@@ -21,6 +21,7 @@ public enum ManagedServiceError: LocalizedError {
     case installFailed(String)
     case invalidDataDirectory(String)
     case portInUse(port: Int, processName: String, pid: Int32?)
+    case remoteServiceNotStartable(String)
 
     public var errorDescription: String? {
         switch self {
@@ -37,6 +38,8 @@ public enum ManagedServiceError: LocalizedError {
         case .portInUse(let port, let processName, let pid):
             let pidPart = pid.map { " (PID \($0))" } ?? ""
             return "Port \(port) is already in use by \(processName)\(pidPart). Stop that service (e.g. `brew services stop ...`) or change this service's port."
+        case .remoteServiceNotStartable(let name):
+            return "\(name) is a remote/online service and does not run as a local process."
         }
     }
 }
@@ -326,6 +329,9 @@ public final class ManagedServiceManager {
                 configFilePath: nil,
                 configFileContents: nil
             )
+
+        case .remoteS3:
+            throw ManagedServiceError.remoteServiceNotStartable(instance.name)
         }
     }
 
@@ -334,6 +340,9 @@ public final class ManagedServiceManager {
         sites: [DetectedSite],
         phpInstallations: [PHPInstallation]
     ) throws {
+        if instance.isRemote {
+            throw ManagedServiceError.remoteServiceNotStartable(instance.name)
+        }
         if state(for: instance.id).isRunning {
             return
         }
@@ -557,6 +566,10 @@ public final class ManagedServiceManager {
 
         case .composerReverb:
             try provisionStandaloneReverb(phpInstallations: phpInstallations, onOutput: onOutput)
+
+        case .remote:
+            onOutput?("[SKIP] \(type.displayName) is an online/remote service and does not require local binary installation.")
+            return
         }
     }
 

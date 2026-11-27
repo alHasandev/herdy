@@ -623,6 +623,89 @@ public struct EnvironmentDiagnostics: Equatable, Sendable {
 
 // MARK: - Managed Services
 
+public enum RemoteStorageProvider: String, Codable, CaseIterable, Identifiable, Sendable {
+    case awsS3 = "aws-s3"
+    case cloudflareR2 = "cloudflare-r2"
+    case digitalOceanSpaces = "digitalocean-spaces"
+    case backblazeB2 = "backblaze-b2"
+    case wasabi = "wasabi"
+    case supabaseStorage = "supabase-storage"
+    case googleCloudStorage = "gcs"
+    case customS3 = "custom-s3"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .awsS3: return "Amazon S3"
+        case .cloudflareR2: return "Cloudflare R2"
+        case .digitalOceanSpaces: return "DigitalOcean Spaces"
+        case .backblazeB2: return "Backblaze B2"
+        case .wasabi: return "Wasabi"
+        case .supabaseStorage: return "Supabase Storage"
+        case .googleCloudStorage: return "Google Cloud Storage"
+        case .customS3: return "Custom S3-Compatible"
+        }
+    }
+
+    public var defaultRegion: String {
+        switch self {
+        case .awsS3: return "us-east-1"
+        case .cloudflareR2: return "auto"
+        case .digitalOceanSpaces: return "sgp1"
+        case .backblazeB2: return "us-west-004"
+        case .wasabi: return "us-east-1"
+        case .supabaseStorage: return "ap-southeast-1"
+        case .googleCloudStorage: return "auto"
+        case .customS3: return "us-east-1"
+        }
+    }
+
+    public var defaultEndpoint: String {
+        switch self {
+        case .googleCloudStorage: return "https://storage.googleapis.com"
+        default: return ""
+        }
+    }
+
+    public var endpointPlaceholder: String {
+        switch self {
+        case .awsS3: return "Optional (default AWS S3 endpoint)"
+        case .cloudflareR2: return "https://<account-id>.r2.cloudflarestorage.com"
+        case .digitalOceanSpaces: return "https://sgp1.digitaloceanspaces.com"
+        case .backblazeB2: return "https://s3.us-west-004.backblazeb2.com"
+        case .wasabi: return "https://s3.us-east-1.wasabisys.com"
+        case .supabaseStorage: return "https://<project-ref>.supabase.co/storage/v1/s3"
+        case .googleCloudStorage: return "https://storage.googleapis.com"
+        case .customS3: return "https://s3.example.com"
+        }
+    }
+
+    public var defaultConsoleURL: String? {
+        switch self {
+        case .awsS3: return "https://s3.console.aws.amazon.com/s3/buckets"
+        case .cloudflareR2: return "https://dash.cloudflare.com/?to=/:account/r2/overview"
+        case .digitalOceanSpaces: return "https://cloud.digitalocean.com/spaces"
+        case .backblazeB2: return "https://secure.backblaze.com/b2_buckets.htm"
+        case .wasabi: return "https://console.wasabisys.com"
+        case .supabaseStorage: return "https://supabase.com/dashboard"
+        case .googleCloudStorage: return "https://console.cloud.google.com/storage/browser"
+        case .customS3: return nil
+        }
+    }
+
+    public var defaultUsePathStyle: Bool {
+        switch self {
+        case .supabaseStorage, .customS3: return true
+        default: return false
+        }
+    }
+
+    public var requiresCustomEndpoint: Bool {
+        self != .awsS3
+    }
+}
+
 public enum ManagedServiceCategory: String, Codable, CaseIterable, Sendable {
     case database
     case cacheQueue
@@ -675,6 +758,7 @@ public enum ManagedServiceType: String, Codable, CaseIterable, Identifiable, Sen
     case typesense
     case minio
     case rustfs
+    case remoteS3 = "remote-s3"
 
     public var id: String { rawValue }
 
@@ -689,6 +773,7 @@ public enum ManagedServiceType: String, Codable, CaseIterable, Identifiable, Sen
         case .typesense: return "Typesense"
         case .minio: return "MinIO"
         case .rustfs: return "RustFS"
+        case .remoteS3: return "Online Storage (S3)"
         }
     }
 
@@ -698,7 +783,7 @@ public enum ManagedServiceType: String, Codable, CaseIterable, Identifiable, Sen
         case .redis: return .cacheQueue
         case .reverb, .centrifugo: return .broadcasting
         case .meilisearch, .typesense: return .search
-        case .minio, .rustfs: return .storage
+        case .minio, .rustfs, .remoteS3: return .storage
         }
     }
 
@@ -713,6 +798,7 @@ public enum ManagedServiceType: String, Codable, CaseIterable, Identifiable, Sen
         case .typesense: return 8108
         case .minio: return 9000
         case .rustfs: return 9002
+        case .remoteS3: return 0
         }
     }
 
@@ -724,8 +810,12 @@ public enum ManagedServiceType: String, Codable, CaseIterable, Identifiable, Sen
         }
     }
 
+    public var isRemote: Bool {
+        self == .remoteS3
+    }
+
     public var symbolName: String {
-        category.symbolName
+        self == .remoteS3 ? "icloud.fill" : category.symbolName
     }
 }
 
@@ -745,6 +835,67 @@ public struct ManagedServiceInstance: Identifiable, Codable, Equatable, Sendable
     public var usesCustomDataDirectory: Bool {
         guard let dir = customDataDirectory?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
         return !dir.isEmpty
+    }
+
+    public var isRemote: Bool {
+        type.isRemote
+    }
+
+    public var remoteStorageProvider: RemoteStorageProvider {
+        settings["provider"].flatMap(RemoteStorageProvider.init(rawValue:)) ?? .customS3
+    }
+
+    public var remoteEndpoint: String {
+        (settings["endpoint"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var remoteBucket: String {
+        (settings["bucket"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var remoteRegion: String {
+        let trimmed = (settings["region"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? remoteStorageProvider.defaultRegion : trimmed
+    }
+
+    public var remotePublicURL: String {
+        (settings["publicURL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    public var remoteConsoleURL: String? {
+        let trimmed = (settings["consoleURL"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmed.isEmpty ? remoteStorageProvider.defaultConsoleURL : trimmed
+    }
+
+    public var usesPathStyleEndpoint: Bool {
+        if let raw = settings["usePathStyle"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+           !raw.isEmpty {
+            return raw == "true" || raw == "1"
+        }
+        return remoteStorageProvider.defaultUsePathStyle
+    }
+
+    public var endpointDisplaySummary: String {
+        let hostLabel: String
+        if !remoteEndpoint.isEmpty {
+            let normalized = RemoteStorageClient.normalizeEndpoint(remoteEndpoint)
+            if let parsed = URL(string: normalized), let host = parsed.host, !host.isEmpty {
+                if let port = parsed.port, port != 80, port != 443 {
+                    hostLabel = "\(host):\(port)"
+                } else {
+                    hostLabel = host
+                }
+            } else {
+                hostLabel = remoteEndpoint
+            }
+        } else {
+            hostLabel = "s3.\(remoteRegion).amazonaws.com"
+        }
+
+        if !remoteBucket.isEmpty {
+            return "\(hostLabel)/\(remoteBucket)"
+        }
+        return hostLabel
     }
 
     public init(

@@ -44,8 +44,26 @@ struct AddServiceSheetView: View {
     @State private var reverbMode: String = "project"
     @State private var linkedSiteID: String = ""
 
+    // Remote S3 options
+    @State private var remoteProvider: RemoteStorageProvider = .cloudflareR2
+    @State private var remoteEndpoint: String = ""
+    @State private var remoteRegion: String = RemoteStorageProvider.cloudflareR2.defaultRegion
+    @State private var remoteBucket: String = ""
+    @State private var remoteAccessKey: String = ""
+    @State private var remoteSecretKey: String = ""
+    @State private var remotePublicURL: String = ""
+    @State private var remoteConsoleURL: String = ""
+    @State private var remoteUsePathStyle: Bool = false
+    @State private var isTestingRemoteConnection: Bool = false
+    @State private var remoteProbeResult: RemoteStorageProbeResult? = nil
+    @State private var isHydratingForm: Bool = false
+
     private var isEditing: Bool {
         editingInstance != nil
+    }
+
+    private var isRemoteSelected: Bool {
+        selectedType.isRemote
     }
 
     private var supportsDataDirectoryAndAuth: Bool {
@@ -65,6 +83,9 @@ struct AddServiceSheetView: View {
     }
 
     private var needsInstall: Bool {
+        if selectedType.isRemote {
+            return false
+        }
         if selectedType == .reverb && reverbMode == "standalone" {
             return !viewModel.standaloneReverbProvisioned
         }
@@ -72,11 +93,20 @@ struct AddServiceSheetView: View {
     }
 
     private var activePortConflict: DetectedLocalDatabaseService? {
-        guard let port = Int(portInput) else { return nil }
+        guard !selectedType.isRemote, let port = Int(portInput) else { return nil }
         return viewModel.detectedLocalDatabases.first { !$0.isManagedByHerdy && $0.port == port }
     }
 
     private var isFormInvalid: Bool {
+        if selectedType == .remoteS3 {
+            if remoteProvider.requiresCustomEndpoint && remoteEndpoint.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+            if remoteRegion.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return true
+            }
+            return false
+        }
         if selectedType == .reverb && reverbMode == "project" && laravelSites.isEmpty {
             return true
         }
@@ -93,8 +123,10 @@ struct AddServiceSheetView: View {
                     Text(isEditing ? "Edit Managed Service" : "Add Managed Service")
                         .font(.title2.bold())
                     Text(isEditing
-                         ? "Adjust port, data directory, or credentials while the service is stopped."
-                         : "One-click setup for databases, cache, broadcasting, search, and S3 storage.")
+                         ? (isRemoteSelected
+                            ? "Update remote S3 provider, endpoint, bucket, or credentials."
+                            : "Adjust port, data directory, or credentials while the service is stopped.")
+                         : "One-click local services or online S3-compatible storage (AWS S3, Cloudflare R2, Spaces, B2, etc.).")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -113,11 +145,11 @@ struct AddServiceSheetView: View {
                                     let installed = viewModel.serviceAvailability[type]?.installed == true
                                     HStack {
                                         Image(systemName: type.symbolName)
-                                            .foregroundStyle(.secondary)
+                                            .foregroundStyle(type.isRemote ? Color.blue : .secondary)
                                         Text(type.displayName)
                                         Spacer()
                                         Circle()
-                                            .fill(installed ? Color.green : Color.orange)
+                                            .fill(type.isRemote ? Color.blue : (installed ? Color.green : Color.orange))
                                             .frame(width: 7, height: 7)
                                     }
                                     .tag(type)
@@ -142,201 +174,215 @@ struct AddServiceSheetView: View {
                             Text(selectedType.displayName)
                                 .font(.title3.bold())
                             Spacer()
-                            Text(needsInstall ? "Not Installed" : "Installed")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background((needsInstall ? Color.orange : Color.green).opacity(0.15))
-                                .foregroundStyle(needsInstall ? .orange : .green)
-                                .clipShape(Capsule())
+                            if selectedType.isRemote {
+                                Text("Cloud / Remote")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(Color.blue.opacity(0.15))
+                                    .foregroundStyle(.blue)
+                                    .clipShape(Capsule())
+                            } else {
+                                Text(needsInstall ? "Not Installed" : "Installed")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background((needsInstall ? Color.orange : Color.green).opacity(0.15))
+                                    .foregroundStyle(needsInstall ? .orange : .green)
+                                    .clipShape(Capsule())
+                            }
                         }
 
                         Text(ServiceCatalog.description(for: selectedType))
                             .font(.caption)
                             .foregroundStyle(.secondary)
 
-                        if let avail = availability, avail.versions.count > 1 {
-                            Picker("Version", selection: $selectedVersion) {
-                                ForEach(avail.versions, id: \.id) { ver in
-                                    Text("\(ver.version) (\(ver.source))").tag(ver.version)
-                                }
-                            }
-                        }
-
-                        if selectedType == .reverb {
-                            Picker("Reverb Mode", selection: $reverbMode) {
-                                Text("Project-linked (`php artisan reverb:start`)").tag("project")
-                                Text("Standalone Shared Runtime").tag("standalone")
-                            }
-                            .pickerStyle(.radioGroup)
-
-                            if reverbMode == "project" {
-                                if laravelSites.isEmpty {
-                                    Text("No Laravel/PHP site found. Switch to Standalone Shared or park a Laravel project first.")
-                                        .font(.caption)
-                                        .foregroundStyle(.orange)
-                                } else {
-                                    Picker("Laravel Site", selection: $linkedSiteID) {
-                                        ForEach(laravelSites) { site in
-                                            Text("\(site.name) (\(site.domain))").tag(site.id)
-                                        }
+                        if selectedType == .remoteS3 {
+                            remoteStorageFormFields
+                        } else {
+                            if let avail = availability, avail.versions.count > 1 {
+                                Picker("Version", selection: $selectedVersion) {
+                                    ForEach(avail.versions, id: \.id) { ver in
+                                        Text("\(ver.version) (\(ver.source))").tag(ver.version)
                                     }
                                 }
                             }
-                        }
 
-                        HStack(spacing: 12) {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Display Name (optional)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                TextField(selectedType.displayName, text: $customName)
-                                    .textFieldStyle(.roundedBorder)
-                            }
-
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("Port")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                TextField("Port", text: $portInput)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.callout.monospaced())
-                                    .frame(width: 90)
-                            }
-
-                            if selectedType.defaultConsolePort != nil {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Console Port")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    TextField("Console", text: $consolePortInput)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.callout.monospaced())
-                                        .frame(width: 95)
+                            if selectedType == .reverb {
+                                Picker("Reverb Mode", selection: $reverbMode) {
+                                    Text("Project-linked (`php artisan reverb:start`)").tag("project")
+                                    Text("Standalone Shared Runtime").tag("standalone")
                                 }
-                            }
-                        }
+                                .pickerStyle(.radioGroup)
 
-                        if let conflict = activePortConflict {
-                            HStack(spacing: 6) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .foregroundStyle(.orange)
-                                Text("Port \(conflict.port) is currently used by \(conflict.source) \(conflict.processName) (PID \(conflict.pid)). Choose another port or stop it before starting.")
-                                    .font(.caption2)
-                                    .foregroundStyle(.orange)
-                            }
-                        }
-
-                        if supportsCustomDataDirectory {
-                            Divider().padding(.vertical, 2)
-
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("Data Directory")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-
-                                Picker("Data Directory Mode", selection: $useCustomDataDir) {
-                                    Text("Isolated (Herdy Default)").tag(false)
-                                    Text("Use Existing / Custom Directory").tag(true)
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
-
-                                if useCustomDataDir {
-                                    if !discoveredDataDirs.isEmpty {
-                                        VStack(alignment: .leading, spacing: 4) {
-                                            Text("Detected local data directories:")
-                                                .font(.caption2)
-                                                .foregroundStyle(.secondary)
-                                            ForEach(discoveredDataDirs) { dir in
-                                                Button {
-                                                    selectDiscoveredDirectory(dir)
-                                                } label: {
-                                                    HStack(spacing: 6) {
-                                                        Image(systemName: customDataDir == dir.path ? "checkmark.circle.fill" : "folder.fill")
-                                                            .foregroundStyle(customDataDir == dir.path ? Color.accentColor : .secondary)
-                                                        VStack(alignment: .leading, spacing: 1) {
-                                                            HStack(spacing: 6) {
-                                                                Text(dir.label)
-                                                                    .font(.caption.weight(.medium))
-                                                                if let hint = dir.versionHint {
-                                                                    Text("v\(hint)")
-                                                                        .font(.caption2.monospaced())
-                                                                        .foregroundStyle(.secondary)
-                                                                }
-                                                            }
-                                                            Text(dir.path)
-                                                                .font(.caption2.monospaced())
-                                                                .foregroundStyle(.secondary)
-                                                                .lineLimit(1)
-                                                        }
-                                                        Spacer()
-                                                    }
-                                                    .padding(.horizontal, 8)
-                                                    .padding(.vertical, 5)
-                                                    .background(customDataDir == dir.path ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.08))
-                                                    .clipShape(RoundedRectangle(cornerRadius: 6))
-                                                }
-                                                .buttonStyle(.plain)
+                                if reverbMode == "project" {
+                                    if laravelSites.isEmpty {
+                                        Text("No Laravel/PHP site found. Switch to Standalone Shared or park a Laravel project first.")
+                                            .font(.caption)
+                                            .foregroundStyle(.orange)
+                                    } else {
+                                        Picker("Laravel Site", selection: $linkedSiteID) {
+                                            ForEach(laravelSites) { site in
+                                                Text("\(site.name) (\(site.domain))").tag(site.id)
                                             }
                                         }
                                     }
-
-                                    HStack(spacing: 8) {
-                                        TextField("/opt/homebrew/var/mysql", text: $customDataDir)
-                                            .textFieldStyle(.roundedBorder)
-                                            .font(.caption.monospaced())
-                                        Button("Browse…") {
-                                            pickCustomDirectory()
-                                        }
-                                    }
-
-                                    Text("External data directories are never re-initialized over or deleted when removing the service.")
-                                        .font(.caption2)
-                                        .foregroundStyle(.secondary)
                                 }
                             }
-                        }
 
-                        if supportsDataDirectoryAndAuth {
                             HStack(spacing: 12) {
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Database Username")
+                                    Text("Display Name (optional)")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                    TextField(selectedType == .mysql ? "root" : "postgres", text: $dbUser)
+                                    TextField(selectedType.displayName, text: $customName)
                                         .textFieldStyle(.roundedBorder)
-                                        .onChange(of: dbUser) { _, _ in
-                                            userEditedDBUser = true
-                                        }
                                 }
 
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Password (optional)")
+                                    Text("Port")
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
-                                    SecureField("Blank for no password", text: $dbPassword)
+                                    TextField("Port", text: $portInput)
                                         .textFieldStyle(.roundedBorder)
+                                        .font(.callout.monospaced())
+                                        .frame(width: 90)
                                 }
-                            }
-                        }
 
-                        Toggle("Auto-start when Herdy starts", isOn: $autoStart)
-
-                        if !viewModel.serviceInstallLogs.isEmpty {
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 2) {
-                                    ForEach(Array(viewModel.serviceInstallLogs.enumerated()), id: \.offset) { _, line in
-                                        Text(line)
-                                            .font(.caption2.monospaced())
+                                if selectedType.defaultConsolePort != nil {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Console Port")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        TextField("Console", text: $consolePortInput)
+                                            .textFieldStyle(.roundedBorder)
+                                            .font(.callout.monospaced())
+                                            .frame(width: 95)
                                     }
                                 }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(6)
                             }
-                            .frame(height: 90)
-                            .background(Color.black.opacity(0.06))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                            if let conflict = activePortConflict {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .foregroundStyle(.orange)
+                                    Text("Port \(conflict.port) is currently used by \(conflict.source) \(conflict.processName) (PID \(conflict.pid)). Choose another port or stop it before starting.")
+                                        .font(.caption2)
+                                        .foregroundStyle(.orange)
+                                }
+                            }
+
+                            if supportsCustomDataDirectory {
+                                Divider().padding(.vertical, 2)
+
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Text("Data Directory")
+                                        .font(.caption.weight(.semibold))
+                                        .foregroundStyle(.secondary)
+
+                                    Picker("Data Directory Mode", selection: $useCustomDataDir) {
+                                        Text("Isolated (Herdy Default)").tag(false)
+                                        Text("Use Existing / Custom Directory").tag(true)
+                                    }
+                                    .labelsHidden()
+                                    .pickerStyle(.segmented)
+
+                                    if useCustomDataDir {
+                                        if !discoveredDataDirs.isEmpty {
+                                            VStack(alignment: .leading, spacing: 4) {
+                                                Text("Detected local data directories:")
+                                                    .font(.caption2)
+                                                    .foregroundStyle(.secondary)
+                                                ForEach(discoveredDataDirs) { dir in
+                                                    Button {
+                                                        selectDiscoveredDirectory(dir)
+                                                    } label: {
+                                                        HStack(spacing: 6) {
+                                                            Image(systemName: customDataDir == dir.path ? "checkmark.circle.fill" : "folder.fill")
+                                                                .foregroundStyle(customDataDir == dir.path ? Color.accentColor : .secondary)
+                                                            VStack(alignment: .leading, spacing: 1) {
+                                                                HStack(spacing: 6) {
+                                                                    Text(dir.label)
+                                                                        .font(.caption.weight(.medium))
+                                                                    if let hint = dir.versionHint {
+                                                                        Text("v\(hint)")
+                                                                            .font(.caption2.monospaced())
+                                                                            .foregroundStyle(.secondary)
+                                                                    }
+                                                                }
+                                                                Text(dir.path)
+                                                                    .font(.caption2.monospaced())
+                                                                    .foregroundStyle(.secondary)
+                                                                    .lineLimit(1)
+                                                            }
+                                                            Spacer()
+                                                        }
+                                                        .padding(.horizontal, 8)
+                                                        .padding(.vertical, 5)
+                                                        .background(customDataDir == dir.path ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.08))
+                                                        .clipShape(RoundedRectangle(cornerRadius: 6))
+                                                    }
+                                                    .buttonStyle(.plain)
+                                                }
+                                            }
+                                        }
+
+                                        HStack(spacing: 8) {
+                                            TextField("/opt/homebrew/var/mysql", text: $customDataDir)
+                                                .textFieldStyle(.roundedBorder)
+                                                .font(.caption.monospaced())
+                                            Button("Browse…") {
+                                                pickCustomDirectory()
+                                            }
+                                        }
+
+                                        Text("External data directories are never re-initialized over or deleted when removing the service.")
+                                            .font(.caption2)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                }
+                            }
+
+                            if supportsDataDirectoryAndAuth {
+                                HStack(spacing: 12) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Database Username")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        TextField(selectedType == .mysql ? "root" : "postgres", text: $dbUser)
+                                            .textFieldStyle(.roundedBorder)
+                                            .onChange(of: dbUser) { _, _ in
+                                                userEditedDBUser = true
+                                            }
+                                    }
+
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text("Password (optional)")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        SecureField("Blank for no password", text: $dbPassword)
+                                            .textFieldStyle(.roundedBorder)
+                                    }
+                                }
+                            }
+
+                            Toggle("Auto-start when Herdy starts", isOn: $autoStart)
+
+                            if !viewModel.serviceInstallLogs.isEmpty {
+                                ScrollView {
+                                    LazyVStack(alignment: .leading, spacing: 2) {
+                                        ForEach(Array(viewModel.serviceInstallLogs.enumerated()), id: \.offset) { _, line in
+                                            Text(line)
+                                                .font(.caption2.monospaced())
+                                        }
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(6)
+                                }
+                                .frame(height: 90)
+                                .background(Color.black.opacity(0.06))
+                                .clipShape(RoundedRectangle(cornerRadius: 6))
+                            }
                         }
                     }
                     .padding(.trailing, 4)
@@ -395,7 +441,175 @@ struct AddServiceSheetView: View {
         }
     }
 
+    @ViewBuilder
+    private var remoteStorageFormFields: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Picker("Provider", selection: $remoteProvider) {
+                ForEach(RemoteStorageProvider.allCases) { provider in
+                    Text(provider.displayName).tag(provider)
+                }
+            }
+            .onChange(of: remoteProvider) { oldProvider, newProvider in
+                guard !isHydratingForm else { return }
+                remoteRegion = newProvider.defaultRegion
+                remoteUsePathStyle = newProvider.defaultUsePathStyle
+                let trimmedEndpoint = remoteEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmedEndpoint.isEmpty || trimmedEndpoint == oldProvider.defaultEndpoint {
+                    remoteEndpoint = newProvider.defaultEndpoint
+                }
+                remoteProbeResult = nil
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Display Name (optional)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField(remoteProvider.displayName, text: $customName)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(remoteProvider.requiresCustomEndpoint ? "Endpoint URL" : "Endpoint URL (optional for AWS S3)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                TextField(remoteProvider.endpointPlaceholder, text: $remoteEndpoint)
+                    .textFieldStyle(.roundedBorder)
+                    .font(.caption.monospaced())
+            }
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Region")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField(remoteProvider.defaultRegion, text: $remoteRegion)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Bucket Name")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("my-app-bucket", text: $remoteBucket)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                }
+            }
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Access Key ID")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("AWS_ACCESS_KEY_ID", text: $remoteAccessKey)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Secret Access Key")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    SecureField("AWS_SECRET_ACCESS_KEY", text: $remoteSecretKey)
+                        .textFieldStyle(.roundedBorder)
+                }
+            }
+
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Public URL / CDN (optional)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("https://cdn.example.com", text: $remotePublicURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Dashboard URL (optional)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField(remoteProvider.defaultConsoleURL ?? "https://console.example.com", text: $remoteConsoleURL)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                }
+            }
+
+            Toggle("Use path-style endpoint (AWS_USE_PATH_STYLE_ENDPOINT)", isOn: $remoteUsePathStyle)
+                .font(.caption)
+
+            HStack(spacing: 10) {
+                Button {
+                    testRemoteConnectionInSheet()
+                } label: {
+                    if isTestingRemoteConnection {
+                        HStack(spacing: 6) {
+                            ProgressView().controlSize(.small)
+                            Text("Testing...")
+                        }
+                    } else {
+                        Label("Test Connection", systemImage: "network")
+                    }
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .disabled(isTestingRemoteConnection || isFormInvalid)
+
+                if let result = remoteProbeResult {
+                    let tint: Color = (result.reachable && result.authenticated)
+                        ? .green
+                        : (result.reachable ? .orange : .red)
+                    HStack(spacing: 6) {
+                        Image(systemName: result.reachable && result.authenticated
+                              ? "checkmark.circle.fill"
+                              : (result.reachable ? "exclamationmark.triangle.fill" : "xmark.octagon.fill"))
+                        Text(result.summary)
+                            .font(.caption2)
+                            .lineLimit(2)
+                    }
+                    .foregroundStyle(tint)
+                }
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    private func testRemoteConnectionInSheet() {
+        isTestingRemoteConnection = true
+        remoteProbeResult = nil
+        let preview = ManagedServiceInstance(
+            id: "preview-remote",
+            type: .remoteS3,
+            name: customName.isEmpty ? remoteProvider.displayName : customName,
+            port: 0,
+            settings: buildRemoteSettingsMap()
+        )
+        Task {
+            let result = await RemoteStorageClient.testConnection(for: preview)
+            await MainActor.run {
+                isTestingRemoteConnection = false
+                remoteProbeResult = result
+            }
+        }
+    }
+
+    private func buildRemoteSettingsMap() -> [String: String] {
+        [
+            "provider": remoteProvider.rawValue,
+            "endpoint": RemoteStorageClient.normalizeEndpoint(remoteEndpoint),
+            "region": remoteRegion.trimmingCharacters(in: .whitespacesAndNewlines),
+            "bucket": remoteBucket.trimmingCharacters(in: .whitespacesAndNewlines),
+            "accessKey": remoteAccessKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            "secretKey": remoteSecretKey.trimmingCharacters(in: .whitespacesAndNewlines),
+            "publicURL": remotePublicURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            "consoleURL": remoteConsoleURL.trimmingCharacters(in: .whitespacesAndNewlines),
+            "usePathStyle": remoteUsePathStyle ? "true" : "false"
+        ]
+    }
+
     private func loadEditingInstance(_ instance: ManagedServiceInstance) {
+        isHydratingForm = true
         selectedType = instance.type
         customName = instance.name
         selectedVersion = instance.version ?? viewModel.serviceAvailability[instance.type]?.versions.first?.version ?? ""
@@ -410,6 +624,22 @@ struct AddServiceSheetView: View {
         dbPassword = instance.settings["dbPassword"] ?? ""
         userEditedDBUser = true
         discoveredDataDirs = ServiceCatalog.discoverExistingDataDirectories(for: instance.type)
+
+        if instance.isRemote {
+            remoteProvider = instance.remoteStorageProvider
+            remoteEndpoint = instance.remoteEndpoint
+            remoteRegion = instance.remoteRegion
+            remoteBucket = instance.remoteBucket
+            remoteAccessKey = instance.settings["accessKey"] ?? ""
+            remoteSecretKey = instance.settings["secretKey"] ?? ""
+            remotePublicURL = instance.remotePublicURL
+            remoteConsoleURL = instance.settings["consoleURL"] ?? ""
+            remoteUsePathStyle = instance.usesPathStyleEndpoint
+            remoteProbeResult = viewModel.remoteProbeResults[instance.id]
+        }
+        Task { @MainActor in
+            isHydratingForm = false
+        }
     }
 
     private func syncDefaults(for type: ManagedServiceType) {
@@ -426,6 +656,16 @@ struct AddServiceSheetView: View {
         if linkedSiteID.isEmpty {
             linkedSiteID = laravelSites.first?.id ?? ""
         }
+        remoteProvider = .cloudflareR2
+        remoteEndpoint = RemoteStorageProvider.cloudflareR2.defaultEndpoint
+        remoteRegion = RemoteStorageProvider.cloudflareR2.defaultRegion
+        remoteBucket = ""
+        remoteAccessKey = ""
+        remoteSecretKey = ""
+        remotePublicURL = ""
+        remoteConsoleURL = ""
+        remoteUsePathStyle = RemoteStorageProvider.cloudflareR2.defaultUsePathStyle
+        remoteProbeResult = nil
     }
 
     private func selectDiscoveredDirectory(_ dir: DiscoveredDataDirectory) {
@@ -456,6 +696,37 @@ struct AddServiceSheetView: View {
     }
 
     private func saveAction() {
+        if selectedType == .remoteS3 {
+            let settingsOverrides = buildRemoteSettingsMap()
+            if var updated = editingInstance {
+                let cleanName = customName.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !cleanName.isEmpty {
+                    updated.name = cleanName
+                }
+                updated.port = 0
+                updated.consolePort = nil
+                updated.autoStart = false
+                for (k, v) in settingsOverrides {
+                    updated.settings[k] = v
+                }
+                viewModel.updateManagedService(updated)
+            } else {
+                viewModel.addManagedService(
+                    type: .remoteS3,
+                    name: customName.isEmpty ? nil : customName,
+                    version: nil,
+                    port: 0,
+                    consolePort: nil,
+                    autoStart: false,
+                    linkedSiteID: nil,
+                    reverbMode: nil,
+                    customDataDirectory: nil,
+                    settingsOverrides: settingsOverrides
+                )
+            }
+            return
+        }
+
         let trimmedDir = customDataDir.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedCustomDir = (supportsCustomDataDirectory && useCustomDataDir && !trimmedDir.isEmpty) ? trimmedDir : nil
 

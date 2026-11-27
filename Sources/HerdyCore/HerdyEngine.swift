@@ -216,7 +216,7 @@ public final class HerdyEngine {
                 try? supervisor.start(site: site, extraPathDirs: preferredRuntimeBinDirs(for: site))
             }
         }
-        for svc in config.managedServices where svc.autoStart {
+        for svc in config.managedServices where svc.autoStart && !svc.isRemote {
             if !serviceManager.state(for: svc.id).isRunning {
                 try? serviceManager.start(instance: svc, sites: sites, phpInstallations: phpInstallations)
             }

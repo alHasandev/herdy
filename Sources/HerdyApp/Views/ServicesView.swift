@@ -29,7 +29,7 @@ struct ServicesView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Managed Services")
                         .font(.title2.bold())
-                    Text("Isolated or existing-datadir databases, Redis, Reverb/Centrifugo, Meilisearch/Typesense, and MinIO/RustFS S3.")
+                    Text("Local databases, Redis, Reverb/Centrifugo, search, and Local (MinIO/RustFS) or Online S3 storage.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
@@ -76,7 +76,7 @@ struct ServicesView: View {
                         .foregroundStyle(.secondary)
                     Text(viewModel.managedServices.isEmpty ? "No Managed Services Added" : "No Services in This Category")
                         .font(.headline)
-                    Text("Click Add Service for 1-click installation & setup of MySQL, PostgreSQL, Redis, Reverb, Centrifugo, Meilisearch, Typesense, MinIO, or RustFS.")
+                    Text("Click Add Service for 1-click local installation & setup of MySQL, PostgreSQL, Redis, Reverb, Centrifugo, Meilisearch, Typesense, MinIO, RustFS, or Online S3 (AWS, R2, Spaces, etc.).")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                         .multilineTextAlignment(.center)
@@ -108,7 +108,7 @@ struct ServicesView: View {
                                 openWindow: openWindow,
                                 instance: instance,
                                 state: viewModel.serviceStates[instance.id] ?? .stopped,
-                                conflictingLocalDB: externalDetectedDatabases.first(where: { $0.port == instance.port }),
+                                conflictingLocalDB: instance.isRemote ? nil : externalDetectedDatabases.first(where: { $0.port == instance.port }),
                                 onEditRequested: { editingService = instance },
                                 onDeleteRequested: { deleteCandidate = instance }
                             )
@@ -136,7 +136,12 @@ struct ServicesView: View {
             titleVisibility: .visible
         ) {
             if let svc = deleteCandidate {
-                if svc.usesCustomDataDirectory {
+                if svc.isRemote {
+                    Button("Remove Remote Storage", role: .destructive) {
+                        viewModel.removeManagedService(svc.id, purgeData: false)
+                        deleteCandidate = nil
+                    }
+                } else if svc.usesCustomDataDirectory {
                     Button("Remove Service (Keep External Data)") {
                         viewModel.removeManagedService(svc.id, purgeData: false)
                         deleteCandidate = nil
@@ -156,7 +161,9 @@ struct ServicesView: View {
                 }
             }
         } message: {
-            if deleteCandidate?.usesCustomDataDirectory == true {
+            if deleteCandidate?.isRemote == true {
+                Text("Removing this online storage profile only deletes its saved configuration from Herdy. Your remote bucket and files are not affected.")
+            } else if deleteCandidate?.usesCustomDataDirectory == true {
                 Text("This service points to an external data directory. Removing it from Herdy will never delete your external data.")
             } else {
                 Text("Choose whether to keep or erase the isolated data directory.")
@@ -289,7 +296,7 @@ private struct ManagedServiceCard: View {
                 HStack(alignment: .center, spacing: 10) {
                     Image(systemName: instance.type.symbolName)
                         .font(.title3)
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(instance.isRemote ? Color.blue : Color.accentColor)
                         .frame(width: 26)
 
                     VStack(alignment: .leading, spacing: 2) {
@@ -302,6 +309,15 @@ private struct ManagedServiceCard: View {
                                 .padding(.vertical, 2)
                                 .background(Color.secondary.opacity(0.14))
                                 .clipShape(Capsule())
+                            if instance.isRemote {
+                                Text(instance.remoteStorageProvider.displayName)
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.blue.opacity(0.14))
+                                    .foregroundStyle(.blue)
+                                    .clipShape(Capsule())
+                            }
                             if let ver = instance.version, !ver.isEmpty {
                                 Text("v\(ver)")
                                     .font(.caption2.monospaced())
@@ -314,51 +330,104 @@ private struct ManagedServiceCard: View {
                             }
                         }
 
-                        HStack(spacing: 12) {
-                            HStack(spacing: 5) {
-                                Circle()
-                                    .fill(state.isRunning ? Color.green : Color.secondary.opacity(0.4))
-                                    .frame(width: 8, height: 8)
-                                Text(state.label)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
+                        if instance.isRemote {
+                            let probe = viewModel.remoteProbeResults[instance.id]
+                            let dotColor: Color = {
+                                guard let probe else { return .blue }
+                                if probe.reachable && probe.authenticated { return .green }
+                                return probe.reachable ? .orange : .red
+                            }()
 
-                            Text("127.0.0.1:\(instance.port)")
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
+                            HStack(spacing: 12) {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(dotColor)
+                                        .frame(width: 8, height: 8)
+                                    Text("Cloud / Remote")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
 
-                            if let cPort = instance.consolePort {
-                                Text("Console :\(cPort)")
+                                Text(instance.endpointDisplaySummary)
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+
+                                Text("Region: \(instance.remoteRegion)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
                             }
 
-                            if supportsCustomDataDirBadge {
-                                Text(instance.usesCustomDataDirectory
-                                     ? "Custom Data: \(instance.customDataDirectory ?? "")"
-                                     : "Isolated Data")
-                                    .font(.caption2.monospaced())
-                                    .foregroundStyle(instance.usesCustomDataDirectory ? .blue : .secondary)
+                            if let probe {
+                                Text(probe.summary)
+                                    .font(.caption2)
+                                    .foregroundStyle((probe.reachable && probe.authenticated) ? .green : (probe.reachable ? .orange : .red))
                                     .lineLimit(1)
                             }
-                        }
+                        } else {
+                            HStack(spacing: 12) {
+                                HStack(spacing: 5) {
+                                    Circle()
+                                        .fill(state.isRunning ? Color.green : Color.secondary.opacity(0.4))
+                                        .frame(width: 8, height: 8)
+                                    Text(state.label)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
 
-                        if !state.isRunning, let conflict = conflictingLocalDB {
-                            HStack(spacing: 4) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.caption2)
-                                Text("Port \(conflict.port) in use by \(conflict.source) \(conflict.processName) (PID \(conflict.pid))")
-                                    .font(.caption2)
+                                Text("127.0.0.1:\(instance.port)")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+
+                                if let cPort = instance.consolePort {
+                                    Text("Console :\(cPort)")
+                                        .font(.caption.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+
+                                if supportsCustomDataDirBadge {
+                                    Text(instance.usesCustomDataDirectory
+                                         ? "Custom Data: \(instance.customDataDirectory ?? "")"
+                                         : "Isolated Data")
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(instance.usesCustomDataDirectory ? .blue : .secondary)
+                                        .lineLimit(1)
+                                }
                             }
-                            .foregroundStyle(.orange)
+
+                            if !state.isRunning, let conflict = conflictingLocalDB {
+                                HStack(spacing: 4) {
+                                    Image(systemName: "exclamationmark.triangle.fill")
+                                        .font(.caption2)
+                                    Text("Port \(conflict.port) in use by \(conflict.source) \(conflict.processName) (PID \(conflict.pid))")
+                                        .font(.caption2)
+                                }
+                                .foregroundStyle(.orange)
+                            }
                         }
                     }
 
                     Spacer()
 
                     HStack(spacing: 6) {
-                        if !isInstalled {
+                        if instance.isRemote {
+                            let isTesting = viewModel.testingRemoteServiceIDs.contains(instance.id)
+                            Button {
+                                viewModel.testRemoteStorageConnection(instance)
+                            } label: {
+                                if isTesting {
+                                    HStack(spacing: 4) {
+                                        ProgressView().controlSize(.small)
+                                        Text("Testing...")
+                                    }
+                                } else {
+                                    Label("Test Connection", systemImage: "network")
+                                }
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .disabled(isTesting)
+                        } else if !isInstalled {
                             Button {
                                 viewModel.installManagedServiceBinary(instance.type)
                             } label: {
@@ -397,10 +466,10 @@ private struct ManagedServiceCard: View {
                         Button {
                             viewModel.openServiceWebUI(instance)
                         } label: {
-                            Label("Web UI", systemImage: "safari")
+                            Label(instance.isRemote ? "Dashboard" : "Web UI", systemImage: "safari")
                         }
                         .controlSize(.small)
-                        .disabled(!state.isRunning)
+                        .disabled(!instance.isRemote && !state.isRunning)
                     }
 
                     if supportsHerdyDB {
@@ -440,15 +509,17 @@ private struct ManagedServiceCard: View {
 
                     Spacer()
 
-                    Toggle(
-                        "Auto-start",
-                        isOn: Binding(
-                            get: { instance.autoStart },
-                            set: { viewModel.toggleManagedServiceAutoStart(instance.id, enabled: $0) }
+                    if !instance.isRemote {
+                        Toggle(
+                            "Auto-start",
+                            isOn: Binding(
+                                get: { instance.autoStart },
+                                set: { viewModel.toggleManagedServiceAutoStart(instance.id, enabled: $0) }
+                            )
                         )
-                    )
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                    }
 
                     Button {
                         onEditRequested()
@@ -456,8 +527,8 @@ private struct ManagedServiceCard: View {
                         Image(systemName: "slider.horizontal.3")
                     }
                     .buttonStyle(.borderless)
-                    .disabled(state.isRunning)
-                    .help(state.isRunning ? "Stop service to edit port, data directory, or credentials" : "Edit service configuration")
+                    .disabled(!instance.isRemote && state.isRunning)
+                    .help((!instance.isRemote && state.isRunning) ? "Stop service to edit port, data directory, or credentials" : "Edit service configuration")
 
                     Button(role: .destructive) {
                         onDeleteRequested()

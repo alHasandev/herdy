@@ -69,6 +69,8 @@ public final class AppViewModel: ObservableObject {
     @Published public var serviceInstallLogs: [String] = []
     @Published public var showAddServiceSheet: Bool = false
     @Published public var standaloneReverbProvisioned: Bool = false
+    @Published public var remoteProbeResults: [String: RemoteStorageProbeResult] = [:]
+    @Published public var testingRemoteServiceIDs: Set<String> = []
 
     // Expose
     @Published public var exposeSessions: [ExposeSession] = []
@@ -805,9 +807,22 @@ public final class AppViewModel: ObservableObject {
         lastError = nil
         do {
             try engine.removeManagedService(id, purgeData: purgeData)
+            remoteProbeResults.removeValue(forKey: id)
             syncFromEngine()
         } catch {
             lastError = error.localizedDescription
+        }
+    }
+
+    public func testRemoteStorageConnection(_ instance: ManagedServiceInstance) {
+        guard instance.isRemote, !testingRemoteServiceIDs.contains(instance.id) else { return }
+        testingRemoteServiceIDs.insert(instance.id)
+        Task.detached(priority: .userInitiated) {
+            let result = await RemoteStorageClient.testConnection(for: instance)
+            await MainActor.run {
+                self.testingRemoteServiceIDs.remove(instance.id)
+                self.remoteProbeResults[instance.id] = result
+            }
         }
     }
 

@@ -4,6 +4,7 @@ public enum ServiceInstallStrategy: Equatable, Sendable {
     case homebrew(formula: String, tap: String?)
     case githubRelease(repo: String, binaryName: String)
     case composerReverb
+    case remote
 }
 
 public struct ServiceBinaryVersion: Identifiable, Equatable, Hashable, Sendable {
@@ -65,7 +66,7 @@ public enum ServiceCatalog {
         availability: [ManagedServiceType: ServiceAvailability] = [:]
     ) -> ManagedServiceType {
         guard let category else { return .mysql }
-        if let installed = category.serviceTypes.first(where: { availability[$0]?.installed == true }) {
+        if let installed = category.serviceTypes.first(where: { !$0.isRemote && availability[$0]?.installed == true }) {
             return installed
         }
         return category.defaultServiceType
@@ -91,6 +92,8 @@ public enum ServiceCatalog {
             return .homebrew(formula: "minio", tap: nil)
         case .rustfs:
             return .githubRelease(repo: "rustfs/rustfs", binaryName: "rustfs")
+        case .remoteS3:
+            return .remote
         }
     }
 
@@ -105,6 +108,7 @@ public enum ServiceCatalog {
         case .typesense: return "Open-source instant search engine with CORS enabled"
         case .minio: return "S3-compatible object storage with Web Console"
         case .rustfs: return "Rust-based S3-compatible object storage with built-in Console"
+        case .remoteS3: return "Online/cloud S3-compatible storage (AWS S3, Cloudflare R2, Spaces, B2, Wasabi, Supabase, or remote MinIO)"
         }
     }
 
@@ -136,6 +140,18 @@ public enum ServiceCatalog {
             return ["accessKey": "minioadmin", "secretKey": "minioadmin"]
         case .rustfs:
             return ["accessKey": "rustfsadmin", "secretKey": "rustfsadmin"]
+        case .remoteS3:
+            return [
+                "provider": RemoteStorageProvider.cloudflareR2.rawValue,
+                "endpoint": "",
+                "region": RemoteStorageProvider.cloudflareR2.defaultRegion,
+                "bucket": "",
+                "accessKey": "",
+                "secretKey": "",
+                "publicURL": "",
+                "consoleURL": "",
+                "usePathStyle": "false"
+            ]
         }
     }
 
@@ -152,7 +168,62 @@ public enum ServiceCatalog {
         settingsOverrides: [String: String] = [:],
         existingInstances: [ManagedServiceInstance] = []
     ) -> ManagedServiceInstance {
-        let usedPorts = Set(existingInstances.flatMap { [$0.port, $0.consolePort].compactMap { $0 } })
+        if type.isRemote {
+            var settings = defaultSettings(for: type, instanceID: "")
+            for (key, value) in settingsOverrides {
+                settings[key] = value
+            }
+            if let endpoint = settings["endpoint"] {
+                settings["endpoint"] = RemoteStorageClient.normalizeEndpoint(endpoint)
+            }
+            if let publicURL = settings["publicURL"] {
+                settings["publicURL"] = publicURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            if let consoleURL = settings["consoleURL"] {
+                settings["consoleURL"] = consoleURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            let provider = settings["provider"].flatMap(RemoteStorageProvider.init(rawValue:)) ?? .customS3
+            let bucket = (settings["bucket"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+
+            let rawSlug = ProjectDetector.sanitizeSlug(name ?? provider.rawValue)
+            let baseSlug = rawSlug.isEmpty ? "remote-s3" : rawSlug
+            var candidateID = baseSlug
+            var suffix = 2
+            while existingInstances.contains(where: { $0.id == candidateID }) {
+                candidateID = "\(baseSlug)-\(suffix)"
+                suffix += 1
+            }
+
+            let trimmedName = name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let cleanName: String
+            if !trimmedName.isEmpty {
+                cleanName = trimmedName
+            } else if !bucket.isEmpty {
+                cleanName = "\(provider.displayName) (\(bucket))"
+            } else {
+                cleanName = provider.displayName
+            }
+
+            return ManagedServiceInstance(
+                id: candidateID,
+                type: type,
+                name: cleanName,
+                version: nil,
+                port: 0,
+                consolePort: nil,
+                autoStart: false,
+                linkedSiteID: nil,
+                reverbMode: nil,
+                customDataDirectory: nil,
+                settings: settings
+            )
+        }
+
+        let usedPorts = Set(
+            existingInstances
+                .filter { !$0.isRemote && $0.port > 0 }
+                .flatMap { [$0.port, $0.consolePort].compactMap { $0 } }
+        )
 
         var chosenPort = port ?? type.defaultPort
         while usedPorts.contains(chosenPort) {
@@ -331,13 +402,22 @@ public enum ServiceCatalog {
     ) -> [ManagedServiceType: ServiceAvailability] {
         var result: [ManagedServiceType: ServiceAvailability] = [:]
         for type in ManagedServiceType.allCases {
-            let versions = discoverVersions(for: type, paths: paths, phpInstallations: phpInstallations)
-            result[type] = ServiceAvailability(
-                type: type,
-                installed: !versions.isEmpty,
-                versions: versions,
-                installStrategy: installStrategy(for: type)
-            )
+            if type.isRemote {
+                result[type] = ServiceAvailability(
+                    type: type,
+                    installed: true,
+                    versions: [],
+                    installStrategy: .remote
+                )
+            } else {
+                let versions = discoverVersions(for: type, paths: paths, phpInstallations: phpInstallations)
+                result[type] = ServiceAvailability(
+                    type: type,
+                    installed: !versions.isEmpty,
+                    versions: versions,
+                    installStrategy: installStrategy(for: type)
+                )
+            }
         }
         return result
     }
@@ -448,6 +528,9 @@ public enum ServiceCatalog {
             ] {
                 addIfExecutable(version: "default", path: candidate, source: candidate.contains("/Herdy/") ? "Herdy Bin" : "System")
             }
+
+        case .remoteS3:
+            return []
         }
 
         if let pathEnv = ProcessInfo.processInfo.environment["PATH"], discovered.isEmpty {
@@ -461,6 +544,7 @@ public enum ServiceCatalog {
             case .typesense: "typesense-server"
             case .minio: "minio"
             case .rustfs: "rustfs"
+            case .remoteS3: nil
             }
             if let binaryName {
                 for dir in pathEnv.split(separator: ":") {
@@ -480,6 +564,8 @@ public enum ServiceCatalog {
             return "http://127.0.0.1:\(cPort)"
         case .meilisearch, .centrifugo:
             return "http://127.0.0.1:\(instance.port)"
+        case .remoteS3:
+            return instance.remoteConsoleURL
         default:
             return nil
         }
@@ -591,6 +677,24 @@ public enum ServiceCatalog {
             AWS_ENDPOINT=http://127.0.0.1:\(instance.port)
             AWS_USE_PATH_STYLE_ENDPOINT=true
             """
+        case .remoteS3:
+            let access = instance.settings["accessKey"] ?? ""
+            let secret = instance.settings["secretKey"] ?? ""
+            var lines = [
+                "FILESYSTEM_DISK=s3",
+                "AWS_ACCESS_KEY_ID=\(access)",
+                "AWS_SECRET_ACCESS_KEY=\(secret)",
+                "AWS_DEFAULT_REGION=\(instance.remoteRegion)",
+                "AWS_BUCKET=\(instance.remoteBucket)"
+            ]
+            if !instance.remotePublicURL.isEmpty {
+                lines.append("AWS_URL=\(instance.remotePublicURL)")
+            }
+            if !instance.remoteEndpoint.isEmpty {
+                lines.append("AWS_ENDPOINT=\(RemoteStorageClient.normalizeEndpoint(instance.remoteEndpoint))")
+            }
+            lines.append("AWS_USE_PATH_STYLE_ENDPOINT=\(instance.usesPathStyleEndpoint ? "true" : "false")")
+            return lines.joined(separator: "\n")
         }
     }
 }
