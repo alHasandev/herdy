@@ -44,11 +44,15 @@ if [[ ! -d "$APP_DIR" ]]; then
 fi
 
 RELEASE_VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP_DIR/Contents/Info.plist")"
+BUILD_NUMBER="$(plutil -extract CFBundleVersion raw "$APP_DIR/Contents/Info.plist")"
+SOURCE_COMMIT="$(plutil -extract HerdySourceCommit raw "$APP_DIR/Contents/Info.plist" 2>/dev/null || true)"
+ARCH="$(uname -m)"
 DMG_NAME="Herdy-${RELEASE_VERSION}.dmg"
 DMG_PATH="$ROOT_DIR/dist/$DMG_NAME"
+MANIFEST_PATH="$ROOT_DIR/dist/herdy-release.json"
 STAGE_DIR="$ROOT_DIR/dist/dmg-stage"
 
-rm -rf "$STAGE_DIR" "$DMG_PATH" "${DMG_PATH}.sha256"
+rm -rf "$STAGE_DIR" "$DMG_PATH" "${DMG_PATH}.sha256" "$MANIFEST_PATH"
 mkdir -p "$STAGE_DIR"
 
 cp -R "$APP_DIR" "$STAGE_DIR/Herdy.app"
@@ -91,9 +95,22 @@ hdiutil verify "$DMG_PATH"
     shasum -a 256 "$DMG_NAME" > "${DMG_NAME}.sha256"
 )
 
+DMG_SHA256="$(awk '{print $1}' "${DMG_PATH}.sha256")"
+cat > "$MANIFEST_PATH" << EOF
+{
+  "version": "${RELEASE_VERSION}",
+  "build": ${BUILD_NUMBER},
+  "commit": "${SOURCE_COMMIT}",
+  "arch": "${ARCH}",
+  "asset": "${DMG_NAME}",
+  "sha256": "${DMG_SHA256}"
+}
+EOF
+
 rm -rf "$STAGE_DIR"
 
 echo ""
 echo "DMG ready: $DMG_PATH"
 ls -lh "$DMG_PATH"
 cat "${DMG_PATH}.sha256"
+cat "$MANIFEST_PATH"

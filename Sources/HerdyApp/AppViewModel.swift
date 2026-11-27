@@ -84,7 +84,10 @@ public final class AppViewModel: ObservableObject {
         } catch {
             fatalError("Failed to initialize HerdyEngine: \(error)")
         }
-        sourceUpdater = SourceUpdater(logDirectory: engine.paths.logsDir)
+        sourceUpdater = SourceUpdater(
+            logDirectory: engine.paths.logsDir,
+            updatesDirectory: engine.paths.updatesDir
+        )
 
         syncFromEngine()
 

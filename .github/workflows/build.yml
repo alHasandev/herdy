@@ -3,9 +3,10 @@ name: Build Herdy
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -30,6 +31,22 @@ jobs:
           test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version"
           test "$(plutil -extract CFBundleVersion raw "$plist")" = "$build"
           test "$(plutil -extract HerdySourceCommit raw "$plist")" = "$commit"
+          dmg_name="Herdy-${version}.dmg"
+          expected_sha="$(awk '{print $1}' "dist/${dmg_name}.sha256")"
+          python3 - "$version" "$build" "$commit" "$dmg_name" "$expected_sha" <<'PY'
+          import json, sys
+          version, build, commit, dmg_name, expected_sha = sys.argv[1:]
+          with open("dist/herdy-release.json", "r", encoding="utf-8") as f:
+              manifest = json.load(f)
+          assert manifest["version"] == version, manifest
+          assert int(manifest["build"]) == int(build), manifest
+          assert manifest["commit"] == commit, manifest
+          assert manifest["asset"] == dmg_name, manifest
+          assert manifest["sha256"].lower() == expected_sha.lower(), manifest
+          PY
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "build=${build}" >> "$GITHUB_OUTPUT"
+          echo "commit=${commit}" >> "$GITHUB_OUTPUT"
           echo "artifact=Herdy-${version}-build-${build}" >> "$GITHUB_OUTPUT"
 
       - uses: actions/upload-artifact@v7
@@ -38,4 +55,26 @@ jobs:
           path: |
             dist/*.dmg
             dist/*.dmg.sha256
+            dist/herdy-release.json
           if-no-files-found: error
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version="${{ steps.package.outputs.version }}"
+          build="${{ steps.package.outputs.build }}"
+          tag="v${version}-build.${build}"
+          title="Herdy ${version} (build ${build})"
+          dmg="dist/Herdy-${version}.dmg"
+          sha="dist/Herdy-${version}.dmg.sha256"
+          manifest="dist/herdy-release.json"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$dmg" "$sha" "$manifest" --clobber
+          else
+            gh release create "$tag" "$dmg" "$sha" "$manifest" \
+              --target "$GITHUB_SHA" \
+              --title "$title" \
+              --latest \
+              --generate-notes
+          fi

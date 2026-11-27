@@ -673,6 +673,246 @@ final class HerdyCoreTests: XCTestCase {
         }
     }
 
+    func testReleaseRepositoryParsing() {
+        XCTAssertEqual(ReleaseRepository.parse("alHasandev/herdy"), "alHasandev/herdy")
+        XCTAssertEqual(ReleaseRepository.parse("https://github.com/alHasandev/herdy.git"), "alHasandev/herdy")
+        XCTAssertEqual(ReleaseRepository.parse("https://github.com/alHasandev/herdy/"), "alHasandev/herdy")
+        XCTAssertEqual(ReleaseRepository.parse("git@github.com:alHasandev/herdy.git"), "alHasandev/herdy")
+        XCTAssertEqual(ReleaseRepository.parse("ssh://git@github.com/alHasandev/herdy.git"), "alHasandev/herdy")
+
+        XCTAssertNil(ReleaseRepository.parse(""))
+        XCTAssertNil(ReleaseRepository.parse("alHasandev"))
+        XCTAssertNil(ReleaseRepository.parse("alHasandev/herdy/extra"))
+        XCTAssertNil(ReleaseRepository.parse("https://example.com/alHasandev/herdy"))
+        XCTAssertNil(ReleaseRepository.parse("../herdy"))
+    }
+
+    func testReleaseUpdateComparatorAndArchitecture() {
+        let installed = InstalledBuild(
+            version: "0.1.0",
+            buildNumber: 9,
+            commit: "9f68ff01147daf8186e13ccfb44903905d9ccee6",
+            arch: "arm64"
+        )
+        let url = URL(string: "https://github.com/alHasandev/herdy/releases/download/v0.1.0-build.10/Herdy-0.1.0.dmg")!
+
+        let sameCommit = ReleaseBuild(
+            version: "0.1.0",
+            buildNumber: 9,
+            commit: "9f68ff01147daf8186e13ccfb44903905d9ccee6",
+            tagName: "v0.1.0-build.9",
+            arch: "arm64",
+            assetName: "Herdy-0.1.0.dmg",
+            downloadURL: url,
+            checksumURL: nil,
+            sha256: nil,
+            releasePageURL: nil
+        )
+        XCTAssertFalse(ReleaseUpdateComparator.isUpdateAvailable(installed: installed, available: sameCommit))
+
+        let newerBuild = ReleaseBuild(
+            version: "0.1.0",
+            buildNumber: 10,
+            commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            tagName: "v0.1.0-build.10",
+            arch: "arm64",
+            assetName: "Herdy-0.1.0.dmg",
+            downloadURL: url,
+            checksumURL: nil,
+            sha256: nil,
+            releasePageURL: nil
+        )
+        XCTAssertTrue(ReleaseUpdateComparator.isUpdateAvailable(installed: installed, available: newerBuild))
+
+        let olderBuild = ReleaseBuild(
+            version: "0.1.0",
+            buildNumber: 8,
+            commit: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            tagName: "v0.1.0-build.8",
+            arch: "arm64",
+            assetName: "Herdy-0.1.0.dmg",
+            downloadURL: url,
+            checksumURL: nil,
+            sha256: nil,
+            releasePageURL: nil
+        )
+        XCTAssertFalse(ReleaseUpdateComparator.isUpdateAvailable(installed: installed, available: olderBuild))
+
+        let newerVersion = ReleaseBuild(
+            version: "0.2.0",
+            buildNumber: 1,
+            commit: "cccccccccccccccccccccccccccccccccccccccc",
+            tagName: "v0.2.0-build.1",
+            arch: "arm64",
+            assetName: "Herdy-0.2.0.dmg",
+            downloadURL: url,
+            checksumURL: nil,
+            sha256: nil,
+            releasePageURL: nil
+        )
+        XCTAssertTrue(ReleaseUpdateComparator.isUpdateAvailable(installed: installed, available: newerVersion))
+
+        let olderVersion = ReleaseBuild(
+            version: "0.0.9",
+            buildNumber: 99,
+            commit: "dddddddddddddddddddddddddddddddddddddddd",
+            tagName: "v0.0.9-build.99",
+            arch: "arm64",
+            assetName: "Herdy-0.0.9.dmg",
+            downloadURL: url,
+            checksumURL: nil,
+            sha256: nil,
+            releasePageURL: nil
+        )
+        XCTAssertFalse(ReleaseUpdateComparator.isUpdateAvailable(installed: installed, available: olderVersion))
+
+        XCTAssertTrue(ReleaseUpdateComparator.isArchitectureCompatible(installedArch: "arm64", releaseArch: nil))
+        XCTAssertTrue(ReleaseUpdateComparator.isArchitectureCompatible(installedArch: "arm64", releaseArch: "universal"))
+        XCTAssertTrue(ReleaseUpdateComparator.isArchitectureCompatible(installedArch: "arm64", releaseArch: "arm64"))
+        XCTAssertFalse(ReleaseUpdateComparator.isArchitectureCompatible(installedArch: "arm64", releaseArch: "x86_64"))
+    }
+
+    func testReleaseFeedParserWithManifestAndFallback() throws {
+        let shaHex = String(repeating: "a", count: 64)
+        let releaseJSON = """
+        {
+          "tag_name": "v0.1.0-build.10",
+          "draft": false,
+          "html_url": "https://github.com/alHasandev/herdy/releases/tag/v0.1.0-build.10",
+          "assets": [
+            {
+              "name": "Herdy-0.1.0.dmg",
+              "browser_download_url": "https://github.com/alHasandev/herdy/releases/download/v0.1.0-build.10/Herdy-0.1.0.dmg",
+              "digest": "sha256:\(shaHex)"
+            },
+            {
+              "name": "Herdy-0.1.0.dmg.sha256",
+              "browser_download_url": "https://github.com/alHasandev/herdy/releases/download/v0.1.0-build.10/Herdy-0.1.0.dmg.sha256"
+            },
+            {
+              "name": "herdy-release.json",
+              "browser_download_url": "https://github.com/alHasandev/herdy/releases/download/v0.1.0-build.10/herdy-release.json"
+            }
+          ]
+        }
+        """
+
+        let parsed = try ReleaseFeedParser.parseGitHubReleaseJSON(Data(releaseJSON.utf8))
+        XCTAssertEqual(parsed.tagName, "v0.1.0-build.10")
+        XCTAssertNotNil(parsed.manifestAssetURL)
+
+        let manifestIntBuild = """
+        {
+          "version": "0.1.0",
+          "build": 10,
+          "commit": "1234567890abcdef1234567890abcdef12345678",
+          "arch": "arm64",
+          "asset": "Herdy-0.1.0.dmg",
+          "sha256": "\(shaHex.uppercased())"
+        }
+        """
+        let resolvedFromInt = try ReleaseFeedParser.resolveRelease(from: parsed, manifestData: Data(manifestIntBuild.utf8))
+        XCTAssertEqual(resolvedFromInt.version, "0.1.0")
+        XCTAssertEqual(resolvedFromInt.buildNumber, 10)
+        XCTAssertEqual(resolvedFromInt.commit, "1234567890abcdef1234567890abcdef12345678")
+        XCTAssertEqual(resolvedFromInt.arch, "arm64")
+        XCTAssertEqual(resolvedFromInt.sha256, shaHex)
+        XCTAssertEqual(resolvedFromInt.label, "0.1.0 (build 10)")
+
+        let manifestStringBuild = """
+        {
+          "version": "0.1.0",
+          "build": "10",
+          "asset": "Herdy-0.1.0.dmg"
+        }
+        """
+        let resolvedFromString = try ReleaseFeedParser.resolveRelease(from: parsed, manifestData: Data(manifestStringBuild.utf8))
+        XCTAssertEqual(resolvedFromString.buildNumber, 10)
+        XCTAssertEqual(resolvedFromString.sha256, shaHex)
+
+        let fallback = try ReleaseFeedParser.resolveRelease(from: parsed, manifestData: nil)
+        XCTAssertEqual(fallback.version, "0.1.0")
+        XCTAssertEqual(fallback.buildNumber, 10)
+        XCTAssertEqual(fallback.sha256, shaHex)
+        XCTAssertNotNil(fallback.checksumURL)
+    }
+
+    func testReleaseFeedParserRejectsDraftsAndDisallowedURLs() {
+        let draftJSON = """
+        {
+          "tag_name": "v0.1.0-build.10",
+          "draft": true,
+          "assets": []
+        }
+        """
+        XCTAssertThrowsError(try ReleaseFeedParser.parseGitHubReleaseJSON(Data(draftJSON.utf8)))
+
+        let httpAssetJSON = """
+        {
+          "tag_name": "v0.1.0-build.10",
+          "draft": false,
+          "assets": [
+            {
+              "name": "Herdy-0.1.0.dmg",
+              "browser_download_url": "http://github.com/alHasandev/herdy/releases/download/v0.1.0-build.10/Herdy-0.1.0.dmg"
+            }
+          ]
+        }
+        """
+        XCTAssertThrowsError(try ReleaseFeedParser.parseGitHubReleaseJSON(Data(httpAssetJSON.utf8)))
+
+        let evilHostJSON = """
+        {
+          "tag_name": "v0.1.0-build.10",
+          "draft": false,
+          "assets": [
+            {
+              "name": "Herdy-0.1.0.dmg",
+              "browser_download_url": "https://evil.example.com/Herdy-0.1.0.dmg"
+            }
+          ]
+        }
+        """
+        XCTAssertThrowsError(try ReleaseFeedParser.parseGitHubReleaseJSON(Data(evilHostJSON.utf8)))
+    }
+
+    func testReleaseChecksumParsingAndFileHashing() throws {
+        let expected = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        XCTAssertEqual(
+            try ReleaseFeedParser.parseSHA256Checksum("\(expected.uppercased())  Herdy-0.1.0.dmg\n", expectedFilename: "Herdy-0.1.0.dmg"),
+            expected
+        )
+        XCTAssertEqual(
+            try ReleaseFeedParser.parseSHA256Checksum(expected),
+            expected
+        )
+        XCTAssertThrowsError(
+            try ReleaseFeedParser.parseSHA256Checksum("\(expected)  Other.dmg", expectedFilename: "Herdy-0.1.0.dmg")
+        )
+        XCTAssertThrowsError(
+            try ReleaseFeedParser.parseSHA256Checksum("abcd1234  Herdy-0.1.0.dmg", expectedFilename: "Herdy-0.1.0.dmg")
+        )
+
+        let sampleURL = tempRoot.appendingPathComponent("sample.bin")
+        let sampleData = Data("herdy-release".utf8)
+        try sampleData.write(to: sampleURL)
+        let computed = try ReleaseChecksum.sha256Hex(ofFileAt: sampleURL)
+        XCTAssertEqual(computed, "57da64f8db359ad1033df7c0d679665055ea9e819a7b6c10fc3c88d474da3f91")
+
+        let emptyURL = tempRoot.appendingPathComponent("empty.bin")
+        try Data().write(to: emptyURL)
+        XCTAssertEqual(try ReleaseChecksum.sha256Hex(ofFileAt: emptyURL), expected)
+
+        let multiChunkURL = tempRoot.appendingPathComponent("large.bin")
+        let largeData = Data(repeating: 0xAB, count: 150_000)
+        try largeData.write(to: multiChunkURL)
+        XCTAssertEqual(try ReleaseChecksum.sha256Hex(ofFileAt: multiChunkURL).count, 64)
+        XCTAssertEqual(
+            try ReleaseChecksum.sha256Hex(ofFileAt: multiChunkURL),
+            try ReleaseChecksum.sha256Hex(ofFileAt: multiChunkURL)
+        )
+    }
+
     private func createFiles(in dir: URL, files: [String: String]) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)

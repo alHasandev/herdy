@@ -8,6 +8,41 @@ HERDY_SIGN_IDENTITY="${HERDY_SIGN_IDENTITY:--}"
 BUILD_INFO="$("$ROOT_DIR/scripts/build-info.sh" "$ROOT_DIR")"
 IFS=$'\t' read -r RELEASE_VERSION BUILD_NUMBER SOURCE_COMMIT <<< "$BUILD_INFO"
 
+derive_release_repo() {
+    if [[ -n "${HERDY_RELEASE_REPO:-}" ]]; then
+        echo "$HERDY_RELEASE_REPO"
+        return 0
+    fi
+    local remote_url=""
+    remote_url="$(git -C "$ROOT_DIR" remote get-url origin 2>/dev/null || true)"
+    case "$remote_url" in
+        https://github.com/*)
+            remote_url="${remote_url#https://github.com/}"
+            ;;
+        http://github.com/*)
+            remote_url="${remote_url#http://github.com/}"
+            ;;
+        ssh://git@github.com/*)
+            remote_url="${remote_url#ssh://git@github.com/}"
+            ;;
+        git@github.com:*)
+            remote_url="${remote_url#git@github.com:}"
+            ;;
+        *)
+            remote_url=""
+            ;;
+    esac
+    remote_url="${remote_url%.git}"
+    remote_url="${remote_url%/}"
+    if [[ "$remote_url" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+        echo "$remote_url"
+    else
+        echo "alHasandev/herdy"
+    fi
+}
+
+RELEASE_REPO="$(derive_release_repo)"
+
 set --
 if [[ "${HERDY_NO_SANDBOX:-0}" == "1" ]]; then
     set -- --disable-sandbox
@@ -24,7 +59,8 @@ swift build -c release "$@"
 BIN_DIR="$(swift build -c release "$@" --show-bin-path)"
 cp "$BIN_DIR/HerdyApp" "$APP_DIR/Contents/MacOS/HerdyApp"
 cp "$BIN_DIR/herdy" "$APP_DIR/Contents/Resources/herdy"
-chmod +x "$APP_DIR/Contents/MacOS/HerdyApp" "$APP_DIR/Contents/Resources/herdy"
+cp "$ROOT_DIR/scripts/apply-release-update.sh" "$APP_DIR/Contents/Resources/apply-release-update.sh"
+chmod +x "$APP_DIR/Contents/MacOS/HerdyApp" "$APP_DIR/Contents/Resources/herdy" "$APP_DIR/Contents/Resources/apply-release-update.sh"
 
 cat > "$APP_DIR/Contents/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -49,6 +85,8 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <string>${RELEASE_VERSION}</string>
     <key>CFBundleVersion</key>
     <string>${BUILD_NUMBER}</string>
+    <key>HerdyReleaseRepository</key>
+    <string>${RELEASE_REPO}</string>
     <key>HerdySourceCommit</key>
     <string>${SOURCE_COMMIT}</string>
     <key>LSMinimumSystemVersion</key>

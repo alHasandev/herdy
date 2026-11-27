@@ -73,23 +73,23 @@ swift run HerdyApp
 open dist/Herdy.app
 ```
 
-## Quick Update dari GitHub
+## Quick Update dari GitHub Releases
 
-Jika Herdy dijalankan dari `dist/Herdy.app` di checkout ini, buka **Setup Assistant** atau **Settings**, lalu pilih **Check for Updates**. Jika ada commit baru, pilih **Install Update**. Alternatif dari terminal:
+Dari **Setup Assistant** atau **Settings**, buka bagian **Herdy Updates** lalu pilih **Check for Updates**. Fitur ini berlaku baik saat menjalankan `/Applications/Herdy.app`, `~/Applications/Herdy.app`, maupun `dist/Herdy.app`. Jika ada rilis baru di **GitHub Releases**, pilih **Install Update**.
+
+Herdy akan mengunduh `.dmg` resmi, memverifikasi checksum SHA-256 serta `codesign` + metadata `Info.plist` sebelum menutup aplikasi, lalu mengganti bundle `Herdy.app` secara atomik dengan rollback otomatis bila gagal dan membuka ulang aplikasi. Klik **Start Services** setelah Herdy terbuka untuk menyalakan kembali layanan lokal.
+
+Jika Anda ingin membangun ulang langsung dari checkout source lokal lewat terminal (memerlukan Git dan toolchain Swift lokal):
 
 ```bash
 ./scripts/quick-update.sh
 ```
 
-Skrip mengambil commit terbaru dari branch default remote Git `origin` dan membangun bundle di direktori sementara dengan toolchain Swift lokal. Perubahan yang belum di-push tetap ada di checkout dan baru masuk ke bundle setelah tersedia di branch tersebut.
-
-Setelah build lolos verifikasi tanda tangan, skrip memastikan commit itu masih yang terbaru di branch default. Untuk update dari antarmuka, Herdy menerima sinyal siap, menutup dialog yang terbuka, lalu keluar melalui proses shutdown normal. Updater menunggu proses lama berhenti, menyimpan bundle lama di `dist/herdy-backup.*/`, membuka bundle baru, lalu mencatat commit dan PID setelah proses baru selesai diluncurkan. Jika peluncuran gagal, skrip mencoba memulihkan bundle sebelumnya. Klik **Start Services** setelah Herdy terbuka untuk menyalakan kembali layanan lokal.
-
 ## Versi Rilis dan Nomor Build
 
 - Ubah `VERSION` hanya ketika merilis versi baru, misalnya dari `0.1.0` ke `0.2.0`. Versi ini masuk ke `CFBundleShortVersionString` dan tampil di panel update bersama nomor build.
 - Nomor build (`CFBundleVersion`) dihitung otomatis dari jumlah commit yang dapat dijangkau dari commit yang dibangun. Setiap push yang menambahkan commit ke `main` menaikkan nomor build. Gunakan riwayat Git penuh dan pertahankan riwayat `main` agar nomor selalu bertambah. Commit yang sama menghasilkan nomor build yang sama.
-- GitHub Actions menjalankan tes dan membangun DMG pada setiap push ke `main`. Workflow memverifikasi versi, nomor build, dan commit di bundle, lalu menyimpan DMG dan checksum sebagai artefak dengan nama seperti `Herdy-0.1.0-build-7`.
+- GitHub Actions menjalankan tes, membangun DMG + `herdy-release.json` pada setiap push ke `main`, memverifikasi versi, nomor build, commit, dan SHA-256, mengunggah artefak (`Herdy-0.1.0-build-7`), serta menerbitkan GitHub Release (`v<version>-build.<build>`).
 
 ## Build `.dmg` for Distribution (Other Macs)
 
