@@ -33,8 +33,18 @@ public final class AppViewModel: ObservableObject {
     @Published public var runtimeInstallations: [ManagedRuntimeKind: [RuntimeInstallation]] = [:]
     @Published public var isInstallingRuntime: Bool = false
     @Published public var installingRecipeID: String? = nil
+    @Published public var isUninstallingRuntime: Bool = false
+    @Published public var uninstallingInstallationID: String? = nil
     @Published public var runtimeInstallLogs: [String] = []
     @Published public var lastInstalledRuntimeKind: ManagedRuntimeKind? = nil
+
+    public var isMutatingRuntime: Bool {
+        isInstallingRuntime || isUninstallingRuntime
+    }
+
+    public var herdyBinDir: String {
+        engine.paths.binDir.path
+    }
     @Published public var config: HerdyConfig = HerdyConfig()
     @Published public var diagnostics: EnvironmentDiagnostics?
     @Published public var logs: [LogEntry] = []
@@ -169,9 +179,7 @@ public final class AppViewModel: ObservableObject {
         config = engine.config
         sites = engine.sites
         phpInstallations = engine.phpInstallations
-        if runtimeInstallations[.php] == nil || !(engine.runtimeInstallations[.php]?.isEmpty ?? true) {
-            runtimeInstallations[.php] = engine.runtimeManager.phpInstallationsAsRuntimes(engine.phpInstallations)
-        }
+        runtimeInstallations[.php] = engine.runtimeManager.phpInstallationsAsRuntimes(engine.phpInstallations)
         logs = engine.logs()
         siteStates = engine.supervisor.allStates()
         managedServices = engine.config.managedServices
@@ -443,7 +451,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func installRuntime(recipe: RuntimeInstallRecipe) {
-        guard !isInstallingRuntime else { return }
+        guard !isMutatingRuntime else { return }
         lastError = nil
         isInstallingRuntime = true
         installingRecipeID = recipe.id
@@ -469,6 +477,43 @@ public final class AppViewModel: ObservableObject {
                     self.installingRecipeID = nil
                     self.lastError = error.localizedDescription
                     self.runtimeInstallLogs.append("ERROR: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func uninstallRuntime(plan: RuntimeUninstallPlan) {
+        guard !isMutatingRuntime else { return }
+        lastError = nil
+        isUninstallingRuntime = true
+        uninstallingInstallationID = plan.id
+        lastInstalledRuntimeKind = plan.installation.kind
+        runtimeInstallLogs = ["Preparing to uninstall \(plan.label)..."]
+        let eng = engine
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                try eng.runtimeManager.uninstall(plan: plan) { line in
+                    Task { @MainActor in
+                        self.runtimeInstallLogs.append(line)
+                    }
+                }
+                await MainActor.run {
+                    eng.reconcileAfterRuntimeUninstall(
+                        kind: plan.installation.kind,
+                        removedInstallation: plan.installation
+                    )
+                    self.isUninstallingRuntime = false
+                    self.uninstallingInstallationID = nil
+                    self.refreshAll()
+                }
+            } catch {
+                await MainActor.run {
+                    self.isUninstallingRuntime = false
+                    self.uninstallingInstallationID = nil
+                    self.lastError = error.localizedDescription
+                    self.runtimeInstallLogs.append("ERROR: \(error.localizedDescription)")
+                    self.refreshAll()
                 }
             }
         }

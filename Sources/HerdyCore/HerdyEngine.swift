@@ -117,6 +117,25 @@ public final class HerdyEngine {
         runtimeInstallations = runtimeManager.discoverAll(phpInstallations: phpInstallations)
     }
 
+    public func reconcileAfterRuntimeUninstall(
+        kind: ManagedRuntimeKind,
+        removedInstallation: RuntimeInstallation
+    ) {
+        refreshRuntimes()
+        if RuntimeManager.shouldClearGlobalVersion(
+            configured: config.globalRuntimeVersion(for: kind),
+            removed: removedInstallation,
+            remaining: runtimeInstallations[kind] ?? []
+        ) {
+            try? updateConfig { $0.setGlobalRuntimeVersion(nil, for: kind) }
+        }
+        if kind == .php {
+            try? reloadProxyAndPHP()
+        } else {
+            refresh()
+        }
+    }
+
     public func preferredRuntimeBinDirs(for site: DetectedSite) -> [String] {
         if runtimeInstallations[.node] == nil {
             runtimeInstallations[.node] = runtimeManager.discoverInstallations(for: .node)

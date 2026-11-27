@@ -278,6 +278,75 @@ struct CLI {
                 print(line)
             }
 
+        case "uninstall", "remove", "rm":
+            let rest = Array(args.dropFirst())
+            let positional = rest.filter { !$0.hasPrefix("-") }
+            let dryRun = rest.contains("--dry-run")
+            guard let rawKind = positional.first, let kind = parseRuntimeKind(rawKind) else {
+                fputs("Usage: herdy runtime uninstall <php|node|bun|python> [version-or-formula] [--dry-run]\n", stderr)
+                Foundation.exit(1)
+            }
+
+            let installs = runtimeManager.discoverInstallations(for: kind)
+            guard !installs.isEmpty else {
+                fputs("No \(kind.displayName) installations found.\n", stderr)
+                Foundation.exit(1)
+            }
+
+            let matched: RuntimeInstallation
+            if positional.count >= 2 {
+                let target = positional[1].lowercased()
+                let recipes = RuntimeManager.installRecipes(for: kind)
+                if let recipe = recipes.first(where: { $0.id.lowercased() == target || $0.matchVersion?.lowercased() == target }),
+                   let recipeMatch = RuntimeManager.matchingInstallation(for: recipe, installations: installs) {
+                    matched = recipeMatch
+                } else if let directMatch = installs.first(where: {
+                    $0.version.lowercased() == target ||
+                        $0.fullVersion.lowercased() == target ||
+                        RuntimeManager.extractHomebrewFormula(for: $0)?.lowercased() == target
+                }) {
+                    matched = directMatch
+                } else {
+                    let available = installs.map(\.fullVersion).joined(separator: ", ")
+                    fputs("\(kind.displayName) '\(positional[1])' is not installed. Installed: \(available)\n", stderr)
+                    Foundation.exit(1)
+                }
+            } else if installs.count == 1 {
+                matched = installs[0]
+            } else {
+                fputs("Multiple \(kind.displayName) installations detected. Specify a version or formula:\n", stderr)
+                for item in installs {
+                    fputs("  - \(item.version) (\(item.fullVersion)) — \(item.source)\n", stderr)
+                }
+                fputs("Usage: herdy runtime uninstall \(kind.rawValue) <version-or-formula> [--dry-run]\n", stderr)
+                Foundation.exit(1)
+            }
+
+            guard let plan = RuntimeManager.uninstallPlan(for: matched, herdyBinDir: paths.binDir.path) else {
+                fputs("Uninstalling \(kind.displayName) \(matched.fullVersion) from '\(matched.source)' is not supported.\n", stderr)
+                Foundation.exit(1)
+            }
+
+            if dryRun {
+                print("[DRY-RUN] Would run: \(plan.commandPreview)")
+                return
+            }
+
+            try runtimeManager.uninstall(plan: plan) { line in
+                print(line)
+            }
+
+            let config = try store.load()
+            let remaining = runtimeManager.discoverInstallations(for: kind)
+            if RuntimeManager.shouldClearGlobalVersion(
+                configured: config.globalRuntimeVersion(for: kind),
+                removed: matched,
+                remaining: remaining
+            ) {
+                _ = try store.update { $0.setGlobalRuntimeVersion(nil, for: kind) }
+                print("Cleared global \(kind.displayName) default version.")
+            }
+
         default:
             fputs("Unknown runtime subcommand: \(sub)\n", stderr)
             Foundation.exit(1)
@@ -723,6 +792,7 @@ struct CLI {
           herdy runtime list [kind]          List discovered PHP, Node.js, Bun, and Python runtimes
           herdy runtime use <kind> <ver>     Set global default runtime version (php|node|bun|python)
           herdy runtime install <kind> [ver] Install a runtime version (e.g. node 22, bun, python 3.13)
+          herdy runtime uninstall <kind> [ver] Uninstall a runtime version (e.g. php 8.3, node 20, bun)
           herdy secure <site>                Enable HTTPS for a site
           herdy unsecure <site>              Disable HTTPS for a site
           herdy ports [standard|coexist]     Switch between 80/443 and 8080/8443

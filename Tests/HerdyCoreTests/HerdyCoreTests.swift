@@ -958,6 +958,274 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertNil(unauthed.value(forHTTPHeaderField: "Authorization"))
     }
 
+    func testRuntimeManagerUninstallPlansMatchingAndSafeExecution() throws {
+        let tempHome = tempRoot.appendingPathComponent("home", isDirectory: true)
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy-home", isDirectory: true))
+        try paths.ensureDirectories()
+        let manager = RuntimeManager(paths: paths)
+
+        // 1. Homebrew uninstall plans (versioned, unversioned, symlink-independent fallback)
+        let brewPhp84 = RuntimeInstallation(
+            kind: .php,
+            version: "8.4",
+            fullVersion: "8.4.5",
+            binaryPath: "/opt/homebrew/opt/php/bin/php",
+            binDir: "/opt/homebrew/opt/php/bin",
+            source: "Homebrew"
+        )
+        let brewPhp83 = RuntimeInstallation(
+            kind: .php,
+            version: "8.3",
+            fullVersion: "8.3.18",
+            binaryPath: "/opt/homebrew/opt/php@8.3/bin/php",
+            binDir: "/opt/homebrew/opt/php@8.3/bin",
+            source: "Homebrew (php@8.3)"
+        )
+        let brewNode22 = RuntimeInstallation(
+            kind: .node,
+            version: "22",
+            fullVersion: "22.14.0",
+            binaryPath: "/opt/homebrew/opt/node@22/bin/node",
+            binDir: "/opt/homebrew/opt/node@22/bin",
+            source: "Homebrew (node@22)"
+        )
+        let brewBun = RuntimeInstallation(
+            kind: .bun,
+            version: "1.2",
+            fullVersion: "1.2.4",
+            binaryPath: "/opt/homebrew/opt/bun/bin/bun",
+            binDir: "/opt/homebrew/opt/bun/bin",
+            source: "Homebrew"
+        )
+        let brewPython313Fallback = RuntimeInstallation(
+            kind: .python,
+            version: "3.13",
+            fullVersion: "3.13.2",
+            binaryPath: "/nonexistent/homebrew/bin/python3",
+            binDir: "/nonexistent/homebrew/bin",
+            source: "Homebrew"
+        )
+        let brewPython313Opt = RuntimeInstallation(
+            kind: .python,
+            version: "3.13",
+            fullVersion: "3.13.2",
+            binaryPath: "/opt/homebrew/opt/python@3.13/bin/python3",
+            binDir: "/opt/homebrew/opt/python@3.13/bin",
+            source: "Homebrew (python@3.13)"
+        )
+
+        XCTAssertEqual(RuntimeManager.uninstallPlan(for: brewPhp84)?.method, .homebrew(formula: "php"))
+        XCTAssertEqual(RuntimeManager.uninstallPlan(for: brewPhp84)?.commandPreview, "brew uninstall php")
+        XCTAssertEqual(RuntimeManager.uninstallPlan(for: brewPhp83)?.method, .homebrew(formula: "php@8.3"))
+        XCTAssertEqual(RuntimeManager.uninstallPlan(for: brewNode22)?.method, .homebrew(formula: "node@22"))
+        XCTAssertEqual(RuntimeManager.uninstallPlan(for: brewBun)?.method, .homebrew(formula: "bun"))
+        XCTAssertEqual(RuntimeManager.uninstallPlan(for: brewPython313Fallback)?.method, .homebrew(formula: "python@3.13"))
+        XCTAssertEqual(RuntimeManager.uninstallPlan(for: brewPython313Opt)?.method, .homebrew(formula: "python@3.13"))
+
+        // 2. Official Bun (~/.bun) and Herdy Bin
+        let bunDir = tempHome.appendingPathComponent(".bun", isDirectory: true)
+        let officialBunBin = bunDir.appendingPathComponent("bin/bun")
+        try createFiles(in: bunDir, files: ["bin/bun": "#!/bin/sh\nexit 0\n"])
+        let officialBun = RuntimeInstallation(
+            kind: .bun,
+            version: "1.2",
+            fullVersion: "1.2.4",
+            binaryPath: officialBunBin.path,
+            binDir: bunDir.appendingPathComponent("bin").path,
+            source: "Bun (~/.bun)"
+        )
+        let officialBunPlan = RuntimeManager.uninstallPlan(for: officialBun, homeDirectory: tempHome.path)
+        XCTAssertEqual(officialBunPlan?.method, .removeDirectory(path: bunDir.path))
+        XCTAssertEqual(officialBunPlan?.commandPreview, "rm -rf ~/.bun")
+
+        let herdyBun = paths.binDir.appendingPathComponent("bun")
+        let herdyBunx = paths.binDir.appendingPathComponent("bunx")
+        try createFiles(in: paths.binDir, files: [
+            "bun": "#!/bin/sh\nexit 0\n",
+            "bunx": "#!/bin/sh\nexit 0\n"
+        ])
+        let herdyBunInstall = RuntimeInstallation(
+            kind: .bun,
+            version: "1.2",
+            fullVersion: "1.2.4",
+            binaryPath: herdyBun.path,
+            binDir: paths.binDir.path,
+            source: "Herdy Bin"
+        )
+        let herdyBunPlan = RuntimeManager.uninstallPlan(
+            for: herdyBunInstall,
+            homeDirectory: tempHome.path,
+            herdyBinDir: paths.binDir.path
+        )
+        XCTAssertEqual(herdyBunPlan?.method, .removeFiles(paths: [herdyBun.path, herdyBunx.path]))
+
+        // 3. Version managers
+        let nvmNode = RuntimeInstallation(
+            kind: .node,
+            version: "20",
+            fullVersion: "20.18.0",
+            binaryPath: "\(tempHome.path)/.nvm/versions/node/v20.18.0/bin/node",
+            binDir: "\(tempHome.path)/.nvm/versions/node/v20.18.0/bin",
+            source: "nvm"
+        )
+        let nvmPlan = RuntimeManager.uninstallPlan(for: nvmNode, homeDirectory: tempHome.path)
+        XCTAssertEqual(nvmPlan?.commandPreview, "nvm uninstall v20.18.0")
+        if case .shellScript(let script)? = nvmPlan?.method {
+            XCTAssertTrue(script.contains("nvm uninstall v20.18.0"))
+        } else {
+            XCTFail("Expected shellScript uninstall method for nvm")
+        }
+
+        let fnmNode = RuntimeInstallation(
+            kind: .node,
+            version: "22",
+            fullVersion: "22.14.0",
+            binaryPath: "\(tempHome.path)/.local/share/fnm/node-versions/v22.14.0/installation/bin/node",
+            binDir: "\(tempHome.path)/.local/share/fnm/node-versions/v22.14.0/installation/bin",
+            source: "fnm"
+        )
+        XCTAssertEqual(
+            RuntimeManager.uninstallPlan(for: fnmNode, homeDirectory: tempHome.path)?.method,
+            .command(executable: "fnm", arguments: ["uninstall", "v22.14.0"])
+        )
+
+        let miseNode = RuntimeInstallation(
+            kind: .node,
+            version: "22",
+            fullVersion: "22.14.0",
+            binaryPath: "\(tempHome.path)/.local/share/mise/installs/node/22.14.0/bin/node",
+            binDir: "\(tempHome.path)/.local/share/mise/installs/node/22.14.0/bin",
+            source: "mise"
+        )
+        XCTAssertEqual(
+            RuntimeManager.uninstallPlan(for: miseNode, homeDirectory: tempHome.path)?.method,
+            .command(executable: "mise", arguments: ["uninstall", "node@22.14.0"])
+        )
+
+        let asdfNode = RuntimeInstallation(
+            kind: .node,
+            version: "20",
+            fullVersion: "20.18.0",
+            binaryPath: "\(tempHome.path)/.asdf/installs/nodejs/20.18.0/bin/node",
+            binDir: "\(tempHome.path)/.asdf/installs/nodejs/20.18.0/bin",
+            source: "asdf"
+        )
+        XCTAssertEqual(
+            RuntimeManager.uninstallPlan(for: asdfNode, homeDirectory: tempHome.path)?.method,
+            .command(executable: "asdf", arguments: ["uninstall", "nodejs", "20.18.0"])
+        )
+
+        let pyenvPython = RuntimeInstallation(
+            kind: .python,
+            version: "3.12",
+            fullVersion: "3.12.7",
+            binaryPath: "\(tempHome.path)/.pyenv/versions/3.12.7/bin/python3",
+            binDir: "\(tempHome.path)/.pyenv/versions/3.12.7/bin",
+            source: "pyenv"
+        )
+        XCTAssertEqual(
+            RuntimeManager.uninstallPlan(for: pyenvPython, homeDirectory: tempHome.path)?.method,
+            .command(executable: "pyenv", arguments: ["uninstall", "-f", "3.12.7"])
+        )
+
+        let uvPython = RuntimeInstallation(
+            kind: .python,
+            version: "3.13",
+            fullVersion: "3.13.2",
+            binaryPath: "\(tempHome.path)/.local/share/uv/python/cpython-3.13.2-macos-aarch64-none/bin/python3",
+            binDir: "\(tempHome.path)/.local/share/uv/python/cpython-3.13.2-macos-aarch64-none/bin",
+            source: "uv"
+        )
+        XCTAssertEqual(
+            RuntimeManager.uninstallPlan(for: uvPython, homeDirectory: tempHome.path)?.method,
+            .command(executable: "uv", arguments: ["python", "uninstall", "3.13.2"])
+        )
+
+        // 4. Unsupported sources return nil
+        for source in ["Xcode Command Line Tools", "Python.org Framework", "Herd Binaries", "Herd (nvm)", "Volta", "PATH"] {
+            let unsupported = RuntimeInstallation(
+                kind: .python,
+                version: "3.12",
+                fullVersion: "3.12.0",
+                binaryPath: "/usr/local/bin/python3",
+                binDir: "/usr/local/bin",
+                source: source
+            )
+            XCTAssertNil(RuntimeManager.uninstallPlan(for: unsupported, homeDirectory: tempHome.path), "Expected nil for \(source)")
+        }
+
+        // 5. Recipe-to-installation matching
+        let node22Recipe = RuntimeManager.installRecipes(for: .node).first(where: { $0.id == "node@22" })!
+        let nvm22 = RuntimeInstallation(
+            kind: .node,
+            version: "22",
+            fullVersion: "22.14.0",
+            binaryPath: "\(tempHome.path)/.nvm/versions/node/v22.14.0/bin/node",
+            binDir: "\(tempHome.path)/.nvm/versions/node/v22.14.0/bin",
+            source: "nvm"
+        )
+        XCTAssertNil(RuntimeManager.matchingInstallation(for: node22Recipe, installations: [nvm22]))
+        XCTAssertEqual(RuntimeManager.matchingInstallation(for: node22Recipe, installations: [nvm22, brewNode22]), brewNode22)
+
+        let bunOfficialRecipe = RuntimeManager.installRecipes(for: .bun).first(where: { $0.id == "bun-official" })!
+        XCTAssertNil(RuntimeManager.matchingInstallation(for: bunOfficialRecipe, installations: [brewBun]))
+        XCTAssertEqual(RuntimeManager.matchingInstallation(for: bunOfficialRecipe, installations: [brewBun, officialBun]), officialBun)
+
+        let php84Recipe = RuntimeManager.installRecipes(for: .php).first(where: { $0.id == "php@8.4" })!
+        XCTAssertEqual(RuntimeManager.matchingInstallation(for: php84Recipe, installations: [brewPhp84]), brewPhp84)
+        let brewPhp84Formula = RuntimeInstallation(
+            kind: .php,
+            version: "8.4",
+            fullVersion: "8.4.5",
+            binaryPath: "/opt/homebrew/opt/php@8.4/bin/php",
+            binDir: "/opt/homebrew/opt/php@8.4/bin",
+            source: "Homebrew (php@8.4)"
+        )
+        XCTAssertEqual(
+            RuntimeManager.matchingInstallation(for: php84Recipe, installations: [brewPhp84, brewPhp84Formula]),
+            brewPhp84Formula
+        )
+
+        // 6. Global default cleanup predicate
+        XCTAssertTrue(RuntimeManager.shouldClearGlobalVersion(configured: "22.14.0", removed: brewNode22, remaining: [nvmNode]))
+        XCTAssertFalse(RuntimeManager.shouldClearGlobalVersion(configured: "22.14.0", removed: brewNode22, remaining: [fnmNode]))
+        XCTAssertFalse(RuntimeManager.shouldClearGlobalVersion(configured: "20.18.0", removed: brewNode22, remaining: [nvmNode]))
+        XCTAssertFalse(RuntimeManager.shouldClearGlobalVersion(configured: nil, removed: brewNode22, remaining: []))
+
+        // 7. Safe execution & safety path checks
+        try manager.uninstall(plan: XCTUnwrap(officialBunPlan))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: bunDir.path))
+
+        try manager.uninstall(plan: XCTUnwrap(herdyBunPlan))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: herdyBun.path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: herdyBunx.path))
+
+        for unsafeDir in ["/", tempRoot.path, NSHomeDirectory()] {
+            let badDirPlan = RuntimeUninstallPlan(
+                installation: officialBun,
+                label: "Unsafe Dir",
+                method: .removeDirectory(path: unsafeDir),
+                commandPreview: "rm -rf \(unsafeDir)"
+            )
+            XCTAssertThrowsError(try manager.uninstall(plan: badDirPlan)) { error in
+                XCTAssertEqual(error as? RuntimeManagerError, .unsafeRemovalPath(unsafeDir))
+            }
+        }
+
+        let outsideFile = tempRoot.appendingPathComponent("outside-bun").path
+        try "keep".write(toFile: outsideFile, atomically: true, encoding: .utf8)
+        let badFilePlan = RuntimeUninstallPlan(
+            installation: herdyBunInstall,
+            label: "Unsafe File",
+            method: .removeFiles(paths: [outsideFile]),
+            commandPreview: "rm -f \(outsideFile)"
+        )
+        XCTAssertThrowsError(try manager.uninstall(plan: badFilePlan)) { error in
+            XCTAssertEqual(error as? RuntimeManagerError, .unsafeRemovalPath(outsideFile))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: outsideFile))
+    }
+
     private func createFiles(in dir: URL, files: [String: String]) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)

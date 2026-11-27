@@ -4,6 +4,7 @@ import SwiftUI
 struct RuntimeView: View {
     @ObservedObject var viewModel: AppViewModel
     let kind: ManagedRuntimeKind
+    @State private var uninstallCandidate: RuntimeUninstallPlan? = nil
 
     private var installations: [RuntimeInstallation] {
         viewModel.installations(for: kind)
@@ -57,7 +58,11 @@ struct RuntimeView: View {
                     }
                 }
 
-                GroupBox("Install \(kind.displayName)") {
+                if viewModel.lastInstalledRuntimeKind == kind && !viewModel.runtimeInstallLogs.isEmpty {
+                    runtimeOutputSection
+                }
+
+                GroupBox("Install & Manage \(kind.displayName)") {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(recipes) { recipe in
                             let installed = RuntimeManager.isRecipeInstalled(recipe, installations: installations)
@@ -74,13 +79,20 @@ struct RuntimeView: View {
                                 Spacer()
 
                                 if installed {
-                                    Text("Installed")
-                                        .font(.caption2.weight(.semibold))
-                                        .padding(.horizontal, 8)
-                                        .padding(.vertical, 3)
-                                        .background(Color.green.opacity(0.16))
-                                        .foregroundStyle(.green)
-                                        .clipShape(Capsule())
+                                    HStack(spacing: 8) {
+                                        Text("Installed")
+                                            .font(.caption2.weight(.semibold))
+                                            .padding(.horizontal, 8)
+                                            .padding(.vertical, 3)
+                                            .background(Color.green.opacity(0.16))
+                                            .foregroundStyle(.green)
+                                            .clipShape(Capsule())
+
+                                        if let matched = RuntimeManager.matchingInstallation(for: recipe, installations: installations),
+                                           let plan = RuntimeManager.uninstallPlan(for: matched, herdyBinDir: viewModel.herdyBinDir) {
+                                            uninstallButton(for: plan)
+                                        }
+                                    }
                                 } else {
                                     Button {
                                         viewModel.installRuntime(recipe: recipe)
@@ -96,43 +108,12 @@ struct RuntimeView: View {
                                     }
                                     .buttonStyle(.borderedProminent)
                                     .controlSize(.small)
-                                    .disabled(viewModel.isInstallingRuntime)
+                                    .disabled(viewModel.isMutatingRuntime)
                                 }
                             }
                             if recipe.id != recipes.last?.id {
                                 Divider()
                             }
-                        }
-
-                        if viewModel.lastInstalledRuntimeKind == kind && !viewModel.runtimeInstallLogs.isEmpty {
-                            Divider()
-                            HStack {
-                                Text("Installer Output")
-                                    .font(.caption.weight(.semibold))
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                if !viewModel.isInstallingRuntime {
-                                    Button("Clear") {
-                                        viewModel.clearRuntimeInstallLogs()
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .font(.caption)
-                                }
-                            }
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 2) {
-                                    ForEach(Array(viewModel.runtimeInstallLogs.enumerated()), id: \.offset) { _, line in
-                                        Text(line)
-                                            .font(.caption2.monospaced())
-                                            .textSelection(.enabled)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(8)
-                            }
-                            .frame(height: 130)
-                            .background(Color.black.opacity(0.06))
-                            .clipShape(RoundedRectangle(cornerRadius: 6))
                         }
                     }
                     .padding(8)
@@ -174,6 +155,28 @@ struct RuntimeView: View {
                 }
             }
             .padding(20)
+        }
+        .confirmationDialog(
+            "Uninstall \(uninstallCandidate?.label ?? kind.displayName)?",
+            isPresented: Binding(
+                get: { uninstallCandidate != nil },
+                set: { if !$0 { uninstallCandidate = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let plan = uninstallCandidate {
+                Button("Uninstall", role: .destructive) {
+                    viewModel.uninstallRuntime(plan: plan)
+                    uninstallCandidate = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    uninstallCandidate = nil
+                }
+            }
+        } message: {
+            if let plan = uninstallCandidate {
+                Text(uninstallConfirmationMessage(for: plan))
+            }
         }
     }
 
@@ -237,6 +240,11 @@ struct RuntimeView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
+
+                            let runtimeItem = RuntimeManager.phpInstallationAsRuntime(php)
+                            if let plan = RuntimeManager.uninstallPlan(for: runtimeItem, herdyBinDir: viewModel.herdyBinDir) {
+                                uninstallButton(for: plan)
+                            }
                         }
                     }
                     .padding(8)
@@ -296,12 +304,87 @@ struct RuntimeView: View {
                                 .buttonStyle(.bordered)
                                 .controlSize(.small)
                             }
+
+                            if let plan = RuntimeManager.uninstallPlan(for: item, herdyBinDir: viewModel.herdyBinDir) {
+                                uninstallButton(for: plan)
+                            }
                         }
                     }
                     .padding(8)
                 }
             }
         }
+    }
+
+    private var runtimeOutputSection: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("Runtime Output")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if !viewModel.isMutatingRuntime {
+                        Button("Clear") {
+                            viewModel.clearRuntimeInstallLogs()
+                        }
+                        .buttonStyle(.borderless)
+                        .font(.caption)
+                    }
+                }
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(viewModel.runtimeInstallLogs.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.caption2.monospaced())
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                }
+                .frame(height: 130)
+                .background(Color.black.opacity(0.06))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+            }
+            .padding(6)
+        }
+    }
+
+    private func uninstallButton(for plan: RuntimeUninstallPlan) -> some View {
+        let isUninstallingThis = viewModel.isUninstallingRuntime && viewModel.uninstallingInstallationID == plan.id
+        return Button(role: .destructive) {
+            uninstallCandidate = plan
+        } label: {
+            if isUninstallingThis {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("Uninstalling...")
+                }
+            } else {
+                Label("Uninstall", systemImage: "trash")
+            }
+        }
+        .buttonStyle(.bordered)
+        .tint(.red)
+        .controlSize(.small)
+        .disabled(viewModel.isMutatingRuntime)
+    }
+
+    private func uninstallConfirmationMessage(for plan: RuntimeUninstallPlan) -> String {
+        var parts = ["Command: \(plan.commandPreview)"]
+        if plan.installation.kind == .php && viewModel.activeFPMPools.contains(plan.installation.version) {
+            parts.append("Active PHP-FPM pool for PHP \(plan.installation.version) will be stopped first.")
+        }
+        if plan.installation.kind == .php {
+            let affected = matchingSites.filter { $0.phpVersion == plan.installation.version }
+            if !affected.isEmpty {
+                parts.append("Used by \(affected.count) site\(affected.count == 1 ? "" : "s").")
+            }
+        } else if installations.count <= 1 && !matchingSites.isEmpty {
+            parts.append("This is the last installed \(kind.displayName) version and is used by \(matchingSites.count) site\(matchingSites.count == 1 ? "" : "s").")
+        }
+        return parts.joined(separator: "\n")
     }
 
     private func emptyStateBox(message: String) -> some View {

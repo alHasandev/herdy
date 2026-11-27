@@ -256,6 +256,51 @@ public struct RuntimeInstallRecipe: Identifiable, Equatable, Hashable, Sendable 
     }
 }
 
+public enum RuntimeUninstallMethod: Equatable, Hashable, Sendable {
+    case homebrew(formula: String)
+    case removeDirectory(path: String)
+    case removeFiles(paths: [String])
+    case command(executable: String, arguments: [String])
+    case shellScript(command: String)
+}
+
+public struct RuntimeUninstallPlan: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { installation.id }
+    public let installation: RuntimeInstallation
+    public let label: String
+    public let method: RuntimeUninstallMethod
+    public let commandPreview: String
+
+    public init(
+        installation: RuntimeInstallation,
+        label: String,
+        method: RuntimeUninstallMethod,
+        commandPreview: String
+    ) {
+        self.installation = installation
+        self.label = label
+        self.method = method
+        self.commandPreview = commandPreview
+    }
+}
+
+public enum RuntimeManagerError: LocalizedError, Equatable {
+    case uninstallNotSupported(String)
+    case unsafeRemovalPath(String)
+    case toolMissing(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .uninstallNotSupported(let detail):
+            return "Uninstall is not supported for \(detail)."
+        case .unsafeRemovalPath(let path):
+            return "Refusing to remove unexpected path: \(path)"
+        case .toolMissing(let tool):
+            return "Required tool '\(tool)' was not found in PATH."
+        }
+    }
+}
+
 public struct HerdyConfig: Codable, Equatable, Sendable {
     public var tld: String
     public var parkedPaths: [String]
