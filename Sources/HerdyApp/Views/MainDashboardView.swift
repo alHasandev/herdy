@@ -3,6 +3,8 @@ import SwiftUI
 
 struct MainDashboardView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject var dbViewModel: HerdyDBViewModel
+    @Environment(\.openWindow) private var openWindow
     @State private var isRuntimesExpanded: Bool = true
 
     var body: some View {
@@ -104,7 +106,7 @@ struct MainDashboardView: View {
                     case .runtime(let kind):
                         RuntimeView(viewModel: viewModel, kind: kind)
                     case .services:
-                        ServicesView(viewModel: viewModel)
+                        ServicesView(viewModel: viewModel, dbViewModel: dbViewModel)
                     case .expose:
                         ExposeView(viewModel: viewModel)
                     case .logs:
@@ -120,6 +122,14 @@ struct MainDashboardView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    NSApp.activate(ignoringOtherApps: true)
+                    openWindow(id: "herdy-db")
+                } label: {
+                    Label("Herdy DB", systemImage: "tablecells")
+                }
+                .help("Open Herdy DB database viewer & editor")
+
                 Button {
                     viewModel.showOnboardingSheet = true
                 } label: {

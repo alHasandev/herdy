@@ -175,6 +175,38 @@ public final class AppViewModel: ObservableObject {
         engine.paths.rootDir.path
     }
 
+    public var herdyPaths: HerdyPaths {
+        engine.paths
+    }
+
+    public func saveDatabaseConnection(_ connection: DatabaseConnectionConfig) {
+        lastError = nil
+        do {
+            try engine.updateConfig { cfg in
+                if let idx = cfg.databaseConnections.firstIndex(where: { $0.id == connection.id }) {
+                    cfg.databaseConnections[idx] = connection
+                } else {
+                    cfg.databaseConnections.append(connection)
+                }
+            }
+            syncFromEngine()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func deleteDatabaseConnection(id: String) {
+        lastError = nil
+        do {
+            try engine.updateConfig { cfg in
+                cfg.databaseConnections.removeAll { $0.id == id }
+            }
+            syncFromEngine()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     public func syncFromEngine() {
         config = engine.config
         sites = engine.sites

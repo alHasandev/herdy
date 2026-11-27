@@ -3,6 +3,8 @@ import SwiftUI
 
 struct ServicesView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject var dbViewModel: HerdyDBViewModel
+    @Environment(\.openWindow) private var openWindow
     @State private var selectedCategory: ManagedServiceCategory? = nil
     @State private var deleteCandidate: ManagedServiceInstance? = nil
 
@@ -78,6 +80,8 @@ struct ServicesView: View {
                         ForEach(filteredServices) { instance in
                             ManagedServiceCard(
                                 viewModel: viewModel,
+                                dbViewModel: dbViewModel,
+                                openWindow: openWindow,
                                 instance: instance,
                                 state: viewModel.serviceStates[instance.id] ?? .stopped,
                                 onDeleteRequested: { deleteCandidate = instance }
@@ -120,11 +124,17 @@ struct ServicesView: View {
 
 private struct ManagedServiceCard: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject var dbViewModel: HerdyDBViewModel
+    let openWindow: OpenWindowAction
     let instance: ManagedServiceInstance
     let state: ProcessState
     let onDeleteRequested: () -> Void
 
     @State private var showEnvPreview = false
+
+    private var supportsHerdyDB: Bool {
+        instance.type == .mysql || instance.type == .postgresql || instance.type == .redis
+    }
 
     private var isInstalled: Bool {
         if instance.type == .reverb && instance.reverbMode == "standalone" {
@@ -232,6 +242,19 @@ private struct ManagedServiceCard: View {
                         }
                         .controlSize(.small)
                         .disabled(!state.isRunning)
+                    }
+
+                    if supportsHerdyDB {
+                        Button {
+                            NSApp.activate(ignoringOtherApps: true)
+                            openWindow(id: "herdy-db")
+                            dbViewModel.openManagedService(instance)
+                        } label: {
+                            Label("Herdy DB", systemImage: "tablecells")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .help("Open in Herdy DB viewer & editor")
                     }
 
                     if ServiceCatalog.cliCommand(for: instance) != nil {

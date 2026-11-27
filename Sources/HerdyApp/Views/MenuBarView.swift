@@ -3,6 +3,7 @@ import SwiftUI
 
 struct MenuBarView: View {
     @ObservedObject var viewModel: AppViewModel
+    @ObservedObject var dbViewModel: HerdyDBViewModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -91,6 +92,13 @@ struct MenuBarView: View {
                 Button("Open Dashboard") {
                     NSApp.activate(ignoringOtherApps: true)
                     openWindow(id: "dashboard")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+
+                Button("Herdy DB") {
+                    NSApp.activate(ignoringOtherApps: true)
+                    openWindow(id: "herdy-db")
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)

@@ -14,11 +14,18 @@ final class HerdyAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct HerdyDesktopApp: App {
     @NSApplicationDelegateAdaptor(HerdyAppDelegate.self) private var appDelegate
-    @StateObject private var viewModel = AppViewModel()
+    @StateObject private var viewModel: AppViewModel
+    @StateObject private var dbViewModel: HerdyDBViewModel
+
+    init() {
+        let appVM = AppViewModel()
+        _viewModel = StateObject(wrappedValue: appVM)
+        _dbViewModel = StateObject(wrappedValue: HerdyDBViewModel(appViewModel: appVM))
+    }
 
     var body: some Scene {
         WindowGroup("Herdy", id: "dashboard") {
-            MainDashboardView(viewModel: viewModel)
+            MainDashboardView(viewModel: viewModel, dbViewModel: dbViewModel)
                 .frame(minWidth: 920, minHeight: 600)
                 .onAppear {
                     appDelegate.viewModel = viewModel
@@ -26,8 +33,61 @@ struct HerdyDesktopApp: App {
         }
         .defaultSize(width: 1060, height: 700)
 
+        Window("Herdy DB", id: "herdy-db") {
+            HerdyDBWindowView(dbViewModel: dbViewModel, appViewModel: viewModel)
+                .frame(minWidth: 1000, minHeight: 640)
+        }
+        .defaultSize(width: 1280, height: 820)
+        .commands {
+            CommandMenu("Database") {
+                Button("New SQL Query") {
+                    dbViewModel.openNewQuery()
+                }
+                .keyboardShortcut("y", modifiers: .command)
+
+                Button("Open Console") {
+                    dbViewModel.openConsole()
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+
+                Button("Refresh Active") {
+                    dbViewModel.refreshActive()
+                }
+                .keyboardShortcut("r", modifiers: .command)
+
+                Divider()
+
+                Button("Toggle Navigation Pane") {
+                    dbViewModel.showNavigationPane.toggle()
+                }
+                .keyboardShortcut("1", modifiers: .command)
+
+                Button("Toggle Information Pane") {
+                    dbViewModel.showInspectorPane.toggle()
+                }
+                .keyboardShortcut("2", modifiers: .command)
+
+                Divider()
+
+                Button("Previous Tab") {
+                    dbViewModel.selectPreviousTab()
+                }
+                .keyboardShortcut("{", modifiers: .command)
+
+                Button("Next Tab") {
+                    dbViewModel.selectNextTab()
+                }
+                .keyboardShortcut("}", modifiers: .command)
+
+                Button("Close Active Tab") {
+                    dbViewModel.closeActiveTab()
+                }
+                .keyboardShortcut("w", modifiers: [.command, .option])
+            }
+        }
+
         MenuBarExtra {
-            MenuBarView(viewModel: viewModel)
+            MenuBarView(viewModel: viewModel, dbViewModel: dbViewModel)
         } label: {
             Label {
                 Text("Herdy")

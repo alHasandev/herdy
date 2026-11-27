@@ -1,0 +1,266 @@
+import HerdyCore
+import SwiftUI
+
+struct DBObjectsBrowserView: View {
+    @ObservedObject var dbViewModel: HerdyDBViewModel
+    let connection: DatabaseConnectionConfig
+    let database: String
+    let schema: String?
+
+    @State private var filterText: String = ""
+    @State private var selectedObjectID: String?
+    @State private var pendingActionObject: DatabaseObjectSummary?
+    @State private var pendingActionKind: ObjectDestructiveAction?
+
+    enum ObjectDestructiveAction: String {
+        case empty = "Empty Table (DELETE)"
+        case truncate = "Truncate Table"
+        case drop = "Drop Object"
+    }
+
+    private var objects: [DatabaseObjectSummary] {
+        let all = dbViewModel.objects(for: connection.id, database: database, schema: schema)
+        let q = filterText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return all }
+        return all.filter { $0.name.lowercased().contains(q) }
+    }
+
+    private var selectedObject: DatabaseObjectSummary? {
+        objects.first(where: { $0.id == selectedObjectID })
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // Object Toolbar (Navicat MainObjectViewController style)
+            HStack(spacing: 8) {
+                Button {
+                    if let obj = selectedObject, obj.kind != .sequence {
+                        dbViewModel.openTableData(connection: connection, database: database, schema: schema, table: obj.name)
+                    }
+                } label: {
+                    Label("Open Table", systemImage: "tablecells")
+                }
+                .disabled(selectedObject == nil || selectedObject?.kind == .sequence)
+
+                Button {
+                    if let obj = selectedObject, obj.kind == .table {
+                        dbViewModel.openTableDesigner(connection: connection, database: database, schema: schema, table: obj.name)
+                    }
+                } label: {
+                    Label("Design Table", systemImage: "slider.horizontal.3")
+                }
+                .disabled(selectedObject?.kind != .table)
+
+                Button {
+                    dbViewModel.openTableDesigner(connection: connection, database: database, schema: schema, table: nil)
+                } label: {
+                    Label("New Table", systemImage: "plus")
+                }
+
+                Button {
+                    let qName = selectedObject.map {
+                        SQLDialectHelper.qualifiedTableName(table: $0.name, schema: schema, engine: connection.engine)
+                    }
+                    let sql = qName.map { "SELECT * FROM \($0) LIMIT 100;\n" } ?? ""
+                    dbViewModel.openNewQuery(connection: connection, database: database, schema: schema, initialSQL: sql)
+                } label: {
+                    Label("New Query", systemImage: "doc.text.magnifyingglass")
+                }
+
+                Spacer()
+
+                HStack(spacing: 4) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField("Filter objects", text: $filterText)
+                        .textFieldStyle(.plain)
+                        .frame(width: 160)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(Color.secondary.opacity(0.1))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+
+                Button {
+                    Task { try? await dbViewModel.loadObjects(connection: connection, database: database, schema: schema) }
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Divider()
+
+            if objects.isEmpty {
+                VStack(spacing: 10) {
+                    Image(systemName: "tray")
+                        .font(.system(size: 36))
+                        .foregroundStyle(.secondary)
+                    Text("No objects found in \(schema ?? database)")
+                        .font(.headline)
+                    Button("Create New Table") {
+                        dbViewModel.openTableDesigner(connection: connection, database: database, schema: schema, table: nil)
+                    }
+                    .buttonStyle(.borderedProminent)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        // Table Header
+                        HStack(spacing: 8) {
+                            Text("Name").frame(maxWidth: .infinity, alignment: .leading)
+                            Text("Type").frame(width: 85, alignment: .leading)
+                            Text("Rows").frame(width: 80, alignment: .trailing)
+                            Text("Engine / Kind").frame(width: 120, alignment: .leading)
+                            Text("Size").frame(width: 85, alignment: .trailing)
+                            Text("Comment").frame(width: 180, alignment: .leading)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 7)
+                        .background(Color(nsColor: .controlBackgroundColor))
+
+                        Divider()
+
+                        ForEach(objects) { obj in
+                            let isSelected = selectedObjectID == obj.id
+                            HStack(spacing: 8) {
+                                HStack(spacing: 6) {
+                                    Image(systemName: obj.kind.symbolName)
+                                        .foregroundStyle(obj.kind == .table ? Color.accentColor : .secondary)
+                                    Text(obj.name)
+                                        .font(.callout.weight(isSelected ? .semibold : .regular))
+                                        .lineLimit(1)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+
+                                Text(obj.kind.displayName)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 85, alignment: .leading)
+
+                                Text(obj.rowCount.map(String.init) ?? "-")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 80, alignment: .trailing)
+
+                                Text(obj.engine ?? (obj.schema ?? "-"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 120, alignment: .leading)
+
+                                Text(obj.dataBytes.map(formatBytes) ?? "-")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 85, alignment: .trailing)
+
+                                Text(obj.comment ?? "")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .frame(width: 180, alignment: .leading)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
+                            .contentShape(Rectangle())
+                            .onTapGesture(count: 2) {
+                                if obj.kind != .sequence {
+                                    dbViewModel.openTableData(connection: connection, database: database, schema: schema, table: obj.name)
+                                }
+                            }
+                            .onTapGesture(count: 1) {
+                                selectedObjectID = obj.id
+                                if obj.kind == .table {
+                                    dbViewModel.inspectTable(connection: connection, database: database, schema: schema, table: obj.name)
+                                }
+                            }
+                            .contextMenu {
+                                if obj.kind != .sequence {
+                                    Button("Open Table") {
+                                        dbViewModel.openTableData(connection: connection, database: database, schema: schema, table: obj.name)
+                                    }
+                                }
+                                if obj.kind == .table {
+                                    Button("Design Table") {
+                                        dbViewModel.openTableDesigner(connection: connection, database: database, schema: schema, table: obj.name)
+                                    }
+                                    Divider()
+                                    Button("Empty Table (DELETE)…") {
+                                        pendingActionObject = obj
+                                        pendingActionKind = .empty
+                                    }
+                                    Button("Truncate Table…") {
+                                        pendingActionObject = obj
+                                        pendingActionKind = .truncate
+                                    }
+                                }
+                                Button("Drop \(obj.kind.displayName)…", role: .destructive) {
+                                    pendingActionObject = obj
+                                    pendingActionKind = .drop
+                                }
+                            }
+                            Divider()
+                        }
+                    }
+                }
+            }
+        }
+        .confirmationDialog(
+            "\(pendingActionKind?.rawValue ?? "Action"): \(pendingActionObject?.name ?? "")?",
+            isPresented: Binding(
+                get: { pendingActionObject != nil && pendingActionKind != nil },
+                set: { if !$0 { pendingActionObject = nil; pendingActionKind = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let obj = pendingActionObject, let action = pendingActionKind {
+                Button(action.rawValue, role: .destructive) {
+                    Task { await performDestructiveAction(action, on: obj) }
+                    pendingActionObject = nil
+                    pendingActionKind = nil
+                }
+                Button("Cancel", role: .cancel) {
+                    pendingActionObject = nil
+                    pendingActionKind = nil
+                }
+            }
+        } message: {
+            Text("This operation modifies data or schema in \(database).")
+        }
+    }
+
+    private func performDestructiveAction(_ action: ObjectDestructiveAction, on obj: DatabaseObjectSummary) async {
+        do {
+            switch (connection.engine, action) {
+            case (.mysql, .empty):
+                try await dbViewModel.dbManager.mysql.emptyTable(connection, database: database, table: obj.name)
+            case (.mysql, .truncate):
+                try await dbViewModel.dbManager.mysql.truncateTable(connection, database: database, table: obj.name)
+            case (.mysql, .drop):
+                try await dbViewModel.dbManager.mysql.dropTable(connection, database: database, table: obj.name, isView: obj.kind == .view)
+            case (.postgresql, .empty):
+                try await dbViewModel.dbManager.postgresql.emptyTable(connection, database: database, schema: schema ?? "public", table: obj.name)
+            case (.postgresql, .truncate):
+                try await dbViewModel.dbManager.postgresql.truncateTable(connection, database: database, schema: schema ?? "public", table: obj.name)
+            case (.postgresql, .drop):
+                try await dbViewModel.dbManager.postgresql.dropTable(connection, database: database, schema: schema ?? "public", table: obj.name, isView: obj.kind == .view)
+            case (.redis, _):
+                return
+            }
+            try? await dbViewModel.loadObjects(connection: connection, database: database, schema: schema)
+        } catch {
+            dbViewModel.errorBanner = error.localizedDescription
+        }
+    }
+
+    private func formatBytes(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+}

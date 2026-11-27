@@ -318,6 +318,7 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
     public var caddyBinaryPath: String?
     public var managedServices: [ManagedServiceInstance]
     public var cloudflareTunnelToken: String?
+    public var databaseConnections: [DatabaseConnectionConfig]
 
     enum CodingKeys: String, CodingKey {
         case tld
@@ -336,6 +337,7 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         case caddyBinaryPath
         case managedServices
         case cloudflareTunnelToken
+        case databaseConnections
     }
 
     public init(
@@ -354,7 +356,8 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         baseProxyPort: Int = 4100,
         caddyBinaryPath: String? = nil,
         managedServices: [ManagedServiceInstance] = [],
-        cloudflareTunnelToken: String? = nil
+        cloudflareTunnelToken: String? = nil,
+        databaseConnections: [DatabaseConnectionConfig] = []
     ) {
         self.tld = tld
         self.parkedPaths = parkedPaths
@@ -372,6 +375,7 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         self.caddyBinaryPath = caddyBinaryPath
         self.managedServices = managedServices
         self.cloudflareTunnelToken = cloudflareTunnelToken
+        self.databaseConnections = databaseConnections
     }
 
     public init(from decoder: Decoder) throws {
@@ -392,6 +396,7 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         self.caddyBinaryPath = try container.decodeIfPresent(String.self, forKey: .caddyBinaryPath)
         self.managedServices = try container.decodeIfPresent([ManagedServiceInstance].self, forKey: .managedServices) ?? []
         self.cloudflareTunnelToken = try container.decodeIfPresent(String.self, forKey: .cloudflareTunnelToken)
+        self.databaseConnections = try container.decodeIfPresent([DatabaseConnectionConfig].self, forKey: .databaseConnections) ?? []
     }
 
     public func globalRuntimeVersion(for kind: ManagedRuntimeKind) -> String? {
