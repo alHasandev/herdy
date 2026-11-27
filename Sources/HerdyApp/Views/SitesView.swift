@@ -193,76 +193,44 @@ private struct SiteDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 // Header
-                HStack(alignment: .top) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 8) {
-                            Image(systemName: site.runtime.symbolName)
-                                .font(.title2)
-                                .foregroundStyle(colorForRuntime(site.runtime.category))
-                            Text(site.name)
-                                .font(.title.bold())
-                            Text(site.runtime.displayName)
-                                .font(.caption.weight(.semibold))
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(colorForRuntime(site.runtime.category).opacity(0.15))
-                                .foregroundStyle(colorForRuntime(site.runtime.category))
-                                .clipShape(Capsule())
-                        }
-
-                        let url = site.urlString(httpPort: viewModel.config.httpPort, httpsPort: viewModel.config.httpsPort)
-                        Button {
-                            viewModel.openSiteInBrowser(site)
-                        } label: {
-                            HStack(spacing: 4) {
-                                Image(systemName: site.https ? "lock.fill" : "lock.open")
-                                    .foregroundStyle(site.https ? .green : .orange)
-                                Text(url)
-                                    .font(.callout.monospaced())
-                                Image(systemName: "arrow.up.right.square")
-                            }
-                        }
-                        .buttonStyle(.link)
-                    }
-
-                    Spacer()
-
+                VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        Menu {
-                            Button("Cloudflare Quick Tunnel") {
-                                viewModel.startExpose(siteID: site.id, provider: .cloudflareQuick)
-                                viewModel.selectedTab = .expose
-                            }
-                            Button("Tailscale Serve (Private)") {
-                                viewModel.startExpose(siteID: site.id, provider: .tailscaleServe)
-                                viewModel.selectedTab = .expose
-                            }
-                            Button("Tailscale Funnel (Public)") {
-                                viewModel.startExpose(siteID: site.id, provider: .tailscaleFunnel)
-                                viewModel.selectedTab = .expose
-                            }
-                        } label: {
-                            Label("Share", systemImage: "antenna.radiowaves.left.and.right")
-                        }
-                        Button {
-                            if let siteLog = viewModel.discoveredLogFiles.first(where: { $0.sourceLabel == site.name }) {
-                                viewModel.selectLogFile(siteLog.path)
-                            }
-                            viewModel.selectedTab = .logs
-                        } label: {
-                            Label("Logs", systemImage: "doc.text")
-                        }
-                        Button {
-                            viewModel.openInFinder(site.path)
-                        } label: {
-                            Label("Finder", systemImage: "folder")
-                        }
-                        Button {
-                            viewModel.openInTerminal(site.path)
-                        } label: {
-                            Label("Terminal", systemImage: "terminal")
+                        Image(systemName: site.runtime.symbolName)
+                            .font(.title2)
+                            .foregroundStyle(colorForRuntime(site.runtime.category))
+                        Text(site.name)
+                            .font(.title.bold())
+                            .lineLimit(1)
+                            .help(site.name)
+                        Text(site.runtime.displayName)
+                            .font(.caption.weight(.semibold))
+                            .fixedSize()
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(colorForRuntime(site.runtime.category).opacity(0.15))
+                            .foregroundStyle(colorForRuntime(site.runtime.category))
+                            .clipShape(Capsule())
+
+                        Spacer(minLength: 0)
+                        siteActionsMenu
+                    }
+
+                    let url = site.urlString(httpPort: viewModel.config.httpPort, httpsPort: viewModel.config.httpsPort)
+                    Button {
+                        viewModel.openSiteInBrowser(site)
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: site.https ? "lock.fill" : "lock.open")
+                                .foregroundStyle(site.https ? .green : .orange)
+                            Text(url)
+                                .font(.callout.monospaced())
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Image(systemName: "arrow.up.right.square")
                         }
                     }
+                    .buttonStyle(.link)
+                    .help(url)
                 }
 
                 Divider()
@@ -409,6 +377,52 @@ private struct SiteDetailView: View {
         }
         .onAppear { syncFields() }
         .onChange(of: site.id) { _, _ in syncFields() }
+    }
+
+    private var siteActionsMenu: some View {
+        Menu {
+            Menu {
+                Button("Cloudflare Quick Tunnel") {
+                    viewModel.startExpose(siteID: site.id, provider: .cloudflareQuick)
+                    viewModel.selectedTab = .expose
+                }
+                Button("Tailscale Serve (Private)") {
+                    viewModel.startExpose(siteID: site.id, provider: .tailscaleServe)
+                    viewModel.selectedTab = .expose
+                }
+                Button("Tailscale Funnel (Public)") {
+                    viewModel.startExpose(siteID: site.id, provider: .tailscaleFunnel)
+                    viewModel.selectedTab = .expose
+                }
+            } label: {
+                Label("Share", systemImage: "antenna.radiowaves.left.and.right")
+            }
+            Button {
+                if let siteLog = viewModel.discoveredLogFiles.first(where: { $0.sourceLabel == site.name }) {
+                    viewModel.selectLogFile(siteLog.path)
+                }
+                viewModel.selectedTab = .logs
+            } label: {
+                Label("Logs", systemImage: "doc.text")
+            }
+            Button {
+                viewModel.openInFinder(site.path)
+            } label: {
+                Label("Open in Finder", systemImage: "folder")
+            }
+            Button {
+                viewModel.openInTerminal(site.path)
+            } label: {
+                Label("Open in Terminal", systemImage: "terminal")
+            }
+        } label: {
+            Label("Site Actions", systemImage: "ellipsis")
+                .labelStyle(.iconOnly)
+        }
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Site Actions")
+        .accessibilityLabel("Site Actions")
     }
 
     private func syncFields() {
