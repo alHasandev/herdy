@@ -309,20 +309,41 @@ public enum SQLDialectHelper {
     // MARK: - MySQL XML Parser (`mysql --xml`)
 
     public static func parseMySQLXML(_ data: Data) throws -> [(columns: [String], rows: [[SQLCellValue]])] {
-        let trimmed = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        if trimmed.isEmpty {
+        guard !data.isEmpty else {
             return []
         }
 
-        // `mysql --xml` may emit multiple root <resultset> elements for multi-statement batches.
-        // Wrap in <herdy_results> so XMLParser handles 1..N resultsets uniformly.
-        let bodyWithoutXMLDecl: String
-        if let declRange = trimmed.range(of: #"^<\?xml[^>]*\?>"#, options: .regularExpression) {
-            bodyWithoutXMLDecl = String(trimmed[declRange.upperBound...])
-        } else {
-            bodyWithoutXMLDecl = trimmed
+        // Lossy UTF-8 decode prevents BLOB/BINARY bytes from dropping the entire output.
+        let raw = String(decoding: data, as: UTF8.self)
+
+        // `mysql --xml` emits `<?xml version="1.0"?>` before EVERY <resultset> in multi-statement batches.
+        // Strip all XML declarations (safe because mysql escapes `<` and `>` inside attributes and field text)
+        // and replace disallowed XML 1.0 control characters so XMLParser handles 1..N resultsets uniformly.
+        let withoutXMLDecls = raw.replacingOccurrences(
+            of: #"<\?xml[^>]*\?>"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+
+        var sanitizedScalars = String.UnicodeScalarView()
+        sanitizedScalars.reserveCapacity(withoutXMLDecls.unicodeScalars.count)
+        let replacementScalar = UnicodeScalar(0xFFFD)!
+        for scalar in withoutXMLDecls.unicodeScalars {
+            let v = scalar.value
+            let isValidXML10 =
+                v == 0x09 || v == 0x0A || v == 0x0D ||
+                (v >= 0x20 && v <= 0xD7FF) ||
+                (v >= 0xE000 && v <= 0xFFFD) ||
+                (v >= 0x10000 && v <= 0x10FFFF)
+            sanitizedScalars.append(isValidXML10 ? scalar : replacementScalar)
         }
-        let wrapped = "<herdy_results>\(bodyWithoutXMLDecl)</herdy_results>"
+
+        let sanitizedBody = String(sanitizedScalars).trimmingCharacters(in: .whitespacesAndNewlines)
+        if sanitizedBody.isEmpty {
+            return []
+        }
+
+        let wrapped = "<herdy_results>\(sanitizedBody)</herdy_results>"
         guard let wrappedData = wrapped.data(using: .utf8) else {
             throw DatabaseClientError.protocolError("Invalid UTF-8 XML payload from mysql.")
         }
@@ -332,7 +353,8 @@ public enum SQLDialectHelper {
         parser.delegate = delegate
         guard parser.parse() else {
             let msg = parser.parserError?.localizedDescription ?? "Unknown XML error"
-            throw DatabaseClientError.protocolError("Failed to parse mysql XML output: \(msg)")
+            let location = parser.lineNumber > 0 ? " (line \(parser.lineNumber), col \(parser.columnNumber))" : ""
+            throw DatabaseClientError.protocolError("Failed to parse mysql XML output\(location): \(msg)")
         }
         return delegate.resultSets
     }
@@ -711,7 +733,7 @@ private final class MySQLXMLParserDelegate: NSObject, XMLParserDelegate {
 
     private var currentColumns: [String] = []
     private var currentRows: [[SQLCellValue]] = []
-    private var currentRowMap: [String: SQLCellValue] = [:]
+    private var currentRowFields: [(name: String, value: SQLCellValue)] = []
     private var currentFieldName: String?
     private var currentFieldIsNil = false
     private var currentFieldText = ""
@@ -730,15 +752,11 @@ private final class MySQLXMLParserDelegate: NSObject, XMLParserDelegate {
             currentRows = []
         case "row":
             inRow = true
-            currentRowMap = [:]
+            currentRowFields = []
         case "field" where inRow:
-            let name = attributeDict["name"] ?? ""
-            currentFieldName = name
+            currentFieldName = attributeDict["name"] ?? ""
             currentFieldIsNil = (attributeDict["xsi:nil"] == "true")
             currentFieldText = ""
-            if !name.isEmpty && !currentColumns.contains(name) {
-                currentColumns.append(name)
-            }
         default:
             break
         }
@@ -759,14 +777,17 @@ private final class MySQLXMLParserDelegate: NSObject, XMLParserDelegate {
         switch elementName {
         case "field" where inRow:
             if let name = currentFieldName {
-                currentRowMap[name] = currentFieldIsNil ? .null : .text(currentFieldText)
+                let value: SQLCellValue = currentFieldIsNil ? .null : .text(currentFieldText)
+                currentRowFields.append((name: name, value: value))
             }
             currentFieldName = nil
             currentFieldIsNil = false
             currentFieldText = ""
         case "row":
-            let orderedRow = currentColumns.map { currentRowMap[$0] ?? .null }
-            currentRows.append(orderedRow)
+            if currentColumns.isEmpty {
+                currentColumns = currentRowFields.map(\.name)
+            }
+            currentRows.append(currentRowFields.map(\.value))
             inRow = false
         case "resultset":
             resultSets.append((currentColumns, currentRows))

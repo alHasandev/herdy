@@ -106,6 +106,60 @@ final class HerdyDatabaseTests: XCTestCase {
         XCTAssertEqual(sets[1].rows[0], [.text("2")])
     }
 
+    func testParseMySQLXMLHandlesRepeatedXMLDeclarationsAndEmptyResultSets() throws {
+        let xml = """
+        <?xml version="1.0"?>
+
+        <resultset statement="SELECT COLUMN_NAME, COLUMN_TYPE FROM information_schema.COLUMNS" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <row>
+            <field name="COLUMN_NAME">id</field>
+            <field name="COLUMN_TYPE">bigint unsigned</field>
+          </row>
+        </resultset>
+        <?xml version="1.0"?>
+
+        <resultset statement="SELECT INDEX_NAME FROM information_schema.STATISTICS" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+        </resultset>
+        <?xml version="1.0"?>
+
+        <resultset statement="SHOW CREATE TABLE `users`" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">
+          <row>
+            <field name="Table">users</field>
+            <field name="Create Table">CREATE TABLE `users` (`id` bigint unsigned NOT NULL)</field>
+            <field name="XmlSnippet">&lt;?xml version=&quot;1.0&quot;?&gt;&lt;tag /&gt;</field>
+          </row>
+        </resultset>
+        """
+        let sets = try SQLDialectHelper.parseMySQLXML(Data(xml.utf8))
+        XCTAssertEqual(sets.count, 3)
+        XCTAssertEqual(sets[0].columns, ["COLUMN_NAME", "COLUMN_TYPE"])
+        XCTAssertEqual(sets[0].rows, [[.text("id"), .text("bigint unsigned")]])
+        XCTAssertEqual(sets[1].columns, [])
+        XCTAssertEqual(sets[1].rows, [])
+        XCTAssertEqual(sets[2].columns, ["Table", "Create Table", "XmlSnippet"])
+        XCTAssertEqual(
+            sets[2].rows[0][2],
+            .text("<?xml version=\"1.0\"?><tag />")
+        )
+    }
+
+    func testParseMySQLXMLSanitizesControlCharsInvalidUTF8AndPreservesDuplicateColumns() throws {
+        var payload = Data("<?xml version=\"1.0\"?>\n<resultset statement=\"SELECT u.id, p.id FROM users u JOIN posts p\">\n  <row>\n    <field name=\"id\">10</field>\n    <field name=\"id\">20</field>\n    <field name=\"bin\">\u{0000}\u{0001}\u{000B}\u{001F}ok".utf8)
+        payload.append(contentsOf: [0xFF, 0xFE])
+        payload.append(Data("</field>\n  </row>\n</resultset>".utf8))
+
+        let sets = try SQLDialectHelper.parseMySQLXML(payload)
+        XCTAssertEqual(sets.count, 1)
+        XCTAssertEqual(sets[0].columns, ["id", "id", "bin"])
+        XCTAssertEqual(sets[0].rows.count, 1)
+        XCTAssertEqual(sets[0].rows[0][0], .text("10"))
+        XCTAssertEqual(sets[0].rows[0][1], .text("20"))
+        XCTAssertEqual(
+            sets[0].rows[0][2],
+            .text("\u{FFFD}\u{FFFD}\u{FFFD}\u{FFFD}ok\u{FFFD}\u{FFFD}")
+        )
+    }
+
     func testParsePostgreSQLCSVHandlesQuotedNewlinesQuotesAndNullSentinel() {
         let csv = #"""
         id,name,bio,note
