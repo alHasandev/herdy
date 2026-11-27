@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -97,11 +98,18 @@ final class SourceUpdater: ObservableObject {
                     try Data().write(to: logURL, options: .atomic)
                     let log = try FileHandle(forWritingTo: logURL)
                     defer { try? log.close() }
-                    let process = Self.updaterProcess(scriptURL: scriptURL, arguments: ["--install", build.commit])
+                    let process = Self.updaterProcess(
+                        scriptURL: scriptURL,
+                        arguments: ["--install-from-app", build.commit, String(ProcessInfo.processInfo.processIdentifier)]
+                    )
+                    let restartRequest = Pipe()
+                    process.standardOutput = restartRequest
                     // Keep output writable when the updater quits Herdy to replace the bundle.
-                    process.standardOutput = log
                     process.standardError = log
                     try process.run()
+                    if restartRequest.fileHandleForReading.availableData == Data("ready\n".utf8) {
+                        await Self.quitForUpdate()
+                    }
                     process.waitUntilExit()
                     return process.terminationStatus
                 }.value
@@ -111,6 +119,18 @@ final class SourceUpdater: ObservableObject {
             } catch {
                 status = .failed(error.localizedDescription)
             }
+        }
+    }
+
+    private static func quitForUpdate() {
+        let app = NSApplication.shared
+        for window in app.windows {
+            if let sheet = window.attachedSheet {
+                window.endSheet(sheet, returnCode: .cancel)
+            }
+        }
+        DispatchQueue.main.async {
+            app.terminate(nil)
         }
     }
 

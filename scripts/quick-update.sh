@@ -6,6 +6,7 @@ DIST_DIR="$ROOT_DIR/dist"
 APP_PATH="$DIST_DIR/Herdy.app"
 ORIGIN="$(git -C "$ROOT_DIR" remote get-url origin)"
 EXPECTED_COMMIT=""
+REQUESTER_PID=""
 
 remote_commit() {
     git -C "$ROOT_DIR" ls-remote --exit-code origin HEAD | cut -f 1
@@ -38,11 +39,22 @@ if [[ $# -ne 0 ]]; then
                 EXPECTED_COMMIT="$2"
             fi
             ;;
+        --install-from-app)
+            if [[ $# -eq 3 && "$2" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ && "$3" =~ ^[1-9][0-9]*$ ]]; then
+                EXPECTED_COMMIT="$2"
+                REQUESTER_PID="$3"
+            fi
+            ;;
     esac
     if [[ -z "$EXPECTED_COMMIT" ]]; then
         echo "Usage: $0 [--check | --check-details | --install <commit>]" >&2
         exit 2
     fi
+fi
+
+if [[ -n "$REQUESTER_PID" ]]; then
+    # Keep the app's stdout pipe reserved for the restart request.
+    exec 3>&1 1>&2
 fi
 
 if [[ ! -d "$APP_PATH" || -L "$APP_PATH" ]]; then
@@ -62,7 +74,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 SOURCE_DIR="$WORK_DIR/source"
-git clone --single-branch -- "$ORIGIN" "$SOURCE_DIR"
+git clone --single-branch -- "$ORIGIN" "$SOURCE_DIR" 3>&-
 SOURCE_COMMIT="$(git -C "$SOURCE_DIR" rev-parse HEAD)"
 if [[ -n "$EXPECTED_COMMIT" && "$SOURCE_COMMIT" != "$EXPECTED_COMMIT" ]]; then
     echo "ERROR: The remote commit changed. Check for updates again." >&2
@@ -71,7 +83,7 @@ fi
 BUILD_INFO="$("$ROOT_DIR/scripts/build-info.sh" "$SOURCE_DIR" "$SOURCE_COMMIT")"
 IFS=$'\t' read -r RELEASE_VERSION BUILD_NUMBER _ <<< "$BUILD_INFO"
 echo "Building Herdy $RELEASE_VERSION (build $BUILD_NUMBER) from commit $SOURCE_COMMIT..."
-HERDY_VERSION="$RELEASE_VERSION" "$SOURCE_DIR/scripts/bundle-app.sh"
+HERDY_VERSION="$RELEASE_VERSION" "$SOURCE_DIR/scripts/bundle-app.sh" 3>&-
 NEW_APP="$SOURCE_DIR/dist/Herdy.app"
 codesign --verify --deep --strict "$NEW_APP"
 if [[ "$(plutil -extract CFBundleIdentifier raw "$NEW_APP/Contents/Info.plist")" != "dev.herdy.app" ]]; then
@@ -89,7 +101,7 @@ if [[ "$BUILT_RELEASE" != "$RELEASE_VERSION" || "$BUILT_NUMBER" != "$BUILD_NUMBE
     echo "ERROR: The built bundle version does not match $RELEASE_VERSION (build $BUILD_NUMBER)." >&2
     exit 1
 fi
-LATEST_COMMIT="$(remote_commit)"
+LATEST_COMMIT="$(remote_commit 3>&-)"
 if [[ "$LATEST_COMMIT" != "$SOURCE_COMMIT" ]]; then
     echo "ERROR: A newer source commit is available. Check for updates again." >&2
     exit 1
@@ -120,15 +132,20 @@ function run(argv) {
         return matches;
     }
 
-    if (action === 'quit') {
+    if (action === 'quit' || action === 'wait-for-quit') {
         const previous = runningHerdy();
         const pids = previous.map(app => app.processIdentifier).join(',');
-        for (const app of previous) {
-            if (!app.terminate) {
-                throw new Error('macOS declined the quit request for Herdy.');
+        if (action === 'quit') {
+            for (const app of previous) {
+                if (!app.terminate) {
+                    throw new Error('macOS declined the quit request for Herdy.');
+                }
             }
+        } else if (pids && pids !== previousPIDs) {
+            throw new Error('The running Herdy process changed during the update.');
         }
-        for (let attempt = 0; attempt < 60; attempt++) {
+        const attempts = action === 'wait-for-quit' ? 240 : 60;
+        for (let attempt = 0; attempt < attempts; attempt++) {
             if (runningHerdy().length === 0) {
                 return pids;
             }
@@ -158,10 +175,19 @@ BACKUP_DIR="$(mktemp -d "$DIST_DIR/herdy-backup.XXXXXX")"
 BACKUP_APP="$BACKUP_DIR/Herdy.app"
 
 echo "Stopping Herdy and its services..."
-if ! PREVIOUS_PIDS="$(app_lifecycle quit)"; then
+if [[ -n "$REQUESTER_PID" ]]; then
+    # If Herdy was manually quit while building, the pipe may already be closed.
+    (trap '' PIPE; printf 'ready\n' >&3) || true
+    exec 3>&-
+    QUIT_ACTION=wait-for-quit
+else
+    QUIT_ACTION=quit
+fi
+if ! PREVIOUS_PIDS="$(app_lifecycle "$QUIT_ACTION" "$REQUESTER_PID")"; then
     rmdir "$BACKUP_DIR"
     exit 1
 fi
+PREVIOUS_PIDS="${REQUESTER_PID:-$PREVIOUS_PIDS}"
 
 if ! mv "$APP_PATH" "$BACKUP_APP"; then
     rmdir "$BACKUP_DIR"

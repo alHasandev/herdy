@@ -83,7 +83,7 @@ Jika Herdy dijalankan dari `dist/Herdy.app` di checkout ini, buka **Setup Assist
 
 Skrip mengambil commit terbaru dari branch default remote Git `origin` dan membangun bundle di direktori sementara dengan toolchain Swift lokal. Perubahan yang belum di-push tetap ada di checkout dan baru masuk ke bundle setelah tersedia di branch tersebut.
 
-Setelah build lolos verifikasi tanda tangan, skrip memastikan commit itu masih yang terbaru di branch default sebelum menutup Herdy dan servisnya. Skrip menyimpan bundle lama di `dist/herdy-backup.*/`, membuka bundle baru, lalu mencatat commit dan PID setelah proses baru selesai diluncurkan. Jika peluncuran gagal, skrip mencoba memulihkan bundle sebelumnya. Konfigurasi dan data servis tetap tersimpan di lokasi Herdy yang sama. Klik **Start Services** setelah Herdy terbuka untuk menyalakan kembali layanan lokal.
+Setelah build lolos verifikasi tanda tangan, skrip memastikan commit itu masih yang terbaru di branch default. Untuk update dari antarmuka, Herdy menerima sinyal siap, menutup dialog yang terbuka, lalu keluar melalui proses shutdown normal. Updater menunggu proses lama berhenti, menyimpan bundle lama di `dist/herdy-backup.*/`, membuka bundle baru, lalu mencatat commit dan PID setelah proses baru selesai diluncurkan. Jika peluncuran gagal, skrip mencoba memulihkan bundle sebelumnya. Klik **Start Services** setelah Herdy terbuka untuk menyalakan kembali layanan lokal.
 
 ## Versi Rilis dan Nomor Build
 
