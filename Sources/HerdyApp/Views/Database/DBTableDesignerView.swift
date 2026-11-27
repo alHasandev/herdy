@@ -37,60 +37,7 @@ struct DBTableDesignerView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Designer Header Toolbar
-            HStack(spacing: 10) {
-                Text(state.isNewTable ? "Create Table:" : "Table Structure:")
-                    .font(.callout.weight(.semibold))
-                TextField("table_name", text: $state.tableNameInput)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout.monospaced())
-                    .frame(width: 220)
-                    .disabled(!state.isNewTable)
-
-                Picker("Section", selection: $selectedSubtab) {
-                    Text("Fields").tag(0)
-                    Text("Indexes").tag(1)
-                    Text("Foreign Keys").tag(2)
-                    Text("SQL Preview").tag(3)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 340)
-
-                Spacer()
-
-                if state.isNewTable {
-                    Button {
-                        Task {
-                            await dbViewModel.applyNewTableDesign(
-                                tabID: tabID,
-                                connection: connection,
-                                database: database,
-                                schema: schema
-                            )
-                        }
-                    } label: {
-                        Label("Create Table", systemImage: "checkmark.circle.fill")
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(state.isApplying || state.tableNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                } else {
-                    Button {
-                        Task {
-                            await dbViewModel.loadTableDesign(
-                                tabID: tabID,
-                                connection: connection,
-                                database: database,
-                                schema: schema,
-                                table: state.tableNameInput
-                            )
-                        }
-                    } label: {
-                        Label("Refresh", systemImage: "arrow.clockwise")
-                    }
-                    .buttonStyle(.bordered)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            designerToolbar
 
             if let err = state.errorMessage {
                 Text(err)
@@ -119,83 +66,189 @@ struct DBTableDesignerView: View {
                 sqlPreviewPane
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private var designerToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                designerTitleLabel
+                designerTableNameField
+                    .frame(width: 200)
+                designerSectionPicker
+                    .frame(width: 310)
+                Spacer(minLength: 8)
+                designerPrimaryActionButton
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    designerTitleLabel
+                    designerTableNameField
+                        .frame(minWidth: 100, maxWidth: .infinity)
+                    designerPrimaryActionButton
+                }
+                designerSectionPicker
+                    .frame(maxWidth: .infinity)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    designerTitleLabel
+                    designerTableNameField
+                        .frame(width: 180)
+                    designerSectionPicker
+                        .frame(width: 300)
+                    designerPrimaryActionButton
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var designerTitleLabel: some View {
+        Text(state.isNewTable ? "Create Table:" : "Table Structure:")
+            .font(.callout.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var designerTableNameField: some View {
+        TextField("table_name", text: $state.tableNameInput)
+            .textFieldStyle(.roundedBorder)
+            .font(.callout.monospaced())
+            .disabled(!state.isNewTable)
+    }
+
+    private var designerSectionPicker: some View {
+        Picker("Section", selection: $selectedSubtab) {
+            Text("Fields").tag(0)
+            Text("Indexes").tag(1)
+            Text("Foreign Keys").tag(2)
+            Text("SQL Preview").tag(3)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+    }
+
+    @ViewBuilder
+    private var designerPrimaryActionButton: some View {
+        if state.isNewTable {
+            Button {
+                Task {
+                    await dbViewModel.applyNewTableDesign(
+                        tabID: tabID,
+                        connection: connection,
+                        database: database,
+                        schema: schema
+                    )
+                }
+            } label: {
+                Label("Create Table", systemImage: "checkmark.circle.fill")
+            }
+            .buttonStyle(.borderedProminent)
+            .disabled(state.isApplying || state.tableNameInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .fixedSize(horizontal: true, vertical: false)
+        } else {
+            Button {
+                Task {
+                    await dbViewModel.loadTableDesign(
+                        tabID: tabID,
+                        connection: connection,
+                        database: database,
+                        schema: schema,
+                        table: state.tableNameInput
+                    )
+                }
+            } label: {
+                Label("Refresh", systemImage: "arrow.clockwise")
+            }
+            .buttonStyle(.bordered)
+            .fixedSize(horizontal: true, vertical: false)
+        }
     }
 
     private var fieldsEditor: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Text("Name").frame(width: 170, alignment: .leading)
-                Text("Type").frame(width: 130, alignment: .leading)
-                Text("Len").frame(width: 60, alignment: .leading)
-                Text("Null").frame(width: 45, alignment: .center)
-                Text("PK").frame(width: 38, alignment: .center)
-                Text("AI").frame(width: 38, alignment: .center)
-                Text("Default").frame(width: 130, alignment: .leading)
-                Spacer()
-            }
-            .font(.caption.weight(.semibold))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Color(nsColor: .controlBackgroundColor))
+            GeometryReader { geo in
+                ScrollView([.horizontal, .vertical]) {
+                    LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        Section {
+                            ForEach($state.drafts) { $col in
+                                HStack(spacing: 8) {
+                                    TextField("column_name", text: $col.name)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption.monospaced())
+                                        .frame(width: 170)
 
-            Divider()
+                                    Picker("", selection: $col.dataType) {
+                                        ForEach(Array(Set(typePresets + [col.dataType])).sorted(), id: \.self) { t in
+                                            Text(t).tag(t)
+                                        }
+                                    }
+                                    .labelsHidden()
+                                    .frame(width: 130)
 
-            ScrollView {
-                LazyVStack(spacing: 4) {
-                    ForEach($state.drafts) { $col in
-                        HStack(spacing: 8) {
-                            TextField("column_name", text: $col.name)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.caption.monospaced())
-                                .frame(width: 170)
+                                    TextField("", text: $col.length)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption.monospaced())
+                                        .frame(width: 60)
 
-                            Picker("", selection: $col.dataType) {
-                                ForEach(Array(Set(typePresets + [col.dataType])).sorted(), id: \.self) { t in
-                                    Text(t).tag(t)
+                                    Toggle("", isOn: $col.nullable)
+                                        .labelsHidden()
+                                        .frame(width: 45)
+
+                                    Toggle("", isOn: $col.isPrimaryKey)
+                                        .labelsHidden()
+                                        .frame(width: 38)
+
+                                    Toggle("", isOn: $col.isAutoIncrement)
+                                        .labelsHidden()
+                                        .frame(width: 38)
+
+                                    TextField("NULL", text: $col.defaultValue)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.caption.monospaced())
+                                        .frame(width: 130)
+
+                                    Spacer(minLength: 0)
+
+                                    if state.isNewTable {
+                                        Button(role: .destructive) {
+                                            state.drafts.removeAll { $0.id == col.id }
+                                        } label: {
+                                            Image(systemName: "trash")
+                                        }
+                                        .buttonStyle(.borderless)
+                                    }
                                 }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 5)
                             }
-                            .labelsHidden()
-                            .frame(width: 130)
-
-                            TextField("", text: $col.length)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.caption.monospaced())
-                                .frame(width: 60)
-
-                            Toggle("", isOn: $col.nullable)
-                                .labelsHidden()
-                                .frame(width: 45)
-
-                            Toggle("", isOn: $col.isPrimaryKey)
-                                .labelsHidden()
-                                .frame(width: 38)
-
-                            Toggle("", isOn: $col.isAutoIncrement)
-                                .labelsHidden()
-                                .frame(width: 38)
-
-                            TextField("NULL", text: $col.defaultValue)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.caption.monospaced())
-                                .frame(width: 130)
-
-                            Spacer()
-
-                            if state.isNewTable {
-                                Button(role: .destructive) {
-                                    state.drafts.removeAll { $0.id == col.id }
-                                } label: {
-                                    Image(systemName: "trash")
-                                }
-                                .buttonStyle(.borderless)
+                        } header: {
+                            HStack(spacing: 8) {
+                                Text("Name").frame(width: 170, alignment: .leading)
+                                Text("Type").frame(width: 130, alignment: .leading)
+                                Text("Len").frame(width: 60, alignment: .leading)
+                                Text("Null").frame(width: 45, alignment: .center)
+                                Text("PK").frame(width: 38, alignment: .center)
+                                Text("AI").frame(width: 38, alignment: .center)
+                                Text("Default").frame(width: 130, alignment: .leading)
+                                Spacer(minLength: 0)
                             }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(Color(nsColor: .controlBackgroundColor))
+                            .overlay(Divider(), alignment: .bottom)
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 4)
                     }
+                    .frame(minWidth: max(geo.size.width, 720), alignment: .leading)
                 }
-                .padding(.vertical, 8)
             }
 
             if state.isNewTable {

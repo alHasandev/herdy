@@ -33,74 +33,7 @@ struct DBDataGridView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Top Data Editor Toolbar (Navicat GridViewController)
-            HStack(spacing: 8) {
-                Button {
-                    state.showFilterBar.toggle()
-                    if state.showFilterBar && state.filters.isEmpty, let firstCol = state.page?.columns.first {
-                        state.filters.append(QueryFilterRule(column: firstCol))
-                    }
-                } label: {
-                    Label("Filter & Sort", systemImage: "line.3.horizontal.decrease.circle")
-                }
-                .tint(state.filters.contains(where: \.enabled) ? .accentColor : nil)
-
-                Button {
-                    showColumnsPopover.toggle()
-                } label: {
-                    Label("Columns", systemImage: "rectangle.split.3x1")
-                }
-                .popover(isPresented: $showColumnsPopover) {
-                    columnsVisibilityPopover
-                }
-
-                Button {
-                    showSQLPreviewPopover.toggle()
-                } label: {
-                    Label("SQL", systemImage: "curlybraces")
-                }
-                .popover(isPresented: $showSQLPreviewPopover) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Executed Query")
-                            .font(.headline)
-                        Text(state.page?.executedSQL ?? "")
-                            .font(.caption.monospaced())
-                            .textSelection(.enabled)
-                            .frame(width: 420, alignment: .leading)
-                    }
-                    .padding(14)
-                }
-
-                Menu {
-                    Button("Copy as CSV") { exportCSV(toFile: false) }
-                    Button("Copy as JSON") { exportJSON(toFile: false) }
-                    Button("Copy as SQL INSERTs") { exportSQL(toFile: false) }
-                    Divider()
-                    Button("Save CSV File…") { exportCSV(toFile: true) }
-                    Button("Save JSON File…") { exportJSON(toFile: true) }
-                    Button("Save SQL File…") { exportSQL(toFile: true) }
-                } label: {
-                    Label("Export", systemImage: "square.and.arrow.up")
-                }
-
-                Button {
-                    dbViewModel.openTableDesigner(connection: connection, database: database, schema: schema, table: table)
-                } label: {
-                    Label("Design", systemImage: "slider.horizontal.3")
-                }
-
-                Spacer()
-
-                Picker("View", selection: $state.isFormView) {
-                    Label("Grid", systemImage: "tablecells").tag(false)
-                    Label("Form", systemImage: "list.bullet.rectangle").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 140)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            dataToolbar
 
             if state.showFilterBar {
                 Divider()
@@ -143,8 +76,169 @@ struct DBDataGridView: View {
             // Bottom Navigation Bar (Navicat RDBMS Data Editor)
             bottomNavigationBar
         }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .sheet(item: $editingCellTarget) { target in
             cellEditorSheet(target: target)
+        }
+    }
+
+    private var dataToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                filterSortButton(compact: false)
+                columnsButton(compact: false)
+                sqlPreviewButton(compact: false)
+                exportMenu(compact: false)
+                designButton(compact: false)
+                Spacer(minLength: 8)
+                viewModePicker(compact: false)
+            }
+
+            HStack(spacing: 6) {
+                filterSortButton(compact: true)
+                columnsButton(compact: true)
+                sqlPreviewButton(compact: true)
+                exportMenu(compact: true)
+                designButton(compact: true)
+                Spacer(minLength: 6)
+                viewModePicker(compact: true)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    filterSortButton(compact: true)
+                    columnsButton(compact: true)
+                    sqlPreviewButton(compact: true)
+                    exportMenu(compact: true)
+                    designButton(compact: true)
+                    viewModePicker(compact: true)
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func filterSortButton(compact: Bool) -> some View {
+        let btn = Button {
+            state.showFilterBar.toggle()
+            if state.showFilterBar && state.filters.isEmpty, let firstCol = state.page?.columns.first {
+                state.filters.append(QueryFilterRule(column: firstCol))
+            }
+        } label: {
+            Label("Filter & Sort", systemImage: "line.3.horizontal.decrease.circle")
+        }
+        .tint(state.filters.contains(where: \.enabled) ? .accentColor : nil)
+        .fixedSize(horizontal: true, vertical: false)
+        if compact {
+            btn.labelStyle(.iconOnly).help("Filter & Sort")
+        } else {
+            btn
+        }
+    }
+
+    @ViewBuilder
+    private func columnsButton(compact: Bool) -> some View {
+        let btn = Button {
+            showColumnsPopover.toggle()
+        } label: {
+            Label("Columns", systemImage: "rectangle.split.3x1")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .popover(isPresented: $showColumnsPopover) {
+            columnsVisibilityPopover
+        }
+        if compact {
+            btn.labelStyle(.iconOnly).help("Visible Columns")
+        } else {
+            btn
+        }
+    }
+
+    @ViewBuilder
+    private func sqlPreviewButton(compact: Bool) -> some View {
+        let btn = Button {
+            showSQLPreviewPopover.toggle()
+        } label: {
+            Label("SQL", systemImage: "curlybraces")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .popover(isPresented: $showSQLPreviewPopover) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Executed Query")
+                    .font(.headline)
+                Text(state.page?.executedSQL ?? "")
+                    .font(.caption.monospaced())
+                    .textSelection(.enabled)
+                    .frame(width: 420, alignment: .leading)
+            }
+            .padding(14)
+        }
+        if compact {
+            btn.labelStyle(.iconOnly).help("Executed SQL")
+        } else {
+            btn
+        }
+    }
+
+    @ViewBuilder
+    private func exportMenu(compact: Bool) -> some View {
+        let menu = Menu {
+            Button("Copy as CSV") { exportCSV(toFile: false) }
+            Button("Copy as JSON") { exportJSON(toFile: false) }
+            Button("Copy as SQL INSERTs") { exportSQL(toFile: false) }
+            Divider()
+            Button("Save CSV File…") { exportCSV(toFile: true) }
+            Button("Save JSON File…") { exportJSON(toFile: true) }
+            Button("Save SQL File…") { exportSQL(toFile: true) }
+        } label: {
+            Label("Export", systemImage: "square.and.arrow.up")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        if compact {
+            menu.labelStyle(.iconOnly).help("Export")
+        } else {
+            menu
+        }
+    }
+
+    @ViewBuilder
+    private func designButton(compact: Bool) -> some View {
+        let btn = Button {
+            dbViewModel.openTableDesigner(connection: connection, database: database, schema: schema, table: table)
+        } label: {
+            Label("Design", systemImage: "slider.horizontal.3")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        if compact {
+            btn.labelStyle(.iconOnly).help("Design Table")
+        } else {
+            btn
+        }
+    }
+
+    @ViewBuilder
+    private func viewModePicker(compact: Bool) -> some View {
+        let picker = Picker("View", selection: $state.isFormView) {
+            if compact {
+                Image(systemName: "tablecells").tag(false)
+                Image(systemName: "list.bullet.rectangle").tag(true)
+            } else {
+                Label("Grid", systemImage: "tablecells").tag(false)
+                Label("Form", systemImage: "list.bullet.rectangle").tag(true)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        if compact {
+            picker.frame(width: 72).help("Grid / Form View")
+        } else {
+            picker.frame(width: 130).help("Grid / Form View")
         }
     }
 
@@ -161,19 +255,23 @@ struct DBDataGridView: View {
                             Text(col).tag(col)
                         }
                     }
-                    .frame(width: 160)
+                    .labelsHidden()
+                    .frame(width: 130)
+                    .help("Column")
 
                     Picker("Operator", selection: $rule.op) {
                         ForEach(QueryFilterOperator.allCases) { op in
                             Text(op.rawValue).tag(op)
                         }
                     }
-                    .frame(width: 120)
+                    .labelsHidden()
+                    .frame(width: 96)
+                    .help("Operator")
 
                     if rule.op.requiresValue {
                         TextField("Value", text: $rule.value)
                             .textFieldStyle(.roundedBorder)
-                            .frame(minWidth: 160)
+                            .frame(minWidth: 80, maxWidth: .infinity)
                     }
 
                     Button {
@@ -212,6 +310,7 @@ struct DBDataGridView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.6))
     }
 
@@ -400,7 +499,9 @@ struct DBDataGridView: View {
                             HStack(alignment: .top, spacing: 12) {
                                 Text(colName)
                                     .font(.callout.weight(.medium))
-                                    .frame(width: 180, alignment: .trailing)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                                    .frame(width: 150, alignment: .trailing)
                                 Text(val.displayText)
                                     .font(.callout.monospaced())
                                     .foregroundStyle(val.isNull ? .secondary : .primary)
@@ -423,110 +524,29 @@ struct DBDataGridView: View {
     // MARK: - Bottom Navigation Bar
 
     private var bottomNavigationBar: some View {
-        HStack(spacing: 8) {
-            Button {
-                guard let page = state.page else { return }
-                let blank = Array(repeating: SQLCellValue.null, count: page.columns.count)
-                state.insertedRows.append(blank)
-            } label: {
-                Image(systemName: "plus")
-            }
-            .help("Add Record")
-
-            Button {
-                if let rowIdx = state.selectedRowIndex {
-                    if state.deletedRowIndices.contains(rowIdx) {
-                        state.deletedRowIndices.remove(rowIdx)
-                    } else {
-                        state.deletedRowIndices.insert(rowIdx)
-                    }
-                }
-            } label: {
-                Image(systemName: "minus")
-            }
-            .disabled(state.selectedRowIndex == nil)
-            .help("Mark / Unmark Selected Record for Deletion")
-
-            if state.hasPendingChanges {
-                Button {
-                    Task {
-                        await dbViewModel.applyTableMutations(
-                            tabID: tabID,
-                            connection: connection,
-                            database: database,
-                            schema: schema,
-                            table: table
-                        )
-                    }
-                } label: {
-                    Label("Apply", systemImage: "checkmark")
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.green)
-                .disabled(state.isApplying)
-
-                Button {
-                    state.clearPendingChanges()
-                } label: {
-                    Label("Discard", systemImage: "xmark")
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                bottomMutationControls(compact: false)
+                Divider().frame(height: 16)
+                bottomRefreshButton
+                Spacer(minLength: 8)
+                bottomPaginationControls(limitWidth: 96)
             }
 
-            Divider().frame(height: 16)
-
-            Button {
-                reload()
-            } label: {
-                Image(systemName: "arrow.clockwise")
+            HStack(spacing: 6) {
+                bottomMutationControls(compact: true)
+                Divider().frame(height: 16)
+                bottomRefreshButton
+                Spacer(minLength: 6)
+                bottomPaginationControls(limitWidth: 88)
             }
-            .help("Refresh Data")
 
-            Spacer()
-
-            if let page = state.page {
-                let totalPages = max(1, Int(ceil(Double(page.totalCount) / Double(max(1, state.limit)))))
-                let currentPage = (state.offset / max(1, state.limit)) + 1
-
-                Text("\(page.totalCount) rows")
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-
-                Button {
-                    state.offset = 0
-                    reload()
-                } label: { Image(systemName: "backward.end.fill") }
-                .disabled(state.offset == 0)
-
-                Button {
-                    state.offset = max(0, state.offset - state.limit)
-                    reload()
-                } label: { Image(systemName: "chevron.left") }
-                .disabled(state.offset == 0)
-
-                Text("Page \(currentPage) / \(totalPages)")
-                    .font(.caption.monospaced())
-
-                Button {
-                    state.offset += state.limit
-                    reload()
-                } label: { Image(systemName: "chevron.right") }
-                .disabled(Int64(state.offset + state.limit) >= page.totalCount)
-
-                Button {
-                    state.offset = max(0, (totalPages - 1) * state.limit)
-                    reload()
-                } label: { Image(systemName: "forward.end.fill") }
-                .disabled(Int64(state.offset + state.limit) >= page.totalCount)
-
-                Picker("Limit", selection: $state.limit) {
-                    ForEach([50, 100, 250, 500, 1000], id: \.self) { lim in
-                        Text("\(lim) / page").tag(lim)
-                    }
-                }
-                .frame(width: 105)
-                .onChange(of: state.limit) { _, _ in
-                    state.offset = 0
-                    reload()
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    bottomMutationControls(compact: true)
+                    Divider().frame(height: 16)
+                    bottomRefreshButton
+                    bottomPaginationControls(limitWidth: 88)
                 }
             }
         }
@@ -534,7 +554,145 @@ struct DBDataGridView: View {
         .controlSize(.small)
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         .background(Color(nsColor: .controlBackgroundColor))
+    }
+
+    @ViewBuilder
+    private func bottomMutationControls(compact: Bool) -> some View {
+        Button {
+            guard let page = state.page else { return }
+            let blank = Array(repeating: SQLCellValue.null, count: page.columns.count)
+            state.insertedRows.append(blank)
+        } label: {
+            Image(systemName: "plus")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Add Record")
+
+        Button {
+            if let rowIdx = state.selectedRowIndex {
+                if state.deletedRowIndices.contains(rowIdx) {
+                    state.deletedRowIndices.remove(rowIdx)
+                } else {
+                    state.deletedRowIndices.insert(rowIdx)
+                }
+            }
+        } label: {
+            Image(systemName: "minus")
+        }
+        .disabled(state.selectedRowIndex == nil)
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Mark / Unmark Selected Record for Deletion")
+
+        if state.hasPendingChanges {
+            let applyBtn = Button {
+                Task {
+                    await dbViewModel.applyTableMutations(
+                        tabID: tabID,
+                        connection: connection,
+                        database: database,
+                        schema: schema,
+                        table: table
+                    )
+                }
+            } label: {
+                Label("Apply", systemImage: "checkmark")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(.green)
+            .disabled(state.isApplying)
+            .fixedSize(horizontal: true, vertical: false)
+
+            if compact {
+                applyBtn.labelStyle(.iconOnly).help("Apply Changes")
+            } else {
+                applyBtn
+            }
+
+            let discardBtn = Button {
+                state.clearPendingChanges()
+            } label: {
+                Label("Discard", systemImage: "xmark")
+            }
+            .fixedSize(horizontal: true, vertical: false)
+
+            if compact {
+                discardBtn.labelStyle(.iconOnly).help("Discard Changes")
+            } else {
+                discardBtn
+            }
+        }
+    }
+
+    private var bottomRefreshButton: some View {
+        Button {
+            reload()
+        } label: {
+            Image(systemName: "arrow.clockwise")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Refresh Data")
+    }
+
+    @ViewBuilder
+    private func bottomPaginationControls(limitWidth: CGFloat) -> some View {
+        if let page = state.page {
+            let totalPages = max(1, Int(ceil(Double(page.totalCount) / Double(max(1, state.limit)))))
+            let currentPage = (state.offset / max(1, state.limit)) + 1
+
+            Text("\(page.totalCount) rows")
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Button {
+                state.offset = 0
+                reload()
+            } label: { Image(systemName: "backward.end.fill") }
+            .disabled(state.offset == 0)
+            .fixedSize(horizontal: true, vertical: false)
+
+            Button {
+                state.offset = max(0, state.offset - state.limit)
+                reload()
+            } label: { Image(systemName: "chevron.left") }
+            .disabled(state.offset == 0)
+            .fixedSize(horizontal: true, vertical: false)
+
+            Text("Page \(currentPage) / \(totalPages)")
+                .font(.caption.monospaced())
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+
+            Button {
+                state.offset += state.limit
+                reload()
+            } label: { Image(systemName: "chevron.right") }
+            .disabled(Int64(state.offset + state.limit) >= page.totalCount)
+            .fixedSize(horizontal: true, vertical: false)
+
+            Button {
+                state.offset = max(0, (totalPages - 1) * state.limit)
+                reload()
+            } label: { Image(systemName: "forward.end.fill") }
+            .disabled(Int64(state.offset + state.limit) >= page.totalCount)
+            .fixedSize(horizontal: true, vertical: false)
+
+            Picker("Limit", selection: $state.limit) {
+                ForEach([50, 100, 250, 500, 1000], id: \.self) { lim in
+                    Text("\(lim) / page").tag(lim)
+                }
+            }
+            .labelsHidden()
+            .frame(width: limitWidth)
+            .help("Rows per page")
+            .onChange(of: state.limit) { _, _ in
+                state.offset = 0
+                reload()
+            }
+        }
     }
 
     // MARK: - Helpers & Popovers

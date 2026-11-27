@@ -14,58 +14,7 @@ struct DBRedisWorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Top Redis Workspace Bar
-            HStack(spacing: 10) {
-                Picker("Mode", selection: $state.mode) {
-                    ForEach(RedisWorkspaceMode.allCases) { mode in
-                        Text(mode.rawValue).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 260)
-
-                Picker("DB", selection: $state.dbIndex) {
-                    ForEach(0..<16, id: \.self) { idx in
-                        let count = state.serverInfo?.databases.first(where: { $0.dbIndex == idx })?.keyCount ?? 0
-                        Text("db\(idx) (\(count))").tag(idx)
-                    }
-                }
-                .frame(width: 120)
-                .onChange(of: state.dbIndex) { _, _ in
-                    reload(appendMore: false)
-                }
-
-                if let info = state.serverInfo {
-                    HStack(spacing: 10) {
-                        Label(info.usedMemoryHuman, systemImage: "memorychip")
-                        Label("\(info.connectedClients) clients", systemImage: "person.2")
-                        if let hr = info.hitRatePercent {
-                            Label(String(format: "%.1f%% hit", hr), systemImage: "bolt")
-                        }
-                    }
-                    .font(.caption.monospaced())
-                    .foregroundStyle(.secondary)
-                }
-
-                Spacer()
-
-                Button {
-                    showAddKeySheet = true
-                } label: {
-                    Label("Add Key", systemImage: "plus")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-
-                Button {
-                    reload(appendMore: false)
-                } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            workspaceToolbar
 
             Divider()
 
@@ -78,6 +27,8 @@ struct DBRedisWorkspaceView: View {
                 queueInspectorView
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
         .sheet(isPresented: $showAddKeySheet) {
             AddRedisKeySheet(
                 dbViewModel: dbViewModel,
@@ -123,54 +74,214 @@ struct DBRedisWorkspaceView: View {
 
     // MARK: - Mode 1: All Keys (Navicat Redis Tree View & Grid View + 6-Type Editor)
 
+    private var workspaceToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                modePicker(width: 220)
+                redisDBPicker(width: 110)
+                redisServerStats
+                Spacer(minLength: 8)
+                addKeyButton(compact: false)
+                workspaceRefreshButton
+            }
+
+            HStack(spacing: 6) {
+                modePicker(width: 195)
+                redisDBPicker(width: 96)
+                Spacer(minLength: 6)
+                addKeyButton(compact: true)
+                workspaceRefreshButton
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    modePicker(width: 195)
+                    redisDBPicker(width: 96)
+                    redisServerStats
+                    addKeyButton(compact: true)
+                    workspaceRefreshButton
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func modePicker(width: CGFloat) -> some View {
+        Picker("Mode", selection: $state.mode) {
+            ForEach(RedisWorkspaceMode.allCases) { mode in
+                Text(mode.rawValue).tag(mode)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .frame(width: width)
+    }
+
+    private func redisDBPicker(width: CGFloat) -> some View {
+        Picker("DB", selection: $state.dbIndex) {
+            ForEach(0..<16, id: \.self) { idx in
+                let count = state.serverInfo?.databases.first(where: { $0.dbIndex == idx })?.keyCount ?? 0
+                Text("db\(idx) (\(count))").tag(idx)
+            }
+        }
+        .labelsHidden()
+        .frame(width: width)
+        .help("Redis Database")
+        .onChange(of: state.dbIndex) { _, _ in
+            reload(appendMore: false)
+        }
+    }
+
+    @ViewBuilder
+    private var redisServerStats: some View {
+        if let info = state.serverInfo {
+            HStack(spacing: 10) {
+                Label(info.usedMemoryHuman, systemImage: "memorychip")
+                Label("\(info.connectedClients) clients", systemImage: "person.2")
+                if let hr = info.hitRatePercent {
+                    Label(String(format: "%.1f%% hit", hr), systemImage: "bolt")
+                }
+            }
+            .font(.caption.monospaced())
+            .foregroundStyle(.secondary)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    @ViewBuilder
+    private func addKeyButton(compact: Bool) -> some View {
+        let btn = Button {
+            showAddKeySheet = true
+        } label: {
+            Label("Add Key", systemImage: "plus")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize(horizontal: true, vertical: false)
+        if compact {
+            btn.labelStyle(.iconOnly).help("Add Key")
+        } else {
+            btn
+        }
+    }
+
+    private var workspaceRefreshButton: some View {
+        Button {
+            reload(appendMore: false)
+        } label: {
+            Image(systemName: "arrow.clockwise")
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .fixedSize(horizontal: true, vertical: false)
+        .help("Refresh")
+    }
+
+    private var allKeysFilterBar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                patternFilterField
+                    .frame(minWidth: 140)
+                typeFilterPicker(width: 120, compact: false)
+                treeViewPicker(width: 72)
+                fetchMoreButton
+                flushDBButton
+            }
+
+            HStack(spacing: 6) {
+                patternFilterField
+                    .frame(minWidth: 100)
+                typeFilterPicker(width: 96, compact: true)
+                treeViewPicker(width: 64)
+                fetchMoreButton
+                flushDBButton
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    patternFilterField
+                        .frame(width: 160)
+                    typeFilterPicker(width: 96, compact: true)
+                    treeViewPicker(width: 64)
+                    fetchMoreButton
+                    flushDBButton
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 7)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+    }
+
+    private var patternFilterField: some View {
+        HStack(spacing: 4) {
+            Image(systemName: "magnifyingglass")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            TextField("Pattern (e.g. user:*, *cache*)", text: $state.pattern)
+                .textFieldStyle(.plain)
+                .font(.callout.monospaced())
+                .onSubmit { reload(appendMore: false) }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Color.secondary.opacity(0.1))
+        .clipShape(RoundedRectangle(cornerRadius: 6))
+    }
+
+    @ViewBuilder
+    private func typeFilterPicker(width: CGFloat, compact: Bool) -> some View {
+        let picker = Picker("Type", selection: $state.typeFilter) {
+            Text("All Types").tag(Optional<RedisKeyType>.none)
+            ForEach(RedisKeyType.allCases.filter { $0 != .unknown }) { t in
+                Text(t.displayName).tag(Optional(t))
+            }
+        }
+        .onChange(of: state.typeFilter) { _, _ in reload(appendMore: false) }
+        if compact {
+            picker.labelsHidden().frame(width: width).help("Key Type Filter")
+        } else {
+            picker.frame(width: width)
+        }
+    }
+
+    private func treeViewPicker(width: CGFloat) -> some View {
+        Picker("View", selection: $state.isTreeView) {
+            Image(systemName: "list.bullet.indent").tag(true)
+            Image(systemName: "tablecells").tag(false)
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .frame(width: width)
+        .help("Tree / List View")
+    }
+
+    @ViewBuilder
+    private var fetchMoreButton: some View {
+        if state.nextCursor != "0" {
+            Button("Fetch More") {
+                reload(appendMore: true)
+            }
+            .controlSize(.small)
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private var flushDBButton: some View {
+        Button("Flush DB", role: .destructive) {
+            showFlushConfirm = true
+        }
+        .controlSize(.small)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
     private var allKeysView: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 8) {
-                HStack(spacing: 4) {
-                    Image(systemName: "magnifyingglass")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    TextField("Pattern (e.g. user:*, *cache*)", text: $state.pattern)
-                        .textFieldStyle(.plain)
-                        .font(.callout.monospaced())
-                        .onSubmit { reload(appendMore: false) }
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Color.secondary.opacity(0.1))
-                .clipShape(RoundedRectangle(cornerRadius: 6))
-
-                Picker("Type", selection: $state.typeFilter) {
-                    Text("All Types").tag(Optional<RedisKeyType>.none)
-                    ForEach(RedisKeyType.allCases.filter { $0 != .unknown }) { t in
-                        Text(t.displayName).tag(Optional(t))
-                    }
-                }
-                .frame(width: 120)
-                .onChange(of: state.typeFilter) { _, _ in reload(appendMore: false) }
-
-                Picker("View", selection: $state.isTreeView) {
-                    Image(systemName: "list.bullet.indent").tag(true)
-                    Image(systemName: "tablecells").tag(false)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 72)
-
-                if state.nextCursor != "0" {
-                    Button("Fetch More") {
-                        reload(appendMore: true)
-                    }
-                    .controlSize(.small)
-                }
-
-                Button("Flush DB", role: .destructive) {
-                    showFlushConfirm = true
-                }
-                .controlSize(.small)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.5))
+            allKeysFilterBar
 
             Divider()
 
@@ -217,7 +328,8 @@ struct DBRedisWorkspaceView: View {
                         }
                     }
                 }
-                .frame(minWidth: 260, idealWidth: 340)
+                .frame(minWidth: 180, idealWidth: 260)
+                .clipped()
 
                 // Right Key Detail Editor
                 Group {
@@ -244,8 +356,10 @@ struct DBRedisWorkspaceView: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-                .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
+                .clipped()
             }
+            .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
         }
     }
 
@@ -257,6 +371,7 @@ struct DBRedisWorkspaceView: View {
                 HStack {
                     Text("Cache & Namespace Groups (\(state.cacheGroups.count))")
                         .font(.headline)
+                        .lineLimit(1)
                     Spacer()
                 }
                 .padding(10)
@@ -281,7 +396,8 @@ struct DBRedisWorkspaceView: View {
                     .tag(group.prefix)
                 }
             }
-            .frame(minWidth: 280, idealWidth: 320)
+            .frame(minWidth: 180, idealWidth: 260)
+            .clipped()
 
             VStack(alignment: .leading, spacing: 0) {
                 let activeGroup = state.cacheGroups.first(where: { $0.prefix == state.selectedCachePrefix }) ?? state.cacheGroups.first
@@ -289,6 +405,7 @@ struct DBRedisWorkspaceView: View {
                     HStack {
                         Text("Keys in '\(group.prefix)'")
                             .font(.headline)
+                            .lineLimit(1)
                         Spacer()
                         Text("\(group.keyCount) keys")
                             .font(.caption.monospaced())
@@ -321,8 +438,10 @@ struct DBRedisWorkspaceView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(minWidth: 360, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 220, maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
         }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
     }
 
     // MARK: - Mode 3: Queue Inspector (Laravel / Horizon / General Redis Queues)
@@ -333,6 +452,7 @@ struct DBRedisWorkspaceView: View {
                 HStack {
                     Text("Detected Queues (\(state.queues.count))")
                         .font(.headline)
+                        .lineLimit(1)
                     Spacer()
                 }
                 .padding(10)
@@ -389,27 +509,13 @@ struct DBRedisWorkspaceView: View {
                     }
                 }
             }
-            .frame(minWidth: 270, idealWidth: 310)
+            .frame(minWidth: 170, idealWidth: 240)
+            .clipped()
 
             // Jobs List & Payload Inspector
             VStack(spacing: 0) {
                 if let queue = state.selectedQueue {
-                    HStack {
-                        Text("Queue: \(queue.name)")
-                            .font(.headline)
-                        Spacer()
-                        Picker("Bucket", selection: $state.selectedBucket) {
-                            ForEach(RedisQueueBucket.allCases) { b in
-                                Text(b.displayName).tag(b)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 240)
-                        .onChange(of: state.selectedBucket) { _, _ in
-                            Task { await dbViewModel.loadQueueJobs(tabID: tabID, connection: connection, queue: queue) }
-                        }
-                    }
-                    .padding(10)
+                    queueHeaderBar(queue: queue)
                     Divider()
 
                     HSplitView {
@@ -504,7 +610,8 @@ struct DBRedisWorkspaceView: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                             }
                             .padding(12)
-                            .frame(minWidth: 260)
+                            .frame(minWidth: 140)
+                            .clipped()
                         }
                     }
                 } else {
@@ -513,7 +620,55 @@ struct DBRedisWorkspaceView: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .frame(minWidth: 420, maxWidth: .infinity, maxHeight: .infinity)
+            .frame(minWidth: 240, maxWidth: .infinity, maxHeight: .infinity)
+            .clipped()
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func queueHeaderBar(queue: RedisQueueSummary) -> some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Text("Queue: \(queue.name)")
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                queueBucketPicker(queue: queue)
+                    .frame(width: 210)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Queue: \(queue.name)")
+                    .font(.headline)
+                    .lineLimit(1)
+                queueBucketPicker(queue: queue)
+                    .frame(maxWidth: .infinity)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    Text("Queue: \(queue.name)")
+                        .font(.headline)
+                        .lineLimit(1)
+                    queueBucketPicker(queue: queue)
+                        .frame(width: 190)
+                }
+            }
+        }
+        .padding(10)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func queueBucketPicker(queue: RedisQueueSummary) -> some View {
+        Picker("Bucket", selection: $state.selectedBucket) {
+            ForEach(RedisQueueBucket.allCases) { b in
+                Text(b.displayName).tag(b)
+            }
+        }
+        .labelsHidden()
+        .pickerStyle(.segmented)
+        .onChange(of: state.selectedBucket) { _, _ in
+            Task { await dbViewModel.loadQueueJobs(tabID: tabID, connection: connection, queue: queue) }
         }
     }
 
@@ -639,72 +794,15 @@ private struct RedisKeyDetailEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             // Header: Rename + TTL + Delete
-            HStack(spacing: 8) {
-                RedisTypeBadge(type: detail.type)
-                TextField("Key", text: $keyNameInput)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.callout.monospaced())
-                Button("Rename") {
-                    Task {
-                        let newName = keyNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !newName.isEmpty, newName != detail.key else { return }
-                        try? await dbViewModel.dbManager.redis.renameKey(connection, db: dbIndex, oldKey: detail.key, newKey: newName)
-                        onRefreshKey(newName)
-                    }
-                }
-                .disabled(keyNameInput == detail.key)
-
-                Text("TTL:")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                TextField("-1", text: $ttlInput)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.caption.monospaced())
-                    .frame(width: 72)
-                Button("Set TTL") {
-                    Task {
-                        let secs = Int64(ttlInput) ?? -1
-                        try? await dbViewModel.dbManager.redis.setTTL(connection, db: dbIndex, key: detail.key, ttlSeconds: secs)
-                        onRefreshKey(detail.key)
-                    }
-                }
-
-                Button("Delete", role: .destructive) {
-                    Task {
-                        try? await dbViewModel.dbManager.redis.deleteKeys(connection, db: dbIndex, keys: [detail.key])
-                        onDeletedKey()
-                    }
-                }
-            }
-            .controlSize(.small)
+            keyDetailHeader
+                .controlSize(.small)
 
             Divider()
 
             // Type-specific editor
             switch detail.type {
             case .string:
-                HStack {
-                    Toggle("Formatted Preview (JSON / PHP)", isOn: $showFormattedPreview)
-                    Spacer()
-                    Button("Copy Value") {
-                        dbViewModel.appViewModel?.copyToClipboard(stringDraft)
-                    }
-                    .controlSize(.small)
-                    Button("Save Value") {
-                        Task {
-                            try? await dbViewModel.dbManager.redis.setString(
-                                connection,
-                                db: dbIndex,
-                                key: detail.key,
-                                value: stringDraft,
-                                ttlSeconds: detail.ttlSeconds > 0 ? detail.ttlSeconds : nil
-                            )
-                            onRefreshKey(detail.key)
-                        }
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
+                stringEditorToolbar
 
                 if showFormattedPreview {
                     let parsed = RedisCacheQueueAnalyzer.formatReadablePayload(stringDraft)
@@ -893,6 +991,147 @@ private struct RedisKeyDetailEditor: View {
         .padding(12)
         .onAppear { syncDrafts() }
         .onChange(of: detail) { _, _ in syncDrafts() }
+    }
+
+    private var keyDetailHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                RedisTypeBadge(type: detail.type)
+                keyNameField.frame(minWidth: 100)
+                renameButton
+                ttlControls
+                deleteKeyButton
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 6) {
+                    RedisTypeBadge(type: detail.type)
+                    keyNameField.frame(minWidth: 80)
+                    renameButton
+                }
+                HStack(spacing: 6) {
+                    ttlControls
+                    Spacer(minLength: 6)
+                    deleteKeyButton
+                }
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    RedisTypeBadge(type: detail.type)
+                    keyNameField.frame(width: 140)
+                    renameButton
+                    ttlControls
+                    deleteKeyButton
+                }
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var keyNameField: some View {
+        TextField("Key", text: $keyNameInput)
+            .textFieldStyle(.roundedBorder)
+            .font(.callout.monospaced())
+    }
+
+    private var renameButton: some View {
+        Button("Rename") {
+            Task {
+                let newName = keyNameInput.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !newName.isEmpty, newName != detail.key else { return }
+                try? await dbViewModel.dbManager.redis.renameKey(connection, db: dbIndex, oldKey: detail.key, newKey: newName)
+                onRefreshKey(newName)
+            }
+        }
+        .disabled(keyNameInput == detail.key)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder
+    private var ttlControls: some View {
+        Text("TTL:")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: true, vertical: false)
+        TextField("-1", text: $ttlInput)
+            .textFieldStyle(.roundedBorder)
+            .font(.caption.monospaced())
+            .frame(width: 64)
+        Button("Set TTL") {
+            Task {
+                let secs = Int64(ttlInput) ?? -1
+                try? await dbViewModel.dbManager.redis.setTTL(connection, db: dbIndex, key: detail.key, ttlSeconds: secs)
+                onRefreshKey(detail.key)
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var deleteKeyButton: some View {
+        Button("Delete", role: .destructive) {
+            Task {
+                try? await dbViewModel.dbManager.redis.deleteKeys(connection, db: dbIndex, keys: [detail.key])
+                onDeletedKey()
+            }
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var stringEditorToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                Toggle("Formatted Preview (JSON / PHP)", isOn: $showFormattedPreview)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 8)
+                copyStringValueButton(compact: false)
+                saveStringValueButton(compact: false)
+            }
+
+            HStack(spacing: 6) {
+                Toggle("Preview", isOn: $showFormattedPreview)
+                    .fixedSize(horizontal: true, vertical: false)
+                Spacer(minLength: 6)
+                copyStringValueButton(compact: true)
+                saveStringValueButton(compact: true)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Toggle("Preview", isOn: $showFormattedPreview)
+                        .fixedSize(horizontal: true, vertical: false)
+                    copyStringValueButton(compact: true)
+                    saveStringValueButton(compact: true)
+                }
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func copyStringValueButton(compact: Bool) -> some View {
+        Button(compact ? "Copy" : "Copy Value") {
+            dbViewModel.appViewModel?.copyToClipboard(stringDraft)
+        }
+        .controlSize(.small)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private func saveStringValueButton(compact: Bool) -> some View {
+        Button(compact ? "Save" : "Save Value") {
+            Task {
+                try? await dbViewModel.dbManager.redis.setString(
+                    connection,
+                    db: dbIndex,
+                    key: detail.key,
+                    value: stringDraft,
+                    ttlSeconds: detail.ttlSeconds > 0 ? detail.ttlSeconds : nil
+                )
+                onRefreshKey(detail.key)
+            }
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.small)
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private func syncDrafts() {

@@ -9,45 +9,7 @@ struct DBConsoleView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Header
-            HStack(spacing: 10) {
-                Label("Interactive Console · \(connection.name)", systemImage: "terminal")
-                    .font(.headline)
-
-                if connection.engine == .redis {
-                    Picker("DB", selection: $state.selectedRedisDB) {
-                        ForEach(0..<16, id: \.self) { idx in
-                            Text("db\(idx)").tag(idx)
-                        }
-                    }
-                    .frame(width: 90)
-                } else {
-                    let dbs = dbViewModel.databasesByConnection[connection.id] ?? []
-                    if !dbs.isEmpty {
-                        Picker("Database", selection: $state.selectedDatabase) {
-                            ForEach(dbs, id: \.self) { db in
-                                Text(db).tag(db)
-                            }
-                        }
-                        .frame(width: 160)
-                    }
-                }
-
-                Spacer()
-
-                if connection.engine == .redis {
-                    Button("PING") { runCommand("PING") }
-                    Button("DBSIZE") { runCommand("DBSIZE") }
-                    Button("INFO keyspace") { runCommand("INFO keyspace") }
-                }
-
-                Button("Clear") {
-                    state.entries.removeAll()
-                }
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            consoleHeader
 
             Divider()
 
@@ -117,6 +79,99 @@ struct DBConsoleView: View {
             .padding(.vertical, 8)
             .background(Color(nsColor: .controlBackgroundColor))
         }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private var consoleHeader: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 10) {
+                consoleTitleLabel
+                consoleTargetPicker(compact: false)
+                Spacer(minLength: 8)
+                redisQuickButtons(compact: false)
+                clearButton
+            }
+
+            HStack(spacing: 6) {
+                consoleTitleLabel
+                consoleTargetPicker(compact: true)
+                Spacer(minLength: 6)
+                redisQuickButtons(compact: true)
+                clearButton
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    consoleTitleLabel
+                    consoleTargetPicker(compact: true)
+                    redisQuickButtons(compact: true)
+                    clearButton
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var consoleTitleLabel: some View {
+        Label("Interactive Console · \(connection.name)", systemImage: "terminal")
+            .font(.headline)
+            .lineLimit(1)
+            .truncationMode(.tail)
+    }
+
+    @ViewBuilder
+    private func consoleTargetPicker(compact: Bool) -> some View {
+        if connection.engine == .redis {
+            let picker = Picker("DB", selection: $state.selectedRedisDB) {
+                ForEach(0..<16, id: \.self) { idx in
+                    Text("db\(idx)").tag(idx)
+                }
+            }
+            if compact {
+                picker.labelsHidden().frame(width: 80).help("Redis DB")
+            } else {
+                picker.frame(width: 90)
+            }
+        } else {
+            let dbs = dbViewModel.databasesByConnection[connection.id] ?? []
+            if !dbs.isEmpty {
+                let picker = Picker("Database", selection: $state.selectedDatabase) {
+                    ForEach(dbs, id: \.self) { db in
+                        Text(db).tag(db)
+                    }
+                }
+                if compact {
+                    picker.labelsHidden().frame(width: 120).help("Database")
+                } else {
+                    picker.frame(width: 160)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func redisQuickButtons(compact: Bool) -> some View {
+        if connection.engine == .redis {
+            Button("PING") { runCommand("PING") }
+                .fixedSize(horizontal: true, vertical: false)
+            Button("DBSIZE") { runCommand("DBSIZE") }
+                .fixedSize(horizontal: true, vertical: false)
+            Button(compact ? "INFO" : "INFO keyspace") { runCommand("INFO keyspace") }
+                .fixedSize(horizontal: true, vertical: false)
+                .help("INFO keyspace")
+        }
+    }
+
+    private var clearButton: some View {
+        Button("Clear") {
+            state.entries.removeAll()
+        }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     private var placeholderHint: String {

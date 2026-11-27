@@ -445,9 +445,11 @@ struct HerdyDBWindowView: View {
                         .frame(width: 7, height: 7)
                     Text(conn.name)
                         .font(.caption.weight(.medium))
+                        .lineLimit(1)
                     Text("\(conn.host):\(conn.port)")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
             }
 
@@ -464,6 +466,7 @@ struct HerdyDBWindowView: View {
                 Text(String(format: "%.1f ms", ms))
                     .font(.caption2.monospaced())
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: true, vertical: false)
             }
 
             if let connID = dbViewModel.activeTab?.connectionID ?? dbViewModel.selectedConnectionID,
@@ -476,11 +479,13 @@ struct HerdyDBWindowView: View {
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 5)
         .background(Color(nsColor: .controlBackgroundColor))
+        .clipped()
     }
 
     private func engineColor(_ engine: DatabaseEngine) -> Color {
