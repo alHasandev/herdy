@@ -10,15 +10,25 @@ public struct PostgreSQLClient: Sendable {
 
     public func testConnection(_ config: DatabaseConnectionConfig) async throws -> String {
         let db = config.defaultDatabase.isEmpty ? "postgres" : config.defaultDatabase
-        let res = try await runSingleQuery(config: config, database: db, sql: "SELECT version();")
-        return res.rows.first?.first?.rawText ?? "PostgreSQL"
+        do {
+            let res = try await runSingleQuery(config: config, database: db, sql: "SELECT version();")
+            return res.rows.first?.first?.rawText ?? "PostgreSQL"
+        } catch let DatabaseClientError.queryFailed(msg) where db != "postgres" && msg.lowercased().contains("does not exist") {
+            let res = try await runSingleQuery(config: config, database: "postgres", sql: "SELECT version();")
+            return res.rows.first?.first?.rawText ?? "PostgreSQL"
+        }
     }
 
     public func listDatabases(_ config: DatabaseConnectionConfig) async throws -> [String] {
         let db = config.defaultDatabase.isEmpty ? "postgres" : config.defaultDatabase
         let sql = "SELECT datname FROM pg_database WHERE datistemplate = false ORDER BY datname ASC;"
-        let res = try await runSingleQuery(config: config, database: db, sql: sql)
-        return res.rows.compactMap { $0.first?.rawText }
+        do {
+            let res = try await runSingleQuery(config: config, database: db, sql: sql)
+            return res.rows.compactMap { $0.first?.rawText }
+        } catch let DatabaseClientError.queryFailed(msg) where db != "postgres" && msg.lowercased().contains("does not exist") {
+            let res = try await runSingleQuery(config: config, database: "postgres", sql: sql)
+            return res.rows.compactMap { $0.first?.rawText }
+        }
     }
 
     public func createDatabase(_ config: DatabaseConnectionConfig, name: String) async throws {

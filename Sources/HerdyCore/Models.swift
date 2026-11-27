@@ -725,7 +725,13 @@ public struct ManagedServiceInstance: Identifiable, Codable, Equatable, Sendable
     public var autoStart: Bool
     public var linkedSiteID: String?
     public var reverbMode: String?
+    public var customDataDirectory: String?
     public var settings: [String: String]
+
+    public var usesCustomDataDirectory: Bool {
+        guard let dir = customDataDirectory?.trimmingCharacters(in: .whitespacesAndNewlines) else { return false }
+        return !dir.isEmpty
+    }
 
     public init(
         id: String,
@@ -737,6 +743,7 @@ public struct ManagedServiceInstance: Identifiable, Codable, Equatable, Sendable
         autoStart: Bool = false,
         linkedSiteID: String? = nil,
         reverbMode: String? = nil,
+        customDataDirectory: String? = nil,
         settings: [String: String] = [:]
     ) {
         self.id = id
@@ -748,6 +755,7 @@ public struct ManagedServiceInstance: Identifiable, Codable, Equatable, Sendable
         self.autoStart = autoStart
         self.linkedSiteID = linkedSiteID
         self.reverbMode = reverbMode
+        self.customDataDirectory = customDataDirectory
         self.settings = settings
     }
 }

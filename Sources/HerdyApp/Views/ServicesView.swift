@@ -7,6 +7,11 @@ struct ServicesView: View {
     @Environment(\.openWindow) private var openWindow
     @State private var selectedCategory: ManagedServiceCategory? = nil
     @State private var deleteCandidate: ManagedServiceInstance? = nil
+    @State private var editingService: ManagedServiceInstance? = nil
+
+    private var externalDetectedDatabases: [DetectedLocalDatabaseService] {
+        viewModel.detectedLocalDatabases.filter { !$0.isManagedByHerdy }
+    }
 
     private var filteredServices: [ManagedServiceInstance] {
         viewModel.managedServices.filter { svc in
@@ -20,11 +25,17 @@ struct ServicesView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Managed Services")
                         .font(.title2.bold())
-                    Text("Isolated databases, Redis, Reverb/Centrifugo, Meilisearch/Typesense, and MinIO/RustFS S3.")
+                    Text("Isolated or existing-datadir databases, Redis, Reverb/Centrifugo, Meilisearch/Typesense, and MinIO/RustFS S3.")
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button {
+                    viewModel.refreshDetectedLocalDatabases()
+                } label: {
+                    Label("Scan Local DBs", systemImage: "dot.radiowaves.left.and.right")
+                }
+                .buttonStyle(.bordered)
                 Button {
                     viewModel.showAddServiceSheet = true
                 } label: {
@@ -54,7 +65,7 @@ struct ServicesView: View {
 
             Divider()
 
-            if filteredServices.isEmpty {
+            if filteredServices.isEmpty && externalDetectedDatabases.isEmpty {
                 VStack(spacing: 14) {
                     Image(systemName: "cylinder.split.1x2")
                         .font(.system(size: 42))
@@ -77,6 +88,15 @@ struct ServicesView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
+                        if !externalDetectedDatabases.isEmpty && (selectedCategory == nil || selectedCategory == .database || selectedCategory == .cacheQueue) {
+                            DetectedLocalDatabasesSection(
+                                services: externalDetectedDatabases,
+                                dbViewModel: dbViewModel,
+                                openWindow: openWindow,
+                                onRefresh: { viewModel.refreshDetectedLocalDatabases() }
+                            )
+                        }
+
                         ForEach(filteredServices) { instance in
                             ManagedServiceCard(
                                 viewModel: viewModel,
@@ -84,6 +104,8 @@ struct ServicesView: View {
                                 openWindow: openWindow,
                                 instance: instance,
                                 state: viewModel.serviceStates[instance.id] ?? .stopped,
+                                conflictingLocalDB: externalDetectedDatabases.first(where: { $0.port == instance.port }),
+                                onEditRequested: { editingService = instance },
                                 onDeleteRequested: { deleteCandidate = instance }
                             )
                         }
@@ -95,6 +117,9 @@ struct ServicesView: View {
         .sheet(isPresented: $viewModel.showAddServiceSheet) {
             AddServiceSheetView(viewModel: viewModel)
         }
+        .sheet(item: $editingService) { svc in
+            AddServiceSheetView(viewModel: viewModel, editingInstance: svc)
+        }
         .confirmationDialog(
             "Remove \(deleteCandidate?.name ?? "Service")?",
             isPresented: Binding(
@@ -104,20 +129,122 @@ struct ServicesView: View {
             titleVisibility: .visible
         ) {
             if let svc = deleteCandidate {
-                Button("Remove Service Only") {
-                    viewModel.removeManagedService(svc.id, purgeData: false)
-                    deleteCandidate = nil
-                }
-                Button("Remove & Delete Data Directory", role: .destructive) {
-                    viewModel.removeManagedService(svc.id, purgeData: true)
-                    deleteCandidate = nil
+                if svc.usesCustomDataDirectory {
+                    Button("Remove Service (Keep External Data)") {
+                        viewModel.removeManagedService(svc.id, purgeData: false)
+                        deleteCandidate = nil
+                    }
+                } else {
+                    Button("Remove Service Only") {
+                        viewModel.removeManagedService(svc.id, purgeData: false)
+                        deleteCandidate = nil
+                    }
+                    Button("Remove & Delete Data Directory", role: .destructive) {
+                        viewModel.removeManagedService(svc.id, purgeData: true)
+                        deleteCandidate = nil
+                    }
                 }
                 Button("Cancel", role: .cancel) {
                     deleteCandidate = nil
                 }
             }
         } message: {
-            Text("Choose whether to keep or erase the isolated data directory.")
+            if deleteCandidate?.usesCustomDataDirectory == true {
+                Text("This service points to an external data directory. Removing it from Herdy will never delete your external data.")
+            } else {
+                Text("Choose whether to keep or erase the isolated data directory.")
+            }
+        }
+    }
+}
+
+private struct DetectedLocalDatabasesSection: View {
+    let services: [DetectedLocalDatabaseService]
+    @ObservedObject var dbViewModel: HerdyDBViewModel
+    let openWindow: OpenWindowAction
+    let onRefresh: () -> Void
+
+    var body: some View {
+        GroupBox {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Image(systemName: "dot.radiowaves.left.and.right")
+                        .foregroundStyle(.mint)
+                    Text("Detected Active Local Databases")
+                        .font(.headline)
+                    Text("(\(services.count))")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button {
+                        onRefresh()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.caption)
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Re-scan active local databases")
+                }
+
+                Text("External database servers currently running on this Mac (visible to DBeaver/Navicat). Open directly in Herdy DB without port conflicts.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                ForEach(services) { svc in
+                    HStack(spacing: 10) {
+                        Image(systemName: svc.engine.symbolName)
+                            .foregroundStyle(.mint)
+                            .frame(width: 22)
+
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 6) {
+                                Text("\(svc.engine.displayName) · \(svc.source)")
+                                    .font(.callout.weight(.semibold))
+                                Text("\(svc.host):\(svc.port)")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                                Text("PID \(svc.pid)")
+                                    .font(.caption2.monospaced())
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1)
+                                    .background(Color.secondary.opacity(0.12))
+                                    .clipShape(Capsule())
+                            }
+                            if let dir = svc.dataDirectory {
+                                Text("Data: \(dir)")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        Spacer()
+
+                        Button {
+                            NSApp.activate(ignoringOtherApps: true)
+                            openWindow(id: "herdy-db")
+                            dbViewModel.prepareSaveDetectedConnection(svc)
+                        } label: {
+                            Text("Save Connection…")
+                        }
+                        .controlSize(.small)
+
+                        Button {
+                            NSApp.activate(ignoringOtherApps: true)
+                            openWindow(id: "herdy-db")
+                            dbViewModel.openDetectedLocalDatabase(svc)
+                        } label: {
+                            Label("Open in Herdy DB", systemImage: "tablecells")
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
+                    .padding(8)
+                    .background(Color.secondary.opacity(0.06))
+                    .clipShape(RoundedRectangle(cornerRadius: 6))
+                }
+            }
+            .padding(6)
         }
     }
 }
@@ -128,11 +255,17 @@ private struct ManagedServiceCard: View {
     let openWindow: OpenWindowAction
     let instance: ManagedServiceInstance
     let state: ProcessState
+    let conflictingLocalDB: DetectedLocalDatabaseService?
+    let onEditRequested: () -> Void
     let onDeleteRequested: () -> Void
 
     @State private var showEnvPreview = false
 
     private var supportsHerdyDB: Bool {
+        instance.type == .mysql || instance.type == .postgresql || instance.type == .redis
+    }
+
+    private var supportsCustomDataDirBadge: Bool {
         instance.type == .mysql || instance.type == .postgresql || instance.type == .redis
     }
 
@@ -193,6 +326,25 @@ private struct ManagedServiceCard: View {
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                             }
+
+                            if supportsCustomDataDirBadge {
+                                Text(instance.usesCustomDataDirectory
+                                     ? "Custom Data: \(instance.customDataDirectory ?? "")"
+                                     : "Isolated Data")
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(instance.usesCustomDataDirectory ? .blue : .secondary)
+                                    .lineLimit(1)
+                            }
+                        }
+
+                        if !state.isRunning, let conflict = conflictingLocalDB {
+                            HStack(spacing: 4) {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.caption2)
+                                Text("Port \(conflict.port) in use by \(conflict.source) \(conflict.processName) (PID \(conflict.pid))")
+                                    .font(.caption2)
+                            }
+                            .foregroundStyle(.orange)
                         }
                     }
 
@@ -290,6 +442,15 @@ private struct ManagedServiceCard: View {
                     )
                     .toggleStyle(.switch)
                     .controlSize(.small)
+
+                    Button {
+                        onEditRequested()
+                    } label: {
+                        Image(systemName: "slider.horizontal.3")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(state.isRunning)
+                    .help(state.isRunning ? "Stop service to edit port, data directory, or credentials" : "Edit service configuration")
 
                     Button(role: .destructive) {
                         onDeleteRequested()

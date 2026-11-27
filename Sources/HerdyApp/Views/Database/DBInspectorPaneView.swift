@@ -69,7 +69,20 @@ struct DBInspectorPaneView: View {
                 if let ver = dbViewModel.serverVersions[connID] {
                     InspectorRow(label: "Version", value: ver)
                 }
-                InspectorRow(label: "Source", value: conn.isManagedByHerdy ? "Herdy Managed Service" : "Saved Connection")
+                if let svc = dbViewModel.managedService(for: connID) {
+                    InspectorRow(label: "Source", value: "Herdy Managed Service")
+                    if let paths = dbViewModel.appViewModel?.herdyPaths {
+                        let resolved = ServiceCatalog.resolveDataDirectory(for: svc, paths: paths)
+                        InspectorRow(label: "Data Dir", value: svc.usesCustomDataDirectory ? resolved : "Isolated (\(resolved))")
+                    }
+                } else if let det = dbViewModel.detectedService(for: connID) {
+                    InspectorRow(label: "Source", value: "Detected (\(det.source), PID \(det.pid))")
+                    if let dir = det.dataDirectory {
+                        InspectorRow(label: "Data Dir", value: dir)
+                    }
+                } else {
+                    InspectorRow(label: "Source", value: conn.isManagedByHerdy ? "Herdy Managed Service" : "Saved Connection")
+                }
             }
 
             if conn.engine == .redis, let info = dbViewModel.redisServerInfoByConnection[connID] {

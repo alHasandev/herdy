@@ -85,6 +85,26 @@ public struct DBQueryHistoryEntry: Identifiable, Equatable {
     public let message: String
 }
 
+public struct DBTransferRequest: Identifiable, Equatable {
+    public let id = UUID()
+    public let connection: DatabaseConnectionConfig
+    public let database: String?
+    public let schema: String?
+    public let tables: [String]
+
+    public init(
+        connection: DatabaseConnectionConfig,
+        database: String? = nil,
+        schema: String? = nil,
+        tables: [String] = []
+    ) {
+        self.connection = connection
+        self.database = database
+        self.schema = schema
+        self.tables = tables
+    }
+}
+
 public enum DBInspectorTarget: Equatable {
     case connection(String)
     case table(connectionID: String, database: String, schema: String?, table: String)
@@ -249,6 +269,7 @@ public final class HerdyDBViewModel: ObservableObject {
     public weak var appViewModel: AppViewModel?
 
     @Published public var managedConnections: [DatabaseConnectionConfig] = []
+    @Published public var detectedLocalDatabases: [DetectedLocalDatabaseService] = []
     @Published public var customConnections: [DatabaseConnectionConfig] = []
     @Published public var serviceStates: [String: ProcessState] = [:]
 
@@ -286,7 +307,10 @@ public final class HerdyDBViewModel: ObservableObject {
     // Modals
     @Published public var showConnectionSheet: Bool = false
     @Published public var editingConnection: DatabaseConnectionConfig?
+    @Published public var prefillConnection: DatabaseConnectionConfig?
     @Published public var createDatabaseConnection: DatabaseConnectionConfig?
+    @Published public var exportRequest: DBTransferRequest?
+    @Published public var importRequest: DBTransferRequest?
     @Published public var focusedStoppedService: ManagedServiceInstance?
 
     // Per-tab state storage
@@ -313,6 +337,7 @@ public final class HerdyDBViewModel: ObservableObject {
         cancellables.removeAll()
 
         syncConnections(managedServices: appVM.managedServices, custom: appVM.config.databaseConnections)
+        detectedLocalDatabases = appVM.detectedLocalDatabases.filter { !$0.isManagedByHerdy }
         serviceStates = appVM.serviceStates
 
         appVM.$managedServices
@@ -320,6 +345,13 @@ public final class HerdyDBViewModel: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] services, config in
                 self?.syncConnections(managedServices: services, custom: config.databaseConnections)
+            }
+            .store(in: &cancellables)
+
+        appVM.$detectedLocalDatabases
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] detected in
+                self?.detectedLocalDatabases = detected.filter { !$0.isManagedByHerdy }
             }
             .store(in: &cancellables)
 
@@ -342,8 +374,42 @@ public final class HerdyDBViewModel: ObservableObject {
         self.customConnections = merged.custom
     }
 
+    public var detectedConnections: [DatabaseConnectionConfig] {
+        detectedLocalDatabases.map { $0.toConnectionConfig() }
+    }
+
     public var allConnections: [DatabaseConnectionConfig] {
-        managedConnections + customConnections
+        managedConnections + detectedConnections + customConnections
+    }
+
+    public func detectedService(for connectionID: String) -> DetectedLocalDatabaseService? {
+        detectedLocalDatabases.first(where: { $0.toConnectionConfig().id == connectionID })
+    }
+
+    public func managedService(for connectionID: String) -> ManagedServiceInstance? {
+        guard let svcID = connection(for: connectionID)?.managedServiceID else { return nil }
+        return appViewModel?.managedServices.first(where: { $0.id == svcID })
+    }
+
+    public func isDetectedConnection(_ connection: DatabaseConnectionConfig) -> Bool {
+        connection.id.hasPrefix("detected:")
+    }
+
+    public func openDetectedLocalDatabase(_ detected: DetectedLocalDatabaseService) {
+        let conn = detected.toConnectionConfig()
+        selectedConnectionID = conn.id
+        expandedNodeIDs.insert("conn:\(conn.id)")
+        inspectorTarget = .connection(conn.id)
+        focusedStoppedService = nil
+        Task {
+            await connect(conn, openDefaultTab: true)
+        }
+    }
+
+    public func prepareSaveDetectedConnection(_ detected: DetectedLocalDatabaseService) {
+        editingConnection = nil
+        prefillConnection = detected.toConnectionConfig(id: UUID().uuidString)
+        showConnectionSheet = true
     }
 
     public var activeTab: HerdyDBTab? {
@@ -738,6 +804,137 @@ public final class HerdyDBViewModel: ObservableObject {
         _ = consoleState(for: tab.id, database: targetDB, redisDB: redisDB)
         tabs.append(tab)
         activeTabID = tab.id
+    }
+
+    public func openExportSheet(
+        connection: DatabaseConnectionConfig? = nil,
+        database: String? = nil,
+        schema: String? = nil,
+        tables: [String] = []
+    ) {
+        guard let conn = resolveRelationalConnection(explicit: connection) else {
+            errorBanner = "Select or connect to a MySQL or PostgreSQL database first."
+            return
+        }
+        let context = resolveDatabaseContext(for: conn, explicitDatabase: database, explicitSchema: schema)
+        exportRequest = DBTransferRequest(
+            connection: conn,
+            database: context.database,
+            schema: context.schema,
+            tables: tables
+        )
+    }
+
+    public func openImportSheet(
+        connection: DatabaseConnectionConfig? = nil,
+        database: String? = nil
+    ) {
+        guard let conn = resolveRelationalConnection(explicit: connection) else {
+            errorBanner = "Select or connect to a MySQL or PostgreSQL database first."
+            return
+        }
+        let context = resolveDatabaseContext(for: conn, explicitDatabase: database, explicitSchema: nil)
+        importRequest = DBTransferRequest(
+            connection: conn,
+            database: context.database,
+            schema: nil,
+            tables: []
+        )
+    }
+
+    public func performExport(
+        connection: DatabaseConnectionConfig,
+        options: DatabaseExportOptions
+    ) async throws -> DatabaseTransferResult {
+        let result = try await dbManager.dump.exportDatabase(connection, options: options)
+        lastDurationMs = result.durationMs
+        statusMessage = result.summary
+        return result
+    }
+
+    public func performImport(
+        connection: DatabaseConnectionConfig,
+        options: DatabaseImportOptions
+    ) async throws -> DatabaseTransferResult {
+        let result = try await dbManager.dump.importDatabase(connection, options: options)
+        lastDurationMs = result.durationMs
+        statusMessage = result.summary
+
+        // Refresh database, schema, and object lists so newly imported tables appear immediately
+        if connectedIDs.contains(connection.id) {
+            switch connection.engine {
+            case .mysql:
+                if let dbs = try? await dbManager.mysql.listDatabases(connection) {
+                    databasesByConnection[connection.id] = dbs
+                }
+                try? await loadObjects(connection: connection, database: options.database, schema: nil)
+            case .postgresql:
+                if let dbs = try? await dbManager.postgresql.listDatabases(connection) {
+                    databasesByConnection[connection.id] = dbs
+                }
+                if let schemas = try? await dbManager.postgresql.listSchemas(connection, database: options.database) {
+                    schemasByConnDB["\(connection.id)::\(options.database)"] = schemas
+                    let targetSchema = schemas.first(where: { $0 == "public" }) ?? schemas.first ?? "public"
+                    try? await loadObjects(connection: connection, database: options.database, schema: targetSchema)
+                }
+            case .redis:
+                break
+            }
+        }
+        return result
+    }
+
+    private func resolveRelationalConnection(explicit: DatabaseConnectionConfig?) -> DatabaseConnectionConfig? {
+        if let explicit, explicit.engine.isRelational {
+            return explicit
+        }
+        if let active = activeTab,
+           let conn = connection(for: active.connectionID),
+           conn.engine.isRelational {
+            return conn
+        }
+        if let selectedID = selectedConnectionID,
+           let conn = connection(for: selectedID),
+           conn.engine.isRelational {
+            return conn
+        }
+        return allConnections.first(where: { $0.engine.isRelational && connectedIDs.contains($0.id) })
+            ?? allConnections.first(where: { $0.engine.isRelational })
+    }
+
+    private func resolveDatabaseContext(
+        for conn: DatabaseConnectionConfig,
+        explicitDatabase: String?,
+        explicitSchema: String?
+    ) -> (database: String?, schema: String?) {
+        var db = explicitDatabase
+        var schema = explicitSchema
+
+        if db == nil, let active = activeTab, active.connectionID == conn.id {
+            switch active.kind {
+            case .objects(_, let tabDB, let tabSchema),
+                 .tableData(_, let tabDB, let tabSchema, _),
+                 .tableDesign(_, let tabDB, let tabSchema, _):
+                db = tabDB
+                schema = schema ?? tabSchema
+            case .sqlQuery(_, let tabDB, let tabSchema):
+                db = tabDB
+                schema = schema ?? tabSchema
+            case .console(_, let tabDB, _):
+                db = tabDB
+            case .redisWorkspace:
+                break
+            }
+        }
+
+        if db == nil || db?.isEmpty == true {
+            let dbs = databasesByConnection[conn.id] ?? []
+            db = dbs.first(where: { $0 == conn.defaultDatabase })
+                ?? dbs.first(where: { !["information_schema", "performance_schema", "mysql", "sys"].contains($0) })
+                ?? dbs.first
+                ?? (conn.defaultDatabase.isEmpty ? nil : conn.defaultDatabase)
+        }
+        return (db, schema)
     }
 
     public func openCreateTableForCurrentContext() {
@@ -1250,7 +1447,7 @@ public final class HerdyDBViewModel: ObservableObject {
         let cmd: String
         switch connection.engine {
         case .mysql:
-            cmd = "mysql -h \(connection.host) -P \(connection.port) -u \(connection.username.isEmpty ? "root" : connection.username) \(connection.defaultDatabase)"
+            cmd = "mysql --protocol=tcp -h \(connection.host) -P \(connection.port) -u \(connection.username.isEmpty ? "root" : connection.username) \(connection.defaultDatabase)"
         case .postgresql:
             cmd = "psql -h \(connection.host) -p \(connection.port) -U \(connection.username.isEmpty ? "postgres" : connection.username) -d \(connection.defaultDatabase.isEmpty ? "postgres" : connection.defaultDatabase)"
         case .redis:

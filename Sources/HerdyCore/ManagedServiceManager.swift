@@ -19,6 +19,8 @@ public enum ManagedServiceError: LocalizedError {
     case missingLinkedSite(String)
     case standaloneReverbNotProvisioned
     case installFailed(String)
+    case invalidDataDirectory(String)
+    case portInUse(port: Int, processName: String, pid: Int32?)
 
     public var errorDescription: String? {
         switch self {
@@ -30,6 +32,11 @@ public enum ManagedServiceError: LocalizedError {
             return "Standalone Reverb runtime is not installed yet. Click Install to provision it."
         case .installFailed(let msg):
             return "Failed to install service: \(msg)"
+        case .invalidDataDirectory(let msg):
+            return msg
+        case .portInUse(let port, let processName, let pid):
+            let pidPart = pid.map { " (PID \($0))" } ?? ""
+            return "Port \(port) is already in use by \(processName)\(pidPart). Stop that service (e.g. `brew services stop ...`) or change this service's port."
         }
     }
 }
@@ -80,7 +87,7 @@ public final class ManagedServiceManager {
             chosenVersion = versions.first
         }
 
-        let dataDir = paths.serviceDataDir(for: instance.id).path
+        let dataDir = ServiceCatalog.resolveDataDirectory(for: instance, paths: paths)
         let configDir = paths.serviceConfigDir(for: instance.id).path
         var env = ProcessInfo.processInfo.environment
         let home = NSHomeDirectory()
@@ -332,12 +339,16 @@ public final class ManagedServiceManager {
         }
 
         try paths.ensureDirectories()
-        let dataDir = paths.serviceDataDir(for: instance.id)
         let configDir = paths.serviceConfigDir(for: instance.id)
-        try FileManager.default.createDirectory(at: dataDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: configDir, withIntermediateDirectories: true)
 
         updateState(instance.id, .starting)
+
+        if let conflict = Diagnostics.checkPortConflict(port: instance.port) {
+            let err = ManagedServiceError.portInUse(port: conflict.port, processName: conflict.processName, pid: conflict.pid)
+            updateState(instance.id, .failed(err.localizedDescription))
+            throw err
+        }
 
         let spec: ServiceLaunchSpec
         do {
@@ -347,18 +358,47 @@ public final class ManagedServiceManager {
             throw error
         }
 
+        let fm = FileManager.default
+        if instance.usesCustomDataDirectory {
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: spec.dataDirectory, isDirectory: &isDir), isDir.boolValue else {
+                let err = ManagedServiceError.invalidDataDirectory("Custom data directory does not exist: \(spec.dataDirectory)")
+                updateState(instance.id, .failed(err.localizedDescription))
+                throw err
+            }
+        } else {
+            try fm.createDirectory(atPath: spec.dataDirectory, withIntermediateDirectories: true)
+        }
+
         if let confPath = spec.configFilePath,
            let confBody = spec.configFileContents,
-           !FileManager.default.fileExists(atPath: confPath) {
+           !fm.fileExists(atPath: confPath) {
             try confBody.write(toFile: confPath, atomically: true, encoding: .utf8)
         }
 
-        if let initExec = spec.initExecutable,
-           let initArgs = spec.initArguments,
-           let marker = spec.initMarkerPath,
-           !FileManager.default.fileExists(atPath: marker) {
+        let isInitialized = ServiceCatalog.isDataDirectoryInitialized(type: instance.type, path: spec.dataDirectory)
+            || (spec.initMarkerPath.map { fm.fileExists(atPath: $0) } ?? false)
+
+        if isInitialized {
+            if instance.usesCustomDataDirectory {
+                onLog?(LogEntry(source: instance.id, stream: .system, message: "Using existing \(instance.type.displayName) data directory at \(spec.dataDirectory)"))
+            }
+        } else if let initExec = spec.initExecutable, let initArgs = spec.initArguments {
+            let contents = (try? fm.contentsOfDirectory(atPath: spec.dataDirectory))?.filter { $0 != ".DS_Store" } ?? []
+            if !contents.isEmpty {
+                let err = ManagedServiceError.invalidDataDirectory(
+                    "Directory '\(spec.dataDirectory)' is not empty and does not appear to be an initialized \(instance.type.displayName) data directory."
+                )
+                updateState(instance.id, .failed(err.localizedDescription))
+                throw err
+            }
             onLog?(LogEntry(source: instance.id, stream: .system, message: "Initializing \(instance.type.displayName) data directory..."))
-            try runOneShot(executable: initExec, arguments: initArgs, environment: spec.environment, source: instance.id)
+            do {
+                try runOneShot(executable: initExec, arguments: initArgs, environment: spec.environment, source: instance.id)
+            } catch {
+                updateState(instance.id, .failed(error.localizedDescription))
+                throw error
+            }
         }
 
         let proc = Process()

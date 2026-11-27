@@ -5,12 +5,14 @@ public struct HerdyDatabaseManager: Sendable {
     public let mysql: MySQLClient
     public let postgresql: PostgreSQLClient
     public let redis: RedisRESPClient
+    public let dump: DatabaseDumpManager
 
     public init(paths: HerdyPaths = HerdyPaths()) {
         self.paths = paths
         self.mysql = MySQLClient(paths: paths)
         self.postgresql = PostgreSQLClient(paths: paths)
         self.redis = RedisRESPClient()
+        self.dump = DatabaseDumpManager(paths: paths)
     }
 
     public static func connectionConfig(

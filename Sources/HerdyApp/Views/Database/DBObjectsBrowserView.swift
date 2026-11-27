@@ -67,6 +67,20 @@ struct DBObjectsBrowserView: View {
                     Label("New Query", systemImage: "doc.text.magnifyingglass")
                 }
 
+                Divider().frame(height: 16)
+
+                Button {
+                    dbViewModel.openExportSheet(connection: connection, database: database, schema: schema)
+                } label: {
+                    Label("Export DB", systemImage: "square.and.arrow.up")
+                }
+
+                Button {
+                    dbViewModel.openImportSheet(connection: connection, database: database)
+                } label: {
+                    Label("Import DB", systemImage: "square.and.arrow.down")
+                }
+
                 Spacer()
 
                 HStack(spacing: 4) {
@@ -190,6 +204,9 @@ struct DBObjectsBrowserView: View {
                                 if obj.kind == .table {
                                     Button("Design Table") {
                                         dbViewModel.openTableDesigner(connection: connection, database: database, schema: schema, table: obj.name)
+                                    }
+                                    Button("Export Table…") {
+                                        dbViewModel.openExportSheet(connection: connection, database: database, schema: schema, tables: [obj.name])
                                     }
                                     Divider()
                                     Button("Empty Table (DELETE)…") {

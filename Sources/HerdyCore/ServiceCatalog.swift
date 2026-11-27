@@ -33,6 +33,32 @@ public struct ServiceAvailability: Identifiable, Equatable, Sendable {
     }
 }
 
+public struct DiscoveredDataDirectory: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { path }
+    public let type: ManagedServiceType
+    public let path: String
+    public let label: String
+    public let source: String
+    public let versionHint: String?
+    public let isInitialized: Bool
+
+    public init(
+        type: ManagedServiceType,
+        path: String,
+        label: String,
+        source: String,
+        versionHint: String? = nil,
+        isInitialized: Bool = true
+    ) {
+        self.type = type
+        self.path = path
+        self.label = label
+        self.source = source
+        self.versionHint = versionHint
+        self.isInitialized = isInitialized
+    }
+}
+
 public enum ServiceCatalog {
     public static func installStrategy(for type: ManagedServiceType) -> ServiceInstallStrategy {
         switch type {
@@ -76,7 +102,7 @@ public enum ServiceCatalog {
         case .mysql:
             return ["dbUser": "root", "dbPassword": "", "dbName": "herdy"]
         case .postgresql:
-            return ["dbUser": "postgres", "dbPassword": "", "dbName": "herdy"]
+            return ["dbUser": "postgres", "dbPassword": "", "dbName": "postgres"]
         case .redis:
             return [:]
         case .reverb:
@@ -111,6 +137,8 @@ public enum ServiceCatalog {
         autoStart: Bool = false,
         linkedSiteID: String? = nil,
         reverbMode: String? = nil,
+        customDataDirectory: String? = nil,
+        settingsOverrides: [String: String] = [:],
         existingInstances: [ManagedServiceInstance] = []
     ) -> ManagedServiceInstance {
         let usedPorts = Set(existingInstances.flatMap { [$0.port, $0.consolePort].compactMap { $0 } })
@@ -134,7 +162,13 @@ public enum ServiceCatalog {
             ? name!.trimmingCharacters(in: .whitespacesAndNewlines)
             : "\(type.displayName)\(version.map { " \($0)" } ?? "") (:\(chosenPort))"
 
-        let settings = defaultSettings(for: type, instanceID: id)
+        var settings = defaultSettings(for: type, instanceID: id)
+        for (key, value) in settingsOverrides {
+            settings[key] = value
+        }
+
+        let trimmedDataDir = customDataDirectory?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedCustomDir = (trimmedDataDir?.isEmpty == false) ? trimmedDataDir : nil
 
         return ManagedServiceInstance(
             id: id,
@@ -146,8 +180,138 @@ public enum ServiceCatalog {
             autoStart: autoStart,
             linkedSiteID: linkedSiteID,
             reverbMode: type == .reverb ? (reverbMode ?? (linkedSiteID != nil ? "project" : "standalone")) : nil,
+            customDataDirectory: resolvedCustomDir,
             settings: settings
         )
+    }
+
+    public static func resolveDataDirectory(
+        for instance: ManagedServiceInstance,
+        paths: HerdyPaths = HerdyPaths()
+    ) -> String {
+        if let custom = instance.customDataDirectory?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !custom.isEmpty {
+            let expanded = NSString(string: custom).expandingTildeInPath
+            return URL(fileURLWithPath: expanded).standardizedFileURL.path
+        }
+        return paths.serviceDataDir(for: instance.id).path
+    }
+
+    public static func isDataDirectoryInitialized(type: ManagedServiceType, path: String) -> Bool {
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: path, isDirectory: &isDir), isDir.boolValue else {
+            return false
+        }
+        switch type {
+        case .mysql:
+            return ["mysql", "mysql.ibd", "ibdata1", "auto.cnf"].contains { marker in
+                fm.fileExists(atPath: (path as NSString).appendingPathComponent(marker))
+            }
+        case .postgresql:
+            return fm.fileExists(atPath: (path as NSString).appendingPathComponent("PG_VERSION"))
+        case .redis:
+            return true
+        default:
+            return false
+        }
+    }
+
+    public static func discoverExistingDataDirectories(
+        for type: ManagedServiceType,
+        varRoots: [String]? = nil,
+        homeDir: String? = nil
+    ) -> [DiscoveredDataDirectory] {
+        let fm = FileManager.default
+        let roots = varRoots ?? ["/opt/homebrew/var", "/usr/local/var"]
+        let home = homeDir ?? NSHomeDirectory()
+        var results: [DiscoveredDataDirectory] = []
+        var seenPaths = Set<String>()
+
+        func appendIfValid(path: String, label: String, source: String, versionHint: String? = nil) {
+            let expanded = NSString(string: path).expandingTildeInPath
+            let standardized = URL(fileURLWithPath: expanded).standardizedFileURL.path
+            let resolved = URL(fileURLWithPath: standardized).resolvingSymlinksInPath().path
+            guard seenPaths.insert(resolved).inserted else { return }
+            guard isDataDirectoryInitialized(type: type, path: standardized) else { return }
+            results.append(DiscoveredDataDirectory(
+                type: type,
+                path: standardized,
+                label: label,
+                source: source,
+                versionHint: versionHint,
+                isInitialized: true
+            ))
+        }
+
+        switch type {
+        case .mysql:
+            for root in roots {
+                if let entries = try? fm.contentsOfDirectory(atPath: root) {
+                    for entry in entries.sorted() where entry == "mysql" || entry.hasPrefix("mysql@") {
+                        let candidate = (root as NSString).appendingPathComponent(entry)
+                        let label = entry == "mysql" ? "Homebrew MySQL" : "Homebrew \(entry)"
+                        let ver = entry.hasPrefix("mysql@") ? String(entry.dropFirst("mysql@".count)) : nil
+                        appendIfValid(path: candidate, label: label, source: "Homebrew", versionHint: ver)
+                    }
+                }
+            }
+            appendIfValid(path: "/usr/local/mysql/data", label: "Official MySQL", source: "MySQL Installer")
+            for candidate in ["/Applications/MAMP/db/mysql80", "/Applications/MAMP/db/mysql57", "/Applications/MAMP/db/mysql"] {
+                appendIfValid(path: candidate, label: "MAMP MySQL", source: "MAMP")
+            }
+
+        case .postgresql:
+            func pgVersionHint(at dirPath: String) -> String? {
+                let pgVerPath = (dirPath as NSString).appendingPathComponent("PG_VERSION")
+                guard let raw = try? String(contentsOfFile: pgVerPath, encoding: .utf8) else { return nil }
+                let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+                return trimmed.isEmpty ? nil : trimmed
+            }
+
+            for root in roots {
+                if let entries = try? fm.contentsOfDirectory(atPath: root) {
+                    for entry in entries.sorted().reversed()
+                        where entry == "postgres" || entry == "postgresql" || entry.hasPrefix("postgresql@") {
+                        let candidate = (root as NSString).appendingPathComponent(entry)
+                        let hint = pgVersionHint(at: candidate)
+                        let label = entry.hasPrefix("postgresql@") ? "Homebrew \(entry)" : "Homebrew PostgreSQL"
+                        appendIfValid(path: candidate, label: label, source: "Homebrew", versionHint: hint)
+                    }
+                }
+            }
+
+            let pgAppRoot = (home as NSString).appendingPathComponent("Library/Application Support/Postgres")
+            if let entries = try? fm.contentsOfDirectory(atPath: pgAppRoot) {
+                for entry in entries.sorted().reversed() where entry.hasPrefix("var-") {
+                    let candidate = (pgAppRoot as NSString).appendingPathComponent(entry)
+                    let hint = pgVersionHint(at: candidate) ?? String(entry.dropFirst("var-".count))
+                    appendIfValid(path: candidate, label: "Postgres.app (\(entry))", source: "Postgres.app", versionHint: hint)
+                }
+            }
+
+            if let entries = try? fm.contentsOfDirectory(atPath: "/Library/PostgreSQL") {
+                for entry in entries.sorted().reversed() {
+                    let candidate = "/Library/PostgreSQL/\(entry)/data"
+                    let hint = pgVersionHint(at: candidate) ?? entry
+                    appendIfValid(path: candidate, label: "PostgreSQL \(entry)", source: "PostgreSQL Installer", versionHint: hint)
+                }
+            }
+
+        case .redis:
+            for root in roots {
+                let candidate = (root as NSString).appendingPathComponent("db/redis")
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: candidate, isDirectory: &isDir), isDir.boolValue {
+                    appendIfValid(path: candidate, label: "Homebrew Redis", source: "Homebrew")
+                }
+            }
+
+        default:
+            break
+        }
+
+        return results
     }
 
     public static func discoverAllAvailability(

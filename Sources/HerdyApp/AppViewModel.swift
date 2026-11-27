@@ -64,6 +64,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var managedServices: [ManagedServiceInstance] = []
     @Published public var serviceStates: [String: ProcessState] = [:]
     @Published public var serviceAvailability: [ManagedServiceType: ServiceAvailability] = [:]
+    @Published public var detectedLocalDatabases: [DetectedLocalDatabaseService] = []
     @Published public var isInstallingService: Bool = false
     @Published public var serviceInstallLogs: [String] = []
     @Published public var showAddServiceSheet: Bool = false
@@ -251,6 +252,11 @@ public final class AppViewModel: ObservableObject {
                 phpManager: eng.phpManager
             )
             let avail = ServiceCatalog.discoverAllAvailability(paths: eng.paths, phpInstallations: phps)
+            let detectedDBs = LocalDatabaseDetector.detectRunningServices(
+                managedServices: eng.config.managedServices,
+                managedServiceStates: eng.serviceManager.allStates(),
+                paths: eng.paths
+            )
             let cf = eng.exposeManager.findCloudflaredBinary()
             let ts = eng.exposeManager.inspectTailscaleStatus()
             let reverbReady = eng.serviceManager.isStandaloneReverbProvisioned()
@@ -260,6 +266,7 @@ public final class AppViewModel: ObservableObject {
                 self.diagnostics = diag
                 self.requirements = reqs
                 self.serviceAvailability = avail
+                self.detectedLocalDatabases = detectedDBs
                 self.cloudflaredPath = cf
                 self.tailscaleStatus = ts
                 self.standaloneReverbProvisioned = reverbReady
@@ -269,6 +276,22 @@ public final class AppViewModel: ObservableObject {
                         self.showOnboardingSheet = true
                     }
                 }
+            }
+        }
+    }
+
+    public func refreshDetectedLocalDatabases() {
+        let eng = engine
+        let services = eng.config.managedServices
+        let states = eng.serviceManager.allStates()
+        Task.detached(priority: .utility) {
+            let detectedDBs = LocalDatabaseDetector.detectRunningServices(
+                managedServices: services,
+                managedServiceStates: states,
+                paths: eng.paths
+            )
+            await MainActor.run {
+                self.detectedLocalDatabases = detectedDBs
             }
         }
     }
@@ -685,7 +708,9 @@ public final class AppViewModel: ObservableObject {
         consolePort: Int?,
         autoStart: Bool,
         linkedSiteID: String?,
-        reverbMode: String?
+        reverbMode: String?,
+        customDataDirectory: String? = nil,
+        settingsOverrides: [String: String] = [:]
     ) {
         lastError = nil
         do {
@@ -698,9 +723,21 @@ public final class AppViewModel: ObservableObject {
                 autoStart: autoStart,
                 linkedSiteID: linkedSiteID,
                 reverbMode: reverbMode,
+                customDataDirectory: customDataDirectory,
+                settingsOverrides: settingsOverrides,
                 existingInstances: config.managedServices
             )
             try engine.addManagedService(instance)
+            syncFromEngine()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func updateManagedService(_ instance: ManagedServiceInstance) {
+        lastError = nil
+        do {
+            try engine.updateManagedService(instance)
             syncFromEngine()
         } catch {
             lastError = error.localizedDescription
@@ -741,6 +778,7 @@ public final class AppViewModel: ObservableObject {
         do {
             try engine.startManagedService(id)
             syncServiceStates()
+            refreshDetectedLocalDatabases()
         } catch {
             lastError = error.localizedDescription
         }
@@ -749,6 +787,7 @@ public final class AppViewModel: ObservableObject {
     public func stopManagedService(_ id: String) {
         engine.stopManagedService(id)
         syncServiceStates()
+        refreshDetectedLocalDatabases()
     }
 
     public func restartManagedService(_ id: String) {
@@ -756,6 +795,7 @@ public final class AppViewModel: ObservableObject {
         do {
             try engine.restartManagedService(id)
             syncServiceStates()
+            refreshDetectedLocalDatabases()
         } catch {
             lastError = error.localizedDescription
         }

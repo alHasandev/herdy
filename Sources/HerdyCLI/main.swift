@@ -549,14 +549,29 @@ struct CLI {
             } else {
                 for svc in config.managedServices {
                     let portDesc = svc.consolePort.map { ":\(svc.port) (console :\( $0 ))" } ?? ":\(svc.port)"
-                    print("  \(pad(svc.id, 22)) \(pad(svc.type.displayName, 16)) \(pad(portDesc, 22)) \(svc.name)")
+                    let dirNote = svc.usesCustomDataDirectory ? " [custom: \(svc.customDataDirectory ?? "")]" : ""
+                    print("  \(pad(svc.id, 22)) \(pad(svc.type.displayName, 16)) \(pad(portDesc, 22)) \(svc.name)\(dirNote)")
+                }
+            }
+
+            let externalDBs = LocalDatabaseDetector.detectRunningServices(
+                managedServices: config.managedServices,
+                paths: paths
+            ).filter { !$0.isManagedByHerdy }
+            print("\nDetected External Local Databases:")
+            if externalDBs.isEmpty {
+                print("  (none detected)")
+            } else {
+                for db in externalDBs {
+                    let dirDesc = db.dataDirectory.map { " — data: \($0)" } ?? ""
+                    print("  \(pad(db.engine.displayName, 14)) \(pad("\(db.host):\(db.port)", 22)) \(pad(db.source, 16)) PID \(db.pid)\(dirDesc)")
                 }
             }
 
         case "add":
             guard let rawType = args.dropFirst().first,
                   let type = ManagedServiceType(rawValue: rawType.lowercased()) else {
-                fputs("Usage: herdy service add <\(ManagedServiceType.allCases.map(\.rawValue).joined(separator: "|"))> [--port <p>] [--name <n>] [--version <v>] [--site <site>] [--standalone]\n", stderr)
+                fputs("Usage: herdy service add <\(ManagedServiceType.allCases.map(\.rawValue).joined(separator: "|"))> [--port <p>] [--name <n>] [--version <v>] [--data-dir <path>] [--db-user <u>] [--db-password <p>] [--site <site>] [--standalone]\n", stderr)
                 Foundation.exit(1)
             }
             let opts = parseFlagMap(Array(args.dropFirst(2)))
@@ -564,9 +579,18 @@ struct CLI {
             let consolePort = opts["--console-port"].flatMap(Int.init)
             let name = opts["--name"]
             let version = opts["--version"]
+            let dataDir = opts["--data-dir"]
             let siteID = opts["--site"]
             let standalone = args.contains("--standalone")
             let reverbMode = type == .reverb ? (standalone ? "standalone" : (siteID != nil ? "project" : "standalone")) : nil
+
+            var settingsOverrides: [String: String] = [:]
+            if let dbUser = opts["--db-user"], !dbUser.isEmpty {
+                settingsOverrides["dbUser"] = dbUser
+            }
+            if let dbPass = opts["--db-password"] {
+                settingsOverrides["dbPassword"] = dbPass
+            }
 
             let config = try store.load()
             let instance = ServiceCatalog.makeInstance(
@@ -577,10 +601,13 @@ struct CLI {
                 consolePort: consolePort,
                 linkedSiteID: siteID,
                 reverbMode: reverbMode,
+                customDataDirectory: dataDir,
+                settingsOverrides: settingsOverrides,
                 existingInstances: config.managedServices
             )
             _ = try store.update { $0.managedServices.append(instance) }
-            print("Added service \(instance.id) (\(instance.type.displayName)) on port \(instance.port)")
+            let dirSummary = instance.usesCustomDataDirectory ? " (data dir: \(instance.customDataDirectory ?? ""))" : ""
+            print("Added service \(instance.id) (\(instance.type.displayName)) on port \(instance.port)\(dirSummary)")
             if availability[type]?.installed != true {
                 print("Note: \(type.displayName) binary not detected yet. Run `herdy service install \(type.rawValue)` to install it.")
             }

@@ -286,4 +286,400 @@ final class HerdyDatabaseTests: XCTestCase {
         XCTAssertTrue(merged.managed[0].isManagedByHerdy)
         XCTAssertFalse(merged.custom[0].isManagedByHerdy)
     }
+
+    func testMySQLClientTCPArgumentsAndSocketFallbackRules() {
+        let localhostConfig = DatabaseConnectionConfig(
+            name: "Local MySQL",
+            engine: .mysql,
+            host: "localhost",
+            port: 3307,
+            username: "",
+            defaultDatabase: "app_db"
+        )
+        let tcpArgs = MySQLClient.buildTCPArguments(for: localhostConfig, database: "app_db")
+        XCTAssertTrue(tcpArgs.contains("--protocol=tcp"))
+        XCTAssertEqual(tcpArgs, [
+            "--xml",
+            "--default-character-set=utf8mb4",
+            "--connect-timeout=6",
+            "--protocol=tcp",
+            "-h", "localhost",
+            "-P", "3307",
+            "-u", "root",
+            "app_db"
+        ])
+
+        let blankHostConfig = DatabaseConnectionConfig(name: "Blank Host", engine: .mysql, host: "  ", port: 3306, username: "dev")
+        let blankArgs = MySQLClient.buildTCPArguments(for: blankHostConfig, database: nil)
+        XCTAssertTrue(blankArgs.contains("--protocol=tcp"))
+        XCTAssertTrue(blankArgs.contains("127.0.0.1"))
+        XCTAssertTrue(blankArgs.contains("dev"))
+
+        let sockArgs = MySQLClient.buildSocketArguments(for: localhostConfig, socketPath: "/tmp/herdy.sock", database: nil)
+        XCTAssertFalse(sockArgs.contains("--protocol=tcp"))
+        XCTAssertTrue(sockArgs.contains("-S"))
+        XCTAssertTrue(sockArgs.contains("/tmp/herdy.sock"))
+
+        XCTAssertTrue(MySQLClient.shouldFallbackToSocket(stderr: "ERROR 2002 (HY000): Can't connect to MySQL server on '127.0.0.1:3306' (61)"))
+        XCTAssertTrue(MySQLClient.shouldFallbackToSocket(stderr: "Connection refused"))
+        XCTAssertFalse(MySQLClient.shouldFallbackToSocket(stderr: "ERROR 1045 (28000): Access denied for user 'root'@'127.0.0.1' (using password: NO)"))
+        XCTAssertFalse(MySQLClient.shouldFallbackToSocket(stderr: "ERROR 1064 (42000): You have an error in your SQL syntax"))
+    }
+
+    func testCustomDataDirectoryDiscoveryResolutionAndBackwardsCompat() throws {
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("herdy-db-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        // Legacy ManagedServiceInstance without customDataDirectory
+        let legacySvcJSON = """
+        {
+          "id": "mysql-3306",
+          "type": "mysql",
+          "name": "MySQL",
+          "port": 3306,
+          "autoStart": false,
+          "settings": {}
+        }
+        """
+        let legacySvc = try JSONDecoder().decode(ManagedServiceInstance.self, from: Data(legacySvcJSON.utf8))
+        XCTAssertNil(legacySvc.customDataDirectory)
+        XCTAssertFalse(legacySvc.usesCustomDataDirectory)
+
+        // Default PG database is postgres
+        XCTAssertEqual(ServiceCatalog.defaultSettings(for: .postgresql, instanceID: "pg-5432")["dbName"], "postgres")
+
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy-home", isDirectory: true))
+        let isolated = ServiceCatalog.makeInstance(type: .mysql, port: 3306)
+        XCTAssertEqual(
+            ServiceCatalog.resolveDataDirectory(for: isolated, paths: paths),
+            paths.serviceDataDir(for: isolated.id).path
+        )
+
+        let customInstance = ServiceCatalog.makeInstance(
+            type: .mysql,
+            port: 3306,
+            customDataDirectory: "/opt/homebrew/var/mysql/../mysql",
+            settingsOverrides: ["dbUser": "dev", "dbPassword": "secret"]
+        )
+        XCTAssertTrue(customInstance.usesCustomDataDirectory)
+        XCTAssertEqual(ServiceCatalog.resolveDataDirectory(for: customInstance, paths: paths), "/opt/homebrew/var/mysql")
+        XCTAssertEqual(customInstance.settings["dbUser"], "dev")
+        XCTAssertEqual(customInstance.settings["dbPassword"], "secret")
+
+        // Round-trip persistence
+        let encoded = try JSONEncoder().encode(customInstance)
+        let roundTripped = try JSONDecoder().decode(ManagedServiceInstance.self, from: encoded)
+        XCTAssertEqual(roundTripped.customDataDirectory, customInstance.customDataDirectory)
+
+        // Discovery of initialized vs empty directories
+        let varRoot = tempRoot.appendingPathComponent("homebrew-var", isDirectory: true)
+        let mysqlDir = varRoot.appendingPathComponent("mysql", isDirectory: true)
+        let emptyMySQLDir = varRoot.appendingPathComponent("mysql@8.0", isDirectory: true)
+        let pg16Dir = varRoot.appendingPathComponent("postgresql@16", isDirectory: true)
+        try FileManager.default.createDirectory(at: mysqlDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: emptyMySQLDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: pg16Dir, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: mysqlDir.appendingPathComponent("mysql.ibd").path, contents: Data())
+        try "16\n".write(to: pg16Dir.appendingPathComponent("PG_VERSION"), atomically: true, encoding: .utf8)
+
+        XCTAssertTrue(ServiceCatalog.isDataDirectoryInitialized(type: .mysql, path: mysqlDir.path))
+        XCTAssertFalse(ServiceCatalog.isDataDirectoryInitialized(type: .mysql, path: emptyMySQLDir.path))
+        XCTAssertTrue(ServiceCatalog.isDataDirectoryInitialized(type: .postgresql, path: pg16Dir.path))
+
+        let foundMySQL = ServiceCatalog.discoverExistingDataDirectories(for: .mysql, varRoots: [varRoot.path], homeDir: tempRoot.path)
+        XCTAssertTrue(foundMySQL.contains(where: { $0.path == mysqlDir.standardizedFileURL.path && $0.source == "Homebrew" }))
+        XCTAssertFalse(foundMySQL.contains(where: { $0.path == emptyMySQLDir.standardizedFileURL.path }))
+
+        let foundPG = ServiceCatalog.discoverExistingDataDirectories(for: .postgresql, varRoots: [varRoot.path], homeDir: tempRoot.path)
+        let pgMatch = foundPG.first(where: { $0.path == pg16Dir.standardizedFileURL.path })
+        XCTAssertNotNil(pgMatch)
+        XCTAssertEqual(pgMatch?.versionHint, "16")
+    }
+
+    func testLocalDatabaseDetectorParsingAndClassification() {
+        let lsofFixture = """
+        p101
+        cmysqld
+        n127.0.0.1:3306
+        n[::1]:33060
+        p202
+        cpostgres
+        n*:5432
+        p303
+        credis-server
+        n127.0.0.1:6379
+        p404
+        ccaddy
+        n*:80
+        """
+        let sockets = LocalDatabaseDetector.parseListeningSockets(from: lsofFixture)
+        XCTAssertEqual(sockets.count, 5)
+        XCTAssertEqual(sockets[0], ListeningSocketEntry(pid: 101, processName: "mysqld", host: "127.0.0.1", port: 3306))
+        XCTAssertEqual(sockets[2], ListeningSocketEntry(pid: 202, processName: "postgres", host: "127.0.0.1", port: 5432))
+
+        XCTAssertEqual(LocalDatabaseDetector.classifyEngine(processName: "mysqld", port: 3306), .mysql)
+        XCTAssertNil(LocalDatabaseDetector.classifyEngine(processName: "mysqld", port: 33060))
+        XCTAssertEqual(LocalDatabaseDetector.classifyEngine(processName: "postgres", port: 5432), .postgresql)
+        XCTAssertEqual(LocalDatabaseDetector.classifyEngine(processName: "redis-server", port: 6379), .redis)
+        XCTAssertEqual(LocalDatabaseDetector.classifyEngine(processName: "com.docker.backend", port: 5432), .postgresql)
+        XCTAssertNil(LocalDatabaseDetector.classifyEngine(processName: "caddy", port: 80))
+
+        let psFixture = """
+          101 /opt/homebrew/opt/mysql/bin/mysqld --datadir=/opt/homebrew/var/mysql --socket=/tmp/mysql.sock
+          202 /Applications/Postgres.app/Contents/Versions/16/bin/postgres -D "/Users/dev/Library/Application Support/Postgres/var-16"
+        """
+        let psMap = LocalDatabaseDetector.parsePSOutput(psFixture)
+        XCTAssertEqual(psMap[101], "/opt/homebrew/opt/mysql/bin/mysqld --datadir=/opt/homebrew/var/mysql --socket=/tmp/mysql.sock")
+        XCTAssertTrue(psMap[202]?.contains("Postgres.app") == true)
+
+        let paths = HerdyPaths(rootDir: URL(fileURLWithPath: "/tmp/herdy-test-root"))
+        let brewInfo = LocalDatabaseDetector.inspectCommandLine(
+            psMap[101]!,
+            processName: "mysqld",
+            engine: .mysql,
+            pid: 101,
+            paths: paths
+        )
+        XCTAssertEqual(brewInfo.source, "Homebrew")
+        XCTAssertEqual(brewInfo.dataDirectory, "/opt/homebrew/var/mysql")
+        XCTAssertEqual(brewInfo.socketPath, "/tmp/mysql.sock")
+        XCTAssertFalse(brewInfo.isManagedByHerdy)
+
+        let pgAppInfo = LocalDatabaseDetector.inspectCommandLine(
+            psMap[202]!,
+            processName: "postgres",
+            engine: .postgresql,
+            pid: 202,
+            paths: paths
+        )
+        XCTAssertEqual(pgAppInfo.source, "Postgres.app")
+        XCTAssertEqual(pgAppInfo.dataDirectory, "/Users/dev/Library/Application Support/Postgres/var-16")
+        XCTAssertFalse(pgAppInfo.isManagedByHerdy)
+
+        let herdyInfo = LocalDatabaseDetector.inspectCommandLine(
+            "/opt/homebrew/opt/mysql/bin/mysqld --datadir=/tmp/herdy-test-root/services/mysql-3306/data",
+            processName: "mysqld",
+            engine: .mysql,
+            pid: 999,
+            managedServices: [ManagedServiceInstance(id: "mysql-3306", type: .mysql, name: "MySQL", port: 3306)],
+            managedServiceStates: ["mysql-3306": .running(pid: 999)],
+            paths: paths
+        )
+        XCTAssertEqual(herdyInfo.source, "Herdy Managed")
+        XCTAssertTrue(herdyInfo.isManagedByHerdy)
+        XCTAssertEqual(herdyInfo.managedServiceID, "mysql-3306")
+
+        let detected = DetectedLocalDatabaseService(
+            engine: .mysql,
+            processName: "mysqld",
+            pid: 101,
+            host: "127.0.0.1",
+            port: 3306,
+            source: "Homebrew",
+            dataDirectory: "/opt/homebrew/var/mysql"
+        )
+        let cfg = detected.toConnectionConfig()
+        XCTAssertEqual(cfg.host, "127.0.0.1")
+        XCTAssertEqual(cfg.port, 3306)
+        XCTAssertEqual(cfg.username, "root")
+        XCTAssertNil(cfg.socketPath)
+        XCTAssertFalse(cfg.isManagedByHerdy)
+    }
+
+    func testDatabaseDumpArgumentBuildersAndFormatDetection() throws {
+        let mysqlConfig = DatabaseConnectionConfig(
+            name: "Local MySQL",
+            engine: .mysql,
+            host: "localhost",
+            port: 3306,
+            username: "root",
+            defaultDatabase: "app"
+        )
+        let mysqlExportOpts = DatabaseExportOptions(
+            database: "app",
+            tables: ["users", "posts"],
+            mode: .structureOnly,
+            format: .sql,
+            includeDropStatements: true,
+            singleTransaction: true,
+            includeRoutinesAndTriggers: true,
+            outputPath: "/tmp/app.sql"
+        )
+        let mysqlDumpTCP = DatabaseDumpManager.buildMySQLDumpArguments(config: mysqlConfig, options: mysqlExportOpts)
+        XCTAssertEqual(mysqlDumpTCP, [
+            "--protocol=tcp",
+            "-h", "localhost",
+            "-P", "3306",
+            "-u", "root",
+            "--default-character-set=utf8mb4",
+            "--hex-blob",
+            "--no-data",
+            "--add-drop-table",
+            "--routines",
+            "--triggers",
+            "app",
+            "users",
+            "posts"
+        ])
+
+        let mysqlDataOnlyOpts = DatabaseExportOptions(
+            database: "app",
+            mode: .dataOnly,
+            format: .sqlGzip,
+            includeDropStatements: false,
+            singleTransaction: true,
+            includeRoutinesAndTriggers: true,
+            outputPath: "/tmp/app.sql.gz"
+        )
+        let mysqlDumpSock = DatabaseDumpManager.buildMySQLDumpArguments(
+            config: mysqlConfig,
+            options: mysqlDataOnlyOpts,
+            socketPath: "/tmp/mysql.sock"
+        )
+        XCTAssertTrue(mysqlDumpSock.contains("-S"))
+        XCTAssertTrue(mysqlDumpSock.contains("/tmp/mysql.sock"))
+        XCTAssertTrue(mysqlDumpSock.contains("--single-transaction"))
+        XCTAssertTrue(mysqlDumpSock.contains("--no-create-info"))
+        XCTAssertFalse(mysqlDumpSock.contains("--add-drop-table"))
+        XCTAssertFalse(mysqlDumpSock.contains("--routines"))
+
+        let pgConfig = DatabaseConnectionConfig(
+            name: "Local PG",
+            engine: .postgresql,
+            host: "127.0.0.1",
+            port: 5432,
+            username: "postgres",
+            defaultDatabase: "herdy"
+        )
+        let pgPlainOpts = DatabaseExportOptions(
+            database: "herdy",
+            schema: "public",
+            tables: ["orders"],
+            mode: .structureAndData,
+            format: .sql,
+            includeDropStatements: true,
+            noOwnerAndPrivileges: true,
+            outputPath: "/tmp/herdy.sql"
+        )
+        XCTAssertEqual(DatabaseDumpManager.buildPgDumpArguments(config: pgConfig, options: pgPlainOpts), [
+            "-h", "127.0.0.1",
+            "-p", "5432",
+            "-U", "postgres",
+            "-d", "herdy",
+            "-Fp",
+            "--clean",
+            "--if-exists",
+            "--no-owner",
+            "--no-privileges",
+            "-t", "public.orders"
+        ])
+
+        let pgCustomOpts = DatabaseExportOptions(
+            database: "herdy",
+            schema: "analytics",
+            tables: [],
+            mode: .structureAndData,
+            format: .pgCustom,
+            includeDropStatements: true,
+            noOwnerAndPrivileges: true,
+            outputPath: "/tmp/herdy.dump"
+        )
+        XCTAssertEqual(DatabaseDumpManager.buildPgDumpArguments(config: pgConfig, options: pgCustomOpts), [
+            "-h", "127.0.0.1",
+            "-p", "5432",
+            "-U", "postgres",
+            "-d", "herdy",
+            "-Fc",
+            "--no-owner",
+            "--no-privileges",
+            "-n", "analytics",
+            "-f", "/tmp/herdy.dump"
+        ])
+
+        // Import argument builders
+        let mysqlImportOpts = DatabaseImportOptions(
+            database: "app",
+            inputPath: "/tmp/app.sql",
+            stopOnError: false,
+            disableForeignKeyChecks: true
+        )
+        XCTAssertEqual(DatabaseDumpManager.buildMySQLImportArguments(config: mysqlConfig, options: mysqlImportOpts), [
+            "--protocol=tcp",
+            "-h", "localhost",
+            "-P", "3306",
+            "-u", "root",
+            "--default-character-set=utf8mb4",
+            "--force",
+            "--init-command=SET SESSION FOREIGN_KEY_CHECKS=0;",
+            "app"
+        ])
+
+        let pgImportOpts = DatabaseImportOptions(
+            database: "herdy",
+            inputPath: "/tmp/herdy.dump",
+            stopOnError: true,
+            cleanBeforeRestore: true
+        )
+        XCTAssertEqual(DatabaseDumpManager.buildPsqlImportArguments(config: pgConfig, options: pgImportOpts, useStdin: false), [
+            "-X",
+            "--no-psqlrc",
+            "-v", "ON_ERROR_STOP=1",
+            "-h", "127.0.0.1",
+            "-p", "5432",
+            "-U", "postgres",
+            "-d", "herdy",
+            "-f", "/tmp/herdy.dump"
+        ])
+        XCTAssertEqual(DatabaseDumpManager.buildPgRestoreArguments(config: pgConfig, options: pgImportOpts), [
+            "-h", "127.0.0.1",
+            "-p", "5432",
+            "-U", "postgres",
+            "-d", "herdy",
+            "--no-owner",
+            "--no-privileges",
+            "--clean",
+            "--if-exists",
+            "--exit-on-error",
+            "/tmp/herdy.dump"
+        ])
+
+        // Filename & extension helpers
+        XCTAssertEqual(
+            DatabaseDumpManager.replaceFileExtension(in: "/tmp/backup.sql.gz", with: .pgCustom),
+            "/tmp/backup.dump"
+        )
+        XCTAssertEqual(
+            DatabaseDumpManager.replaceFileExtension(in: "/tmp/backup.dump", with: .sqlGzip),
+            "/tmp/backup.sql.gz"
+        )
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        let suggested = DatabaseDumpManager.suggestedExportFilename(
+            database: "my app/db",
+            tables: ["users"],
+            format: .sqlGzip,
+            date: fixedDate
+        )
+        XCTAssertTrue(suggested.hasPrefix("my-app-db-users_"))
+        XCTAssertTrue(suggested.hasSuffix(".sql.gz"))
+
+        // Magic-byte format detection
+        let tempRoot = FileManager.default.temporaryDirectory
+            .appendingPathComponent("herdy-dump-fmt-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let pgDumpFile = tempRoot.appendingPathComponent("archive.bin")
+        try Data([0x50, 0x47, 0x44, 0x4D, 0x50, 0x01, 0x0E]).write(to: pgDumpFile)
+        XCTAssertEqual(DatabaseDumpManager.detectImportFormat(atPath: pgDumpFile.path), .pgCustomArchive)
+
+        let gzFile = tempRoot.appendingPathComponent("dump.sql.gz")
+        try Data([0x1F, 0x8B, 0x08, 0x00]).write(to: gzFile)
+        XCTAssertEqual(DatabaseDumpManager.detectImportFormat(atPath: gzFile.path), .gzipSQL)
+
+        let sqlFile = tempRoot.appendingPathComponent("plain.dump")
+        try Data("CREATE TABLE users (id INT);".utf8).write(to: sqlFile)
+        XCTAssertEqual(DatabaseDumpManager.detectImportFormat(atPath: sqlFile.path), .plainSQL)
+    }
 }

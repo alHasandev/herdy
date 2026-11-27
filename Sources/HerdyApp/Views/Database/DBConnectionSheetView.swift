@@ -5,6 +5,7 @@ struct DBConnectionSheetView: View {
     @ObservedObject var dbViewModel: HerdyDBViewModel
     @ObservedObject var appViewModel: AppViewModel
     let existing: DatabaseConnectionConfig?
+    var prefill: DatabaseConnectionConfig? = nil
     @Environment(\.dismiss) private var dismiss
 
     @State private var name: String = ""
@@ -95,15 +96,15 @@ struct DBConnectionSheetView: View {
         .padding(20)
         .frame(width: 470, height: 430)
         .onAppear {
-            if let existing {
-                name = existing.name
-                engine = existing.engine
-                host = existing.host
-                portInput = String(existing.port)
-                username = existing.username
-                password = existing.password
-                defaultDatabase = existing.defaultDatabase
-                redisDBInput = String(existing.redisDB)
+            if let source = existing ?? prefill {
+                name = source.name
+                engine = source.engine
+                host = source.host
+                portInput = String(source.port)
+                username = source.username
+                password = source.password
+                defaultDatabase = source.defaultDatabase
+                redisDBInput = String(source.redisDB)
             }
         }
     }

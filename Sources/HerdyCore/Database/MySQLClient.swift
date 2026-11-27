@@ -283,6 +283,55 @@ public struct MySQLClient: Sendable {
         return try await runSingleQuery(config: config, database: database, sql: explainQuery)
     }
 
+    public static func buildTCPArguments(for config: DatabaseConnectionConfig, database: String?) -> [String] {
+        let trimmedHost = config.host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetHost = trimmedHost.isEmpty ? "127.0.0.1" : trimmedHost
+        var args = [
+            "--xml",
+            "--default-character-set=utf8mb4",
+            "--connect-timeout=6",
+            "--protocol=tcp",
+            "-h", targetHost,
+            "-P", String(config.port),
+            "-u", config.username.isEmpty ? "root" : config.username
+        ]
+        if let database, !database.isEmpty {
+            args.append(database)
+        }
+        return args
+    }
+
+    public static func buildSocketArguments(
+        for config: DatabaseConnectionConfig,
+        socketPath: String,
+        database: String?
+    ) -> [String] {
+        var args = [
+            "--xml",
+            "--default-character-set=utf8mb4",
+            "--connect-timeout=6",
+            "-S", socketPath,
+            "-u", config.username.isEmpty ? "root" : config.username
+        ]
+        if let database, !database.isEmpty {
+            args.append(database)
+        }
+        return args
+    }
+
+    public static func shouldFallbackToSocket(stderr: String) -> Bool {
+        let lower = stderr.lowercased()
+        let transportMarkers = [
+            "can't connect",
+            "cannot connect",
+            "connection refused",
+            "error 2002",
+            "error 2003",
+            "lost connection"
+        ]
+        return transportMarkers.contains(where: { lower.contains($0) })
+    }
+
     public func executeSQL(
         _ config: DatabaseConnectionConfig,
         database: String?,
@@ -292,17 +341,7 @@ public struct MySQLClient: Sendable {
             throw DatabaseClientError.binaryNotFound(.mysql, "Install MySQL via Herdy Services or `brew install mysql-client`.")
         }
 
-        var args = [
-            "--xml",
-            "--default-character-set=utf8mb4",
-            "--connect-timeout=6",
-            "-h", config.host,
-            "-P", String(config.port),
-            "-u", config.username.isEmpty ? "root" : config.username
-        ]
-        if let database, !database.isEmpty {
-            args.append(database)
-        }
+        let args = Self.buildTCPArguments(for: config, database: database)
 
         var env: [String: String] = [:]
         if !config.password.isEmpty {
@@ -317,22 +356,15 @@ public struct MySQLClient: Sendable {
             stdinData: stdinData
         )
 
-        // Fallback to Herdy Unix socket if local TCP refused/failed and socket exists
+        // Fallback to Herdy Unix socket only when local TCP transport fails and socket exists
+        let tcpErrText = String(data: output.stderr, encoding: .utf8) ?? ""
         if output.exitCode != 0,
+           Self.shouldFallbackToSocket(stderr: tcpErrText),
            let sock = config.socketPath,
            !sock.isEmpty,
            FileManager.default.fileExists(atPath: sock),
            (config.host == "127.0.0.1" || config.host == "localhost") {
-            var sockArgs = [
-                "--xml",
-                "--default-character-set=utf8mb4",
-                "--connect-timeout=6",
-                "-S", sock,
-                "-u", config.username.isEmpty ? "root" : config.username
-            ]
-            if let database, !database.isEmpty {
-                sockArgs.append(database)
-            }
+            let sockArgs = Self.buildSocketArguments(for: config, socketPath: sock, database: database)
             output = try await DatabaseClientLocator.runProcessAsync(
                 executable: mysqlPath,
                 arguments: sockArgs,

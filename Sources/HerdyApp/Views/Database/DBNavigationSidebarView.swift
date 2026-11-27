@@ -8,6 +8,10 @@ struct DBNavigationSidebarView: View {
         filterConnections(dbViewModel.managedConnections)
     }
 
+    private var filteredDetected: [DatabaseConnectionConfig] {
+        filterConnections(dbViewModel.detectedConnections)
+    }
+
     private var filteredCustom: [DatabaseConnectionConfig] {
         filterConnections(dbViewModel.customConnections)
     }
@@ -58,7 +62,29 @@ struct DBNavigationSidebarView: View {
 
                     Divider().padding(.vertical, 6)
 
-                    // Section 2: Custom Connections
+                    // Section 2: Active Local Databases Detected on Host
+                    SectionHeaderRow(
+                        title: "DETECTED LOCAL",
+                        trailingIcon: "arrow.clockwise",
+                        trailingAction: {
+                            dbViewModel.appViewModel?.refreshDetectedLocalDatabases()
+                        }
+                    )
+                    if filteredDetected.isEmpty {
+                        Text("No external MySQL, PostgreSQL, or Redis listeners detected.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                    } else {
+                        ForEach(filteredDetected) { conn in
+                            ConnectionTreeNodeView(dbViewModel: dbViewModel, connection: conn)
+                        }
+                    }
+
+                    Divider().padding(.vertical, 6)
+
+                    // Section 3: Custom Connections
                     SectionHeaderRow(
                         title: "SAVED CONNECTIONS",
                         trailingIcon: "plus",
@@ -298,6 +324,13 @@ private struct ConnectionTreeNodeView: View {
                 Button("New Database…") {
                     dbViewModel.createDatabaseConnection = connection
                 }
+                Divider()
+                Button("Export Database…") {
+                    dbViewModel.openExportSheet(connection: connection)
+                }
+                Button("Import SQL / Dump…") {
+                    dbViewModel.openImportSheet(connection: connection)
+                }
             }
         } else {
             Toggle("Show Empty Databases", isOn: $dbViewModel.showEmptyRedisDBs)
@@ -307,7 +340,13 @@ private struct ConnectionTreeNodeView: View {
             dbViewModel.openConsole(connection: connection)
         }
 
-        if !connection.isManagedByHerdy {
+        if dbViewModel.isDetectedConnection(connection),
+           let det = dbViewModel.detectedService(for: connection.id) {
+            Divider()
+            Button("Save to Saved Connections…") {
+                dbViewModel.prepareSaveDetectedConnection(det)
+            }
+        } else if !connection.isManagedByHerdy {
             Divider()
             Button("Edit Connection…") {
                 dbViewModel.editingConnection = connection
@@ -393,6 +432,14 @@ private struct MySQLDatabaseNodeView: View {
                 Button("New Table…") {
                     dbViewModel.openTableDesigner(connection: connection, database: database, schema: nil, table: nil)
                 }
+                Divider()
+                Button("Export Database…") {
+                    dbViewModel.openExportSheet(connection: connection, database: database)
+                }
+                Button("Import SQL…") {
+                    dbViewModel.openImportSheet(connection: connection, database: database)
+                }
+                Divider()
                 Button("Refresh") {
                     Task { try? await dbViewModel.loadObjects(connection: connection, database: database, schema: nil) }
                 }
@@ -457,6 +504,25 @@ private struct PostgresDatabaseNodeView: View {
                     try? await dbViewModel.loadSchemas(connection: connection, database: database)
                     let targetSchema = schemas.first(where: { $0 == "public" }) ?? schemas.first ?? "public"
                     dbViewModel.openObjectsTab(connection: connection, database: database, schema: targetSchema)
+                }
+            }
+            .contextMenu {
+                Button("Open Objects") {
+                    Task {
+                        try? await dbViewModel.loadSchemas(connection: connection, database: database)
+                        let targetSchema = schemas.first(where: { $0 == "public" }) ?? schemas.first ?? "public"
+                        dbViewModel.openObjectsTab(connection: connection, database: database, schema: targetSchema)
+                    }
+                }
+                Button("New Query in \(database)") {
+                    dbViewModel.openNewQuery(connection: connection, database: database)
+                }
+                Divider()
+                Button("Export Database…") {
+                    dbViewModel.openExportSheet(connection: connection, database: database)
+                }
+                Button("Import SQL / Dump…") {
+                    dbViewModel.openImportSheet(connection: connection, database: database)
                 }
             }
 
@@ -527,6 +593,10 @@ private struct PostgresSchemaNodeView: View {
                 Button("New Table…") {
                     dbViewModel.openTableDesigner(connection: connection, database: database, schema: schema, table: nil)
                 }
+                Divider()
+                Button("Export Schema…") {
+                    dbViewModel.openExportSheet(connection: connection, database: database, schema: schema)
+                }
             }
 
             if isExpanded {
@@ -589,6 +659,9 @@ private struct ObjectListSubtreeView: View {
                     if obj.kind == .table {
                         Button("Design Table") {
                             dbViewModel.openTableDesigner(connection: connection, database: database, schema: schema, table: obj.name)
+                        }
+                        Button("Export Table…") {
+                            dbViewModel.openExportSheet(connection: connection, database: database, schema: schema, tables: [obj.name])
                         }
                     }
                     Button("New Query") {

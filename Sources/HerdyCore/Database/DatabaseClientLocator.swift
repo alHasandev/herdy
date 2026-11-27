@@ -12,17 +12,53 @@ public enum DatabaseClientLocator {
         preferredVersion: String? = nil,
         paths: HerdyPaths = HerdyPaths()
     ) -> String? {
+        findMySQLFamilyTool("mysql", preferredVersion: preferredVersion, paths: paths)
+    }
+
+    public static func findMySQLDumpBinary(
+        preferredVersion: String? = nil,
+        paths: HerdyPaths = HerdyPaths()
+    ) -> String? {
+        findMySQLFamilyTool("mysqldump", preferredVersion: preferredVersion, paths: paths)
+    }
+
+    public static func findPsqlBinary(
+        preferredVersion: String? = nil,
+        paths: HerdyPaths = HerdyPaths()
+    ) -> String? {
+        findPostgreSQLFamilyTool("psql", preferredVersion: preferredVersion, paths: paths)
+    }
+
+    public static func findPgDumpBinary(
+        preferredVersion: String? = nil,
+        paths: HerdyPaths = HerdyPaths()
+    ) -> String? {
+        findPostgreSQLFamilyTool("pg_dump", preferredVersion: preferredVersion, paths: paths)
+    }
+
+    public static func findPgRestoreBinary(
+        preferredVersion: String? = nil,
+        paths: HerdyPaths = HerdyPaths()
+    ) -> String? {
+        findPostgreSQLFamilyTool("pg_restore", preferredVersion: preferredVersion, paths: paths)
+    }
+
+    private static func findMySQLFamilyTool(
+        _ toolName: String,
+        preferredVersion: String?,
+        paths: HerdyPaths
+    ) -> String? {
         let fm = FileManager.default
         var candidates: [String] = []
 
         let discovered = ServiceCatalog.discoverVersions(for: .mysql, paths: paths)
         if let preferredVersion, !preferredVersion.isEmpty {
             for ver in discovered where ver.version == preferredVersion {
-                candidates.append((ver.binDir as NSString).appendingPathComponent("mysql"))
+                candidates.append((ver.binDir as NSString).appendingPathComponent(toolName))
             }
         }
         for ver in discovered {
-            candidates.append((ver.binDir as NSString).appendingPathComponent("mysql"))
+            candidates.append((ver.binDir as NSString).appendingPathComponent(toolName))
         }
 
         let optRoots = ["/opt/homebrew/opt", "/usr/local/opt"]
@@ -30,28 +66,29 @@ public enum DatabaseClientLocator {
             if let entries = try? fm.contentsOfDirectory(atPath: root) {
                 for entry in entries.sorted().reversed()
                     where entry == "mysql" || entry.hasPrefix("mysql@") || entry == "mysql-client" || entry.hasPrefix("mysql-client@") {
-                    candidates.append((root as NSString).appendingPathComponent("\(entry)/bin/mysql"))
+                    candidates.append((root as NSString).appendingPathComponent("\(entry)/bin/\(toolName)"))
                 }
             }
         }
 
         candidates.append(contentsOf: [
-            "/opt/homebrew/bin/mysql",
-            "/usr/local/bin/mysql"
+            "/opt/homebrew/bin/\(toolName)",
+            "/usr/local/bin/\(toolName)"
         ])
 
         if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
             for dir in pathEnv.split(separator: ":") {
-                candidates.append((String(dir) as NSString).appendingPathComponent("mysql"))
+                candidates.append((String(dir) as NSString).appendingPathComponent(toolName))
             }
         }
 
         return candidates.first { fm.isExecutableFile(atPath: $0) }
     }
 
-    public static func findPsqlBinary(
-        preferredVersion: String? = nil,
-        paths: HerdyPaths = HerdyPaths()
+    private static func findPostgreSQLFamilyTool(
+        _ toolName: String,
+        preferredVersion: String?,
+        paths: HerdyPaths
     ) -> String? {
         let fm = FileManager.default
         var candidates: [String] = []
@@ -59,11 +96,11 @@ public enum DatabaseClientLocator {
         let discovered = ServiceCatalog.discoverVersions(for: .postgresql, paths: paths)
         if let preferredVersion, !preferredVersion.isEmpty {
             for ver in discovered where ver.version == preferredVersion {
-                candidates.append((ver.binDir as NSString).appendingPathComponent("psql"))
+                candidates.append((ver.binDir as NSString).appendingPathComponent(toolName))
             }
         }
         for ver in discovered {
-            candidates.append((ver.binDir as NSString).appendingPathComponent("psql"))
+            candidates.append((ver.binDir as NSString).appendingPathComponent(toolName))
         }
 
         let optRoots = ["/opt/homebrew/opt", "/usr/local/opt"]
@@ -71,19 +108,19 @@ public enum DatabaseClientLocator {
             if let entries = try? fm.contentsOfDirectory(atPath: root) {
                 for entry in entries.sorted().reversed()
                     where entry == "postgresql" || entry.hasPrefix("postgresql@") || entry == "libpq" {
-                    candidates.append((root as NSString).appendingPathComponent("\(entry)/bin/psql"))
+                    candidates.append((root as NSString).appendingPathComponent("\(entry)/bin/\(toolName)"))
                 }
             }
         }
 
         candidates.append(contentsOf: [
-            "/opt/homebrew/bin/psql",
-            "/usr/local/bin/psql"
+            "/opt/homebrew/bin/\(toolName)",
+            "/usr/local/bin/\(toolName)"
         ])
 
         if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
             for dir in pathEnv.split(separator: ":") {
-                candidates.append((String(dir) as NSString).appendingPathComponent("psql"))
+                candidates.append((String(dir) as NSString).appendingPathComponent(toolName))
             }
         }
 

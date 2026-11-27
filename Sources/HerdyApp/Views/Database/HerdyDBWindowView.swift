@@ -22,6 +22,14 @@ struct HerdyDBWindowView: View {
                         .font(.callout)
                         .lineLimit(2)
                     Spacer()
+                    if let connID = dbViewModel.selectedConnectionID,
+                       let det = dbViewModel.detectedService(for: connID) {
+                        Button("Configure Credentials…") {
+                            dbViewModel.prepareSaveDetectedConnection(det)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                    }
                     Button("Dismiss") {
                         dbViewModel.errorBanner = nil
                     }
@@ -82,11 +90,15 @@ struct HerdyDBWindowView: View {
             // Zone 5: Bottom Status Bar
             statusBar
         }
-        .sheet(isPresented: $dbViewModel.showConnectionSheet) {
+        .sheet(isPresented: $dbViewModel.showConnectionSheet, onDismiss: {
+            dbViewModel.prefillConnection = nil
+            dbViewModel.editingConnection = nil
+        }) {
             DBConnectionSheetView(
                 dbViewModel: dbViewModel,
                 appViewModel: appViewModel,
-                existing: dbViewModel.editingConnection
+                existing: dbViewModel.editingConnection,
+                prefill: dbViewModel.prefillConnection
             )
         }
         .sheet(item: $dbViewModel.createDatabaseConnection) { conn in
@@ -97,6 +109,12 @@ struct HerdyDBWindowView: View {
                     Task { await dbViewModel.createDatabase(connection: conn, name: name) }
                 }
             )
+        }
+        .sheet(item: $dbViewModel.exportRequest) { req in
+            DBExportSheetView(dbViewModel: dbViewModel, request: req)
+        }
+        .sheet(item: $dbViewModel.importRequest) { req in
+            DBImportSheetView(dbViewModel: dbViewModel, request: req)
         }
     }
 
@@ -124,6 +142,18 @@ struct HerdyDBWindowView: View {
                 dbViewModel.openConsole()
             }
             .help("Open Interactive Console (⌘⇧C)")
+
+            Divider().frame(height: 20)
+
+            ToolbarIconButton(title: "Export DB", systemImage: "square.and.arrow.up") {
+                dbViewModel.openExportSheet()
+            }
+            .help("Export Database to SQL / Dump")
+
+            ToolbarIconButton(title: "Import DB", systemImage: "square.and.arrow.down") {
+                dbViewModel.openImportSheet()
+            }
+            .help("Import SQL / Dump into Database")
 
             ToolbarIconButton(title: "Refresh", systemImage: "arrow.clockwise") {
                 dbViewModel.refreshActive()
@@ -314,9 +344,74 @@ struct HerdyDBWindowView: View {
                     .padding(.horizontal, 24)
                 }
 
+                if !dbViewModel.detectedLocalDatabases.isEmpty {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Detected Active Local Databases")
+                                .font(.headline)
+                            Spacer()
+                            Button {
+                                dbViewModel.appViewModel?.refreshDetectedLocalDatabases()
+                            } label: {
+                                Label("Scan", systemImage: "arrow.clockwise")
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 250), spacing: 12)], spacing: 12) {
+                            ForEach(dbViewModel.detectedLocalDatabases) { det in
+                                GroupBox {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack {
+                                            Image(systemName: det.engine.symbolName)
+                                                .foregroundStyle(engineColor(det.engine))
+                                            Text("\(det.engine.displayName) · \(det.source)")
+                                                .font(.headline)
+                                                .lineLimit(1)
+                                            Spacer()
+                                            Circle()
+                                                .fill(Color.mint)
+                                                .frame(width: 8, height: 8)
+                                        }
+                                        Text("\(det.host):\(det.port) · PID \(det.pid)")
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(.secondary)
+                                        if let dir = det.dataDirectory {
+                                            Text(dir)
+                                                .font(.caption2.monospaced())
+                                                .foregroundStyle(.secondary)
+                                                .lineLimit(1)
+                                        }
+                                        HStack {
+                                            Button("Connect") {
+                                                dbViewModel.openDetectedLocalDatabase(det)
+                                            }
+                                            .buttonStyle(.borderedProminent)
+                                            .controlSize(.small)
+
+                                            Button("Configure…") {
+                                                dbViewModel.prepareSaveDetectedConnection(det)
+                                            }
+                                            .buttonStyle(.bordered)
+                                            .controlSize(.small)
+                                            Spacer()
+                                        }
+                                    }
+                                    .padding(4)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: 780)
+                    .padding(.horizontal, 24)
+                }
+
                 HStack(spacing: 12) {
                     Button {
                         dbViewModel.editingConnection = nil
+                        dbViewModel.prefillConnection = nil
                         dbViewModel.showConnectionSheet = true
                     } label: {
                         Label("Add Custom Connection", systemImage: "plus")
