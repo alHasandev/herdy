@@ -76,6 +76,15 @@ public final class ProcessSupervisor {
         for (k, v) in site.env {
             env[k] = v
         }
+        if let port = site.port {
+            env["HERDY_UPSTREAM_PORT"] = String(port)
+        }
+        env["HERDY_SITE_DOMAIN"] = site.domain
+        if site.runtime == .vite,
+           env["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] == nil,
+           site.domain.range(of: #"^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$"#, options: .regularExpression) != nil {
+            env["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] = site.domain
+        }
         proc.environment = env
 
         let outPipe = Pipe()

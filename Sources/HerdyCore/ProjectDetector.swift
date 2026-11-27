@@ -308,9 +308,11 @@ public enum ProjectDetector {
 
         if allDeps["vite"] != nil || devScript.contains("vite") || exists("vite.config.ts") || exists("vite.config.js") {
             let extraSep = (runner == "npm" || runner == "bun") ? " --" : ""
+            let executable = runner == "npm" ? "npm exec --" : runner == "bun" ? "bunx" : "\(runner) exec"
+            let arguments = "--port \(port) --host 127.0.0.1 --strictPort"
             let cmd = hasDev
-                ? "\(runPrefix) dev\(extraSep) --port \(port) --host 127.0.0.1 --strictPort"
-                : "\(runner)x vite --port \(port) --host 127.0.0.1"
+                ? "\(runPrefix) dev\(extraSep) \(arguments)"
+                : "\(executable) vite \(arguments)"
             return InferredRuntime(runtime: .vite, documentRoot: ".", command: cmd)
         }
 

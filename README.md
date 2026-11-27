@@ -14,6 +14,12 @@ Native macOS desktop app (SwiftUI + Menu Bar) and CLI (`herdy`) for **zero-confi
 - **Coexistence Mode**: Detects port conflicts on `80/443` (e.g., if Laravel Herd is currently running) and lets you switch to `8080/8443` in one click.
 - **Per-Project `herdy.toml` Overrides**: Optional config file inside any project folder.
 
+## Quick Config untuk Vite
+
+Setelah memarkir proyek, buka detail site lalu pilih **Quick Config…** untuk meninjau perubahan. Jika dikonfirmasi, Herdy menambahkan `.herdy-vite.config.mjs` dan mengarahkan skrip `dev` di `package.json` ke file tersebut. Konfigurasi Vite yang sudah ada tetap dipakai. Saat server dijalankan melalui Herdy, Vite memakai port upstream Herdy, hanya mendengarkan di loopback, dan berhenti jika port itu sudah dipakai.
+
+Quick Config mengenali skrip Vite langsung (`vite`, `vite dev`, atau `vite serve`) serta satu paket Vite yang diteruskan melalui `bun --cwd <path> dev` dari skrip `bun run --parallel`. Untuk toolchain lain, Herdy menggunakan opsi port yang sudah didukung detektor atau **Command** dan **Upstream Port** di detail site.
+
 ## Quick Install (Idempotent — Skips Already Installed Tools)
 
 Jalankan installer berikut untuk memeriksa `caddy` dan `php-fpm` (hanya menginstall yang belum terpasang via Homebrew, lalu memasang `Herdy.app` dan CLI `herdy`):

@@ -188,6 +188,9 @@ private struct SiteDetailView: View {
     @State private var editedCommand: String = ""
     @State private var editedPort: String = ""
     @State private var loadedSiteID: String = ""
+    @State private var quickConfigPlan: ViteQuickConfig.Plan?
+    @State private var showQuickConfigConfirmation = false
+    @State private var quickConfigStatus: String?
 
     var body: some View {
         ScrollView {
@@ -306,12 +309,27 @@ private struct SiteDetailView: View {
                             }
 
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("Command")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                HStack {
+                                    Text("Command")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    Spacer()
+                                    if site.runtime.category == .javascript {
+                                        Button("Quick Config…") {
+                                            previewQuickConfig()
+                                        }
+                                        .controlSize(.small)
+                                        .help("Set up the detected Vite dev script to use Herdy's upstream port.")
+                                    }
+                                }
                                 TextField("e.g. bun run dev -- --port $PORT", text: $editedCommand)
                                     .textFieldStyle(.roundedBorder)
                                     .font(.callout.monospaced())
+                                if let quickConfigStatus {
+                                    Text(quickConfigStatus)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
 
                             HStack {
@@ -377,6 +395,17 @@ private struct SiteDetailView: View {
         }
         .onAppear { syncFields() }
         .onChange(of: site.id) { _, _ in syncFields() }
+        .alert("Apply Quick Config?", isPresented: $showQuickConfigConfirmation, presenting: quickConfigPlan) { plan in
+            Button("Apply") { applyQuickConfig(plan) }
+            Button("Cancel", role: .cancel) {}
+        } message: { plan in
+            Text("""
+            Update the dev script in \(plan.packagePath):
+            \(plan.originalCommand) → \(plan.configuredCommand)
+
+            Create \(plan.wrapperPath) to use Herdy's domain and upstream port when launched by Herdy.
+            """)
+        }
     }
 
     private var siteActionsMenu: some View {
@@ -430,6 +459,30 @@ private struct SiteDetailView: View {
             loadedSiteID = site.id
             editedCommand = site.command ?? ""
             editedPort = site.port.map(String.init) ?? ""
+            quickConfigStatus = nil
+        }
+    }
+
+    private func previewQuickConfig() {
+        viewModel.lastError = nil
+        do {
+            quickConfigPlan = try ViteQuickConfig.plan(projectPath: site.path)
+            showQuickConfigConfirmation = true
+        } catch {
+            viewModel.lastError = error.localizedDescription
+        }
+    }
+
+    private func applyQuickConfig(_ plan: ViteQuickConfig.Plan) {
+        viewModel.lastError = nil
+        do {
+            try plan.apply()
+            let running = viewModel.siteStates[site.id]?.isRunning == true
+            quickConfigStatus = running
+                ? "Quick Config applied. Restart the dev server to use it."
+                : "Quick Config applied. Start the dev server to use it."
+        } catch {
+            viewModel.lastError = error.localizedDescription
         }
     }
 }

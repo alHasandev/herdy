@@ -16,6 +16,55 @@ final class HerdyCoreTests: XCTestCase {
         }
     }
 
+    func testQuickConfigUpdatesOnlyTheVitePackageInABunMonorepo() throws {
+        let rootManifest = """
+        {"scripts":{"dev":"bun run --parallel dev:api dev:web","dev:api":"bun --env-file=../../.env --cwd apps/api dev","dev:web":"bun --cwd apps/web dev"}}
+        """
+        let webManifest = """
+        {
+          "scripts": { "dev": "vite dev", "build": "vite build" },
+          "metadata": { "dev": "vite dev" }
+        }
+        """
+        let viteConfig = "export default { plugins: [], server: { allowedHosts: ['existing.test'] } }"
+        try createFiles(in: tempRoot, files: [
+            "package.json": rootManifest,
+            "apps/web/package.json": webManifest,
+            "apps/web/vite.config.ts": viteConfig
+        ])
+
+        let plan = try ViteQuickConfig.plan(projectPath: tempRoot.path)
+        XCTAssertEqual(plan.packagePath, "apps/web/package.json")
+        XCTAssertEqual(plan.wrapperPath, "apps/web/.herdy-vite.config.mjs")
+        XCTAssertEqual(try String(contentsOf: tempRoot.appendingPathComponent(plan.packagePath), encoding: .utf8), webManifest)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempRoot.appendingPathComponent(plan.wrapperPath).path))
+
+        try plan.apply()
+
+        XCTAssertEqual(try String(contentsOf: tempRoot.appendingPathComponent("package.json"), encoding: .utf8), rootManifest)
+        XCTAssertEqual(try String(contentsOf: tempRoot.appendingPathComponent("apps/web/vite.config.ts"), encoding: .utf8), viteConfig)
+        let expected = webManifest.replacingOccurrences(
+            of: "\"vite dev\", \"build\"",
+            with: "\"vite dev --config .herdy-vite.config.mjs\", \"build\""
+        )
+        XCTAssertEqual(try String(contentsOf: tempRoot.appendingPathComponent(plan.packagePath), encoding: .utf8), expected)
+        let wrapper = try String(contentsOf: tempRoot.appendingPathComponent(plan.wrapperPath), encoding: .utf8)
+        XCTAssertTrue(wrapper.contains("import originalConfig from \"./vite.config.ts\""))
+        XCTAssertTrue(wrapper.contains("strictPort: true"))
+        XCTAssertThrowsError(try ViteQuickConfig.plan(projectPath: tempRoot.path))
+    }
+
+    func testQuickConfigLeavesEditsMadeAfterThePreviewIntact() throws {
+        try createFiles(in: tempRoot, files: ["package.json": #"{"scripts":{"dev":"vite"}}"#])
+        let plan = try ViteQuickConfig.plan(projectPath: tempRoot.path)
+        let updatedManifest = #"{"scripts":{"dev":"vite serve"}}"#
+        try updatedManifest.write(to: tempRoot.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+
+        XCTAssertThrowsError(try plan.apply())
+        XCTAssertEqual(try String(contentsOf: tempRoot.appendingPathComponent("package.json"), encoding: .utf8), updatedManifest)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: tempRoot.appendingPathComponent(plan.wrapperPath).path))
+    }
+
     func testProjectDetectorPolyglotStacks() throws {
         let projectsDir = tempRoot.appendingPathComponent("projects", isDirectory: true)
         try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)
