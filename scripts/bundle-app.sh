@@ -7,9 +7,9 @@ cd "$ROOT_DIR"
 HERDY_VERSION="${HERDY_VERSION:-0.1.0}"
 HERDY_SIGN_IDENTITY="${HERDY_SIGN_IDENTITY:--}"
 
-SWIFT_FLAGS=()
+set --
 if [[ "${HERDY_NO_SANDBOX:-0}" == "1" ]]; then
-    SWIFT_FLAGS+=(--disable-sandbox)
+    set -- --disable-sandbox
 fi
 
 APP_DIR="$ROOT_DIR/dist/Herdy.app"
@@ -18,9 +18,9 @@ mkdir -p "$APP_DIR/Contents/MacOS"
 mkdir -p "$APP_DIR/Contents/Resources"
 
 echo "Building release binaries (HerdyApp + herdy)..."
-swift build -c release "${SWIFT_FLAGS[@]}"
+swift build -c release "$@"
 
-BIN_DIR="$(swift build -c release "${SWIFT_FLAGS[@]}" --show-bin-path)"
+BIN_DIR="$(swift build -c release "$@" --show-bin-path)"
 cp "$BIN_DIR/HerdyApp" "$APP_DIR/Contents/MacOS/HerdyApp"
 cp "$BIN_DIR/herdy" "$APP_DIR/Contents/Resources/herdy"
 chmod +x "$APP_DIR/Contents/MacOS/HerdyApp" "$APP_DIR/Contents/Resources/herdy"
