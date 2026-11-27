@@ -16,76 +16,7 @@ struct DBQueryEditorView: View {
     var body: some View {
         VStack(spacing: 0) {
             // Query Editor Toolbar (Navicat QueryDesignViewController)
-            HStack(spacing: 8) {
-                Picker("Connection", selection: $state.selectedConnectionID) {
-                    ForEach(dbViewModel.allConnections.filter { $0.engine.isRelational }) { conn in
-                        Text(conn.name).tag(conn.id)
-                    }
-                }
-                .frame(width: 170)
-
-                if !availableDatabases.isEmpty {
-                    Picker("Database", selection: $state.selectedDatabase) {
-                        ForEach(availableDatabases, id: \.self) { db in
-                            Text(db).tag(db)
-                        }
-                    }
-                    .frame(width: 150)
-                }
-
-                Divider().frame(height: 18)
-
-                Button {
-                    Task { await dbViewModel.runQuery(tabID: tabID, selectedOnly: false, explain: false) }
-                } label: {
-                    Label(state.isRunning ? "Running…" : "Run", systemImage: "play.fill")
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(state.isRunning)
-                .keyboardShortcut(.return, modifiers: .command)
-
-                Button {
-                    Task { await dbViewModel.runQuery(tabID: tabID, selectedOnly: true, explain: false) }
-                } label: {
-                    Label("Run Selected", systemImage: "play.rectangle")
-                }
-                .disabled(state.isRunning || state.selectedSQLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-
-                Button {
-                    Task { await dbViewModel.runQuery(tabID: tabID, selectedOnly: false, explain: true) }
-                } label: {
-                    Label("Explain", systemImage: "wand.and.stars")
-                }
-                .disabled(state.isRunning)
-
-                Button {
-                    state.sqlText = SQLDialectHelper.formatSQL(state.sqlText)
-                } label: {
-                    Label("Beautify", systemImage: "text.alignleft")
-                }
-
-                Spacer()
-
-                Button {
-                    showHistoryPopover.toggle()
-                } label: {
-                    Label("History", systemImage: "clock.arrow.circlepath")
-                }
-                .popover(isPresented: $showHistoryPopover) {
-                    historyPopover
-                }
-
-                Picker("Layout", selection: $state.resultLayout) {
-                    ForEach(QueryResultLayout.allCases) { layout in
-                        Text(layout.rawValue).tag(layout)
-                    }
-                }
-                .frame(width: 115)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            queryToolbar
 
             Divider()
 
@@ -94,20 +25,206 @@ struct DBQueryEditorView: View {
             case .bottom:
                 VSplitView {
                     SQLCodeEditorView(text: $state.sqlText, selectedText: $state.selectedSQLText)
-                        .frame(minHeight: 160)
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 140)
                     resultsSection
-                        .frame(minHeight: 160)
+                        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 140)
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             case .right:
                 HSplitView {
                     SQLCodeEditorView(text: $state.sqlText, selectedText: $state.selectedSQLText)
-                        .frame(minWidth: 260)
+                        .frame(minWidth: 160, maxWidth: .infinity, maxHeight: .infinity)
                     resultsSection
-                        .frame(minWidth: 280)
+                        .frame(minWidth: 180, maxWidth: .infinity, maxHeight: .infinity)
                 }
+                .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
             case .full:
                 resultsSection
             }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity)
+        .clipped()
+    }
+
+    private var queryToolbar: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                connectionPicker(compact: false)
+                databasePicker(compact: false)
+                Divider().frame(height: 18)
+                runButton
+                runSelectedButton(compact: false)
+                explainButton(compact: false)
+                beautifyButton(compact: false)
+                Spacer(minLength: 8)
+                historyButton(compact: false)
+                layoutPicker(compact: false)
+            }
+
+            HStack(spacing: 6) {
+                connectionPicker(compact: true)
+                databasePicker(compact: true)
+                Divider().frame(height: 18)
+                runButton
+                runSelectedButton(compact: true)
+                explainButton(compact: true)
+                beautifyButton(compact: true)
+                Spacer(minLength: 6)
+                historyButton(compact: true)
+                layoutPicker(compact: true)
+            }
+
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    connectionPicker(compact: true)
+                    databasePicker(compact: true)
+                    Divider().frame(height: 18)
+                    runButton
+                    runSelectedButton(compact: true)
+                    explainButton(compact: true)
+                    beautifyButton(compact: true)
+                    historyButton(compact: true)
+                    layoutPicker(compact: true)
+                }
+            }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.small)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func connectionPicker(compact: Bool) -> some View {
+        let picker = Picker("Connection", selection: $state.selectedConnectionID) {
+            ForEach(dbViewModel.allConnections.filter { $0.engine.isRelational }) { conn in
+                Text(conn.name).tag(conn.id)
+            }
+        }
+        if compact {
+            picker
+                .labelsHidden()
+                .frame(width: 130)
+                .help("Connection")
+        } else {
+            picker
+                .frame(width: 170)
+        }
+    }
+
+    @ViewBuilder
+    private func databasePicker(compact: Bool) -> some View {
+        if !availableDatabases.isEmpty {
+            let picker = Picker("Database", selection: $state.selectedDatabase) {
+                ForEach(availableDatabases, id: \.self) { db in
+                    Text(db).tag(db)
+                }
+            }
+            if compact {
+                picker
+                    .labelsHidden()
+                    .frame(width: 120)
+                    .help("Database")
+            } else {
+                picker
+                    .frame(width: 150)
+            }
+        }
+    }
+
+    private var runButton: some View {
+        Button {
+            Task { await dbViewModel.runQuery(tabID: tabID, selectedOnly: false, explain: false) }
+        } label: {
+            Label(state.isRunning ? "Running…" : "Run", systemImage: "play.fill")
+        }
+        .buttonStyle(.borderedProminent)
+        .disabled(state.isRunning)
+        .keyboardShortcut(.return, modifiers: .command)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    @ViewBuilder
+    private func runSelectedButton(compact: Bool) -> some View {
+        let btn = Button {
+            Task { await dbViewModel.runQuery(tabID: tabID, selectedOnly: true, explain: false) }
+        } label: {
+            Label("Run Selected", systemImage: "play.rectangle")
+        }
+        .disabled(state.isRunning || state.selectedSQLText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        .fixedSize(horizontal: true, vertical: false)
+        if compact {
+            btn.labelStyle(.iconOnly).help("Run Selected")
+        } else {
+            btn
+        }
+    }
+
+    @ViewBuilder
+    private func explainButton(compact: Bool) -> some View {
+        let btn = Button {
+            Task { await dbViewModel.runQuery(tabID: tabID, selectedOnly: false, explain: true) }
+        } label: {
+            Label("Explain", systemImage: "wand.and.stars")
+        }
+        .disabled(state.isRunning)
+        .fixedSize(horizontal: true, vertical: false)
+        if compact {
+            btn.labelStyle(.iconOnly).help("Explain")
+        } else {
+            btn
+        }
+    }
+
+    @ViewBuilder
+    private func beautifyButton(compact: Bool) -> some View {
+        let btn = Button {
+            state.sqlText = SQLDialectHelper.formatSQL(state.sqlText)
+        } label: {
+            Label("Beautify", systemImage: "text.alignleft")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        if compact {
+            btn.labelStyle(.iconOnly).help("Beautify")
+        } else {
+            btn
+        }
+    }
+
+    @ViewBuilder
+    private func historyButton(compact: Bool) -> some View {
+        let btn = Button {
+            showHistoryPopover.toggle()
+        } label: {
+            Label("History", systemImage: "clock.arrow.circlepath")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .popover(isPresented: $showHistoryPopover) {
+            historyPopover
+        }
+        if compact {
+            btn.labelStyle(.iconOnly).help("Query History")
+        } else {
+            btn
+        }
+    }
+
+    @ViewBuilder
+    private func layoutPicker(compact: Bool) -> some View {
+        let picker = Picker("Layout", selection: $state.resultLayout) {
+            ForEach(QueryResultLayout.allCases) { layout in
+                Text(layout.rawValue).tag(layout)
+            }
+        }
+        if compact {
+            picker
+                .labelsHidden()
+                .frame(width: 95)
+                .help("Result Layout")
+        } else {
+            picker
+                .frame(width: 115)
         }
     }
 
@@ -115,69 +232,76 @@ struct DBQueryEditorView: View {
         VStack(spacing: 0) {
             // Subtab Bar: Result 1..N (pinnable) + Messages + Explain
             HStack(spacing: 6) {
-                ForEach(state.resultTabs) { resTab in
-                    let isSelected = state.activeBottomSubtab == 0 && (state.activeResultID == resTab.id || (state.activeResultID == nil && state.resultTabs.first?.id == resTab.id))
-                    HStack(spacing: 4) {
-                        Button {
-                            if let idx = state.resultTabs.firstIndex(where: { $0.id == resTab.id }) {
-                                state.resultTabs[idx].isPinned.toggle()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(state.resultTabs) { resTab in
+                            let isSelected = state.activeBottomSubtab == 0 && (state.activeResultID == resTab.id || (state.activeResultID == nil && state.resultTabs.first?.id == resTab.id))
+                            HStack(spacing: 4) {
+                                Button {
+                                    if let idx = state.resultTabs.firstIndex(where: { $0.id == resTab.id }) {
+                                        state.resultTabs[idx].isPinned.toggle()
+                                    }
+                                } label: {
+                                    Image(systemName: resTab.isPinned ? "pin.fill" : "pin")
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(resTab.isPinned ? .orange : .secondary)
+                                }
+                                .buttonStyle(.plain)
+
+                                Text(resTab.title)
+                                    .font(.caption.weight(isSelected ? .semibold : .regular))
                             }
-                        } label: {
-                            Image(systemName: resTab.isPinned ? "pin.fill" : "pin")
-                                .font(.system(size: 9))
-                                .foregroundStyle(resTab.isPinned ? .orange : .secondary)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(isSelected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08))
+                            .clipShape(RoundedRectangle(cornerRadius: 5))
+                            .onTapGesture {
+                                state.activeResultID = resTab.id
+                                state.activeBottomSubtab = 0
+                            }
                         }
-                        .buttonStyle(.plain)
 
-                        Text(resTab.title)
-                            .font(.caption.weight(isSelected ? .semibold : .regular))
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(isSelected ? Color.accentColor.opacity(0.16) : Color.secondary.opacity(0.08))
-                    .clipShape(RoundedRectangle(cornerRadius: 5))
-                    .onTapGesture {
-                        state.activeResultID = resTab.id
-                        state.activeBottomSubtab = 0
+                        Button("Messages (\(state.messages.count))") {
+                            state.activeBottomSubtab = 1
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .tint(state.activeBottomSubtab == 1 ? .accentColor : nil)
+
+                        if state.explainResult != nil {
+                            Button("Explain") {
+                                state.activeBottomSubtab = 2
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .tint(state.activeBottomSubtab == 2 ? .accentColor : nil)
+                        }
                     }
                 }
-
-                Button("Messages (\(state.messages.count))") {
-                    state.activeBottomSubtab = 1
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.mini)
-                .tint(state.activeBottomSubtab == 1 ? .accentColor : nil)
-
-                if state.explainResult != nil {
-                    Button("Explain") {
-                        state.activeBottomSubtab = 2
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .tint(state.activeBottomSubtab == 2 ? .accentColor : nil)
-                }
-
-                Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
 
                 if state.activeBottomSubtab == 0, let activeRes = currentResultTab?.result {
-                    Text("\(activeRes.rows.count) rows · \(String(format: "%.1f", activeRes.durationMs)) ms")
-                        .font(.caption2.monospaced())
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        Text("\(activeRes.rows.count) rows · \(String(format: "%.1f", activeRes.durationMs)) ms")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
 
-                    Menu("Export") {
-                        Button("Copy CSV") {
-                            dbViewModel.appViewModel?.copyToClipboard(
-                                SQLDialectHelper.buildExportCSV(columns: activeRes.columns, rows: activeRes.rows)
-                            )
+                        Menu("Export") {
+                            Button("Copy CSV") {
+                                dbViewModel.appViewModel?.copyToClipboard(
+                                    SQLDialectHelper.buildExportCSV(columns: activeRes.columns, rows: activeRes.rows)
+                                )
+                            }
+                            Button("Copy JSON") {
+                                dbViewModel.appViewModel?.copyToClipboard(
+                                    SQLDialectHelper.buildExportJSON(columns: activeRes.columns, rows: activeRes.rows)
+                                )
+                            }
                         }
-                        Button("Copy JSON") {
-                            dbViewModel.appViewModel?.copyToClipboard(
-                                SQLDialectHelper.buildExportJSON(columns: activeRes.columns, rows: activeRes.rows)
-                            )
-                        }
+                        .controlSize(.mini)
                     }
-                    .controlSize(.mini)
+                    .fixedSize(horizontal: true, vertical: false)
                 }
             }
             .padding(.horizontal, 10)
@@ -210,6 +334,7 @@ struct DBQueryEditorView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .frame(minWidth: 0, maxWidth: .infinity)
     }
 
     private var currentResultTab: QueryResultTabItem? {
@@ -323,13 +448,21 @@ struct SQLCodeEditorView: NSViewRepresentable {
     }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
+        let scrollView = NSTextView.scrollableTextView()
         scrollView.hasVerticalScroller = true
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.borderType = .noBorder
 
-        let textView = NSTextView()
+        let textView: NSTextView
+        if let docTextView = scrollView.documentView as? NSTextView {
+            textView = docTextView
+        } else {
+            let fallbackTextView = NSTextView()
+            scrollView.documentView = fallbackTextView
+            textView = fallbackTextView
+        }
+
         textView.isEditable = true
         textView.isSelectable = true
         textView.allowsUndo = true
@@ -341,16 +474,22 @@ struct SQLCodeEditorView: NSViewRepresentable {
         textView.isAutomaticSpellingCorrectionEnabled = false
         textView.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.autoresizingMask = [.width]
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(width: scrollView.contentSize.width, height: CGFloat.greatestFiniteMagnitude)
         textView.delegate = context.coordinator
 
-        scrollView.documentView = textView
         textView.string = text
         context.coordinator.applyHighlighting(to: textView)
         return scrollView
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
         guard let textView = scrollView.documentView as? NSTextView else { return }
         if textView.string != text {
             let selected = textView.selectedRange()

@@ -73,14 +73,17 @@ struct HerdyDBWindowView: View {
                 if dbViewModel.showNavigationPane {
                     DBNavigationSidebarView(dbViewModel: dbViewModel)
                         .frame(minWidth: 230, idealWidth: 265, maxWidth: 340)
+                        .clipped()
                 }
 
                 centerWorkspace
                     .frame(minWidth: 460, maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
 
                 if dbViewModel.showInspectorPane {
                     DBInspectorPaneView(dbViewModel: dbViewModel)
                         .frame(minWidth: 240, idealWidth: 290, maxWidth: 380)
+                        .clipped()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -122,45 +125,48 @@ struct HerdyDBWindowView: View {
 
     private var mainToolbar: some View {
         HStack(spacing: 8) {
-            ToolbarIconButton(title: "New Connection", systemImage: "plus.circle") {
-                dbViewModel.editingConnection = nil
-                dbViewModel.showConnectionSheet = true
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    ToolbarIconButton(title: "New Connection", systemImage: "plus.circle") {
+                        dbViewModel.editingConnection = nil
+                        dbViewModel.showConnectionSheet = true
+                    }
+
+                    Divider().frame(height: 20)
+
+                    ToolbarIconButton(title: "New Query", systemImage: "doc.text.magnifyingglass") {
+                        dbViewModel.openNewQuery()
+                    }
+                    .help("New SQL Query (⌘Y)")
+
+                    ToolbarIconButton(title: "New Table", systemImage: "tablecells.badge.ellipsis") {
+                        dbViewModel.openCreateTableForCurrentContext()
+                    }
+
+                    ToolbarIconButton(title: "Console", systemImage: "terminal") {
+                        dbViewModel.openConsole()
+                    }
+                    .help("Open Interactive Console (⌘⇧C)")
+
+                    Divider().frame(height: 20)
+
+                    ToolbarIconButton(title: "Export DB", systemImage: "square.and.arrow.up") {
+                        dbViewModel.openExportSheet()
+                    }
+                    .help("Export Database to SQL / Dump")
+
+                    ToolbarIconButton(title: "Import DB", systemImage: "square.and.arrow.down") {
+                        dbViewModel.openImportSheet()
+                    }
+                    .help("Import SQL / Dump into Database")
+
+                    ToolbarIconButton(title: "Refresh", systemImage: "arrow.clockwise") {
+                        dbViewModel.refreshActive()
+                    }
+                    .help("Refresh Active View (⌘R)")
+                }
             }
-
-            Divider().frame(height: 20)
-
-            ToolbarIconButton(title: "New Query", systemImage: "doc.text.magnifyingglass") {
-                dbViewModel.openNewQuery()
-            }
-            .help("New SQL Query (⌘Y)")
-
-            ToolbarIconButton(title: "New Table", systemImage: "tablecells.badge.ellipsis") {
-                dbViewModel.openCreateTableForCurrentContext()
-            }
-
-            ToolbarIconButton(title: "Console", systemImage: "terminal") {
-                dbViewModel.openConsole()
-            }
-            .help("Open Interactive Console (⌘⇧C)")
-
-            Divider().frame(height: 20)
-
-            ToolbarIconButton(title: "Export DB", systemImage: "square.and.arrow.up") {
-                dbViewModel.openExportSheet()
-            }
-            .help("Export Database to SQL / Dump")
-
-            ToolbarIconButton(title: "Import DB", systemImage: "square.and.arrow.down") {
-                dbViewModel.openImportSheet()
-            }
-            .help("Import SQL / Dump into Database")
-
-            ToolbarIconButton(title: "Refresh", systemImage: "arrow.clockwise") {
-                dbViewModel.refreshActive()
-            }
-            .help("Refresh Active View (⌘R)")
-
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 4) {
                 Button {
@@ -183,6 +189,7 @@ struct HerdyDBWindowView: View {
                 .controlSize(.small)
                 .help("Toggle Information Pane (⌘2)")
             }
+            .fixedSize(horizontal: true, vertical: false)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -214,7 +221,8 @@ struct HerdyDBWindowView: View {
 
             if let tab = dbViewModel.activeTab {
                 activeTabView(for: tab)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(minWidth: 0, maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .clipped()
             } else {
                 welcomeView
             }
