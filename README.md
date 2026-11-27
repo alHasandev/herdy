@@ -67,6 +67,18 @@ swift run HerdyApp
 open dist/Herdy.app
 ```
 
+## Quick Update dari GitHub
+
+Jika Herdy dijalankan dari `dist/Herdy.app` di checkout ini, gunakan:
+
+```bash
+./scripts/quick-update.sh
+```
+
+Skrip mengambil commit terbaru dari branch default remote Git `origin` dan membangun bundle di direktori sementara dengan toolchain Swift lokal. Perubahan yang belum di-push tetap ada di checkout dan baru masuk ke bundle setelah tersedia di branch tersebut.
+
+Setelah build lolos verifikasi tanda tangan, skrip menutup Herdy dan servisnya, menyimpan bundle lama di `dist/herdy-backup.*/`, lalu membuka bundle baru. Jika bundle baru gagal dibuka, skrip mencoba memulihkan bundle sebelumnya. Konfigurasi dan data servis tetap tersimpan di lokasi Herdy yang sama. Klik **Start Services** setelah Herdy terbuka untuk menyalakan kembali layanan lokal.
+
 ## Build `.dmg` for Distribution (Other Macs)
 
 Untuk membuat file `.dmg` yang bisa dipindahkan dan di-install di Mac lain:
