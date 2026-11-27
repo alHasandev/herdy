@@ -782,15 +782,18 @@ final class HerdyCoreTests: XCTestCase {
           "assets": [
             {
               "name": "Herdy-0.1.0.dmg",
+              "url": "https://api.github.com/repos/alHasandev/herdy/releases/assets/101",
               "browser_download_url": "https://github.com/alHasandev/herdy/releases/download/v0.1.0-build.10/Herdy-0.1.0.dmg",
               "digest": "sha256:\(shaHex)"
             },
             {
               "name": "Herdy-0.1.0.dmg.sha256",
+              "url": "https://api.github.com/repos/alHasandev/herdy/releases/assets/102",
               "browser_download_url": "https://github.com/alHasandev/herdy/releases/download/v0.1.0-build.10/Herdy-0.1.0.dmg.sha256"
             },
             {
               "name": "herdy-release.json",
+              "url": "https://api.github.com/repos/alHasandev/herdy/releases/assets/103",
               "browser_download_url": "https://github.com/alHasandev/herdy/releases/download/v0.1.0-build.10/herdy-release.json"
             }
           ]
@@ -800,6 +803,7 @@ final class HerdyCoreTests: XCTestCase {
         let parsed = try ReleaseFeedParser.parseGitHubReleaseJSON(Data(releaseJSON.utf8))
         XCTAssertEqual(parsed.tagName, "v0.1.0-build.10")
         XCTAssertNotNil(parsed.manifestAssetURL)
+        XCTAssertEqual(parsed.manifestAssetAPIURL?.absoluteString, "https://api.github.com/repos/alHasandev/herdy/releases/assets/103")
 
         let manifestIntBuild = """
         {
@@ -817,6 +821,8 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertEqual(resolvedFromInt.commit, "1234567890abcdef1234567890abcdef12345678")
         XCTAssertEqual(resolvedFromInt.arch, "arm64")
         XCTAssertEqual(resolvedFromInt.sha256, shaHex)
+        XCTAssertEqual(resolvedFromInt.downloadAPIURL?.absoluteString, "https://api.github.com/repos/alHasandev/herdy/releases/assets/101")
+        XCTAssertEqual(resolvedFromInt.checksumAPIURL?.absoluteString, "https://api.github.com/repos/alHasandev/herdy/releases/assets/102")
         XCTAssertEqual(resolvedFromInt.label, "0.1.0 (build 10)")
 
         let manifestStringBuild = """
@@ -834,6 +840,8 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertEqual(fallback.version, "0.1.0")
         XCTAssertEqual(fallback.buildNumber, 10)
         XCTAssertEqual(fallback.sha256, shaHex)
+        XCTAssertEqual(fallback.downloadAPIURL?.absoluteString, "https://api.github.com/repos/alHasandev/herdy/releases/assets/101")
+        XCTAssertEqual(fallback.checksumAPIURL?.absoluteString, "https://api.github.com/repos/alHasandev/herdy/releases/assets/102")
         XCTAssertNotNil(fallback.checksumURL)
     }
 
@@ -911,6 +919,43 @@ final class HerdyCoreTests: XCTestCase {
             try ReleaseChecksum.sha256Hex(ofFileAt: multiChunkURL),
             try ReleaseChecksum.sha256Hex(ofFileAt: multiChunkURL)
         )
+    }
+
+    func testGitHubReleaseClientAuthTokenAndAssetRequests() throws {
+        XCTAssertEqual(
+            GitHubReleaseClient.resolveAuthToken(environment: [
+                "HERDY_GITHUB_TOKEN": " herdy-tok ",
+                "GH_TOKEN": "gh-tok",
+                "GITHUB_TOKEN": "github-tok"
+            ]),
+            "herdy-tok"
+        )
+        XCTAssertEqual(
+            GitHubReleaseClient.resolveAuthToken(environment: [
+                "HERDY_GITHUB_TOKEN": "   ",
+                "GH_TOKEN": "gh-tok",
+                "GITHUB_TOKEN": "github-tok"
+            ]),
+            "gh-tok"
+        )
+        XCTAssertEqual(
+            GitHubReleaseClient.resolveAuthToken(environment: [
+                "GITHUB_TOKEN": "github-tok"
+            ]),
+            "github-tok"
+        )
+
+        let downloadURL = URL(string: "https://github.com/alHasandev/herdy/releases/download/v0.1.0-build.10/Herdy-0.1.0.dmg")!
+        let apiURL = URL(string: "https://api.github.com/repos/alHasandev/herdy/releases/assets/101")!
+
+        let authed = try GitHubReleaseClient.makeAssetRequest(downloadURL: downloadURL, apiURL: apiURL, token: "secret-token")
+        XCTAssertEqual(authed.url, apiURL)
+        XCTAssertEqual(authed.value(forHTTPHeaderField: "Accept"), "application/octet-stream")
+        XCTAssertEqual(authed.value(forHTTPHeaderField: "Authorization"), "Bearer secret-token")
+
+        let unauthed = try GitHubReleaseClient.makeAssetRequest(downloadURL: downloadURL, apiURL: apiURL, token: nil)
+        XCTAssertEqual(unauthed.url, downloadURL)
+        XCTAssertNil(unauthed.value(forHTTPHeaderField: "Authorization"))
     }
 
     private func createFiles(in dir: URL, files: [String: String]) throws {

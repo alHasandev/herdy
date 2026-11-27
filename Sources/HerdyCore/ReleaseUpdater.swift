@@ -79,7 +79,9 @@ public struct ReleaseBuild: Equatable, Sendable {
     public let arch: String?
     public let assetName: String
     public let downloadURL: URL
+    public let downloadAPIURL: URL?
     public let checksumURL: URL?
+    public let checksumAPIURL: URL?
     public let sha256: String?
     public let releasePageURL: URL?
 
@@ -91,7 +93,9 @@ public struct ReleaseBuild: Equatable, Sendable {
         arch: String?,
         assetName: String,
         downloadURL: URL,
+        downloadAPIURL: URL? = nil,
         checksumURL: URL?,
+        checksumAPIURL: URL? = nil,
         sha256: String?,
         releasePageURL: URL?
     ) {
@@ -102,7 +106,9 @@ public struct ReleaseBuild: Equatable, Sendable {
         self.arch = arch
         self.assetName = assetName
         self.downloadURL = downloadURL
+        self.downloadAPIURL = downloadAPIURL
         self.checksumURL = checksumURL
+        self.checksumAPIURL = checksumAPIURL
         self.sha256 = sha256
         self.releasePageURL = releasePageURL
     }
@@ -127,9 +133,9 @@ public enum ReleaseUpdateError: LocalizedError, Equatable, Sendable {
         case .invalidRepository(let value):
             return "Invalid GitHub repository identifier: \(value)"
         case .noPublishedReleases(let repo):
-            return "No published GitHub Releases found for \(repo) yet."
+            return "No published GitHub Releases found for \(repo) (if this repository is private, run 'gh auth login')."
         case .rateLimited:
-            return "GitHub API rate limit exceeded. Please try again later."
+            return "GitHub API rate limit exceeded. Please try again later or sign in via 'gh auth login'."
         case .httpError(let status, let message):
             return message.isEmpty ? "GitHub API returned HTTP \(status)." : "GitHub API error (\(status)): \(message)"
         case .invalidReleaseData(let reason):
@@ -219,11 +225,13 @@ public enum ReleaseFeedParser {
     public struct Asset: Equatable, Sendable {
         public let name: String
         public let downloadURL: URL
+        public let apiURL: URL?
         public let sha256Digest: String?
 
-        public init(name: String, downloadURL: URL, sha256Digest: String? = nil) {
+        public init(name: String, downloadURL: URL, apiURL: URL? = nil, sha256Digest: String? = nil) {
             self.name = name
             self.downloadURL = downloadURL
+            self.apiURL = apiURL
             self.sha256Digest = sha256Digest
         }
     }
@@ -233,12 +241,20 @@ public enum ReleaseFeedParser {
         public let htmlURL: URL?
         public let assets: [Asset]
         public let manifestAssetURL: URL?
+        public let manifestAssetAPIURL: URL?
 
-        public init(tagName: String, htmlURL: URL?, assets: [Asset], manifestAssetURL: URL?) {
+        public init(
+            tagName: String,
+            htmlURL: URL?,
+            assets: [Asset],
+            manifestAssetURL: URL?,
+            manifestAssetAPIURL: URL? = nil
+        ) {
             self.tagName = tagName
             self.htmlURL = htmlURL
             self.assets = assets
             self.manifestAssetURL = manifestAssetURL
+            self.manifestAssetAPIURL = manifestAssetAPIURL
         }
     }
 
@@ -259,11 +275,13 @@ public enum ReleaseFeedParser {
     private struct RawAsset: Decodable {
         let name: String
         let browserDownloadURL: String
+        let url: String?
         let digest: String?
 
         enum CodingKeys: String, CodingKey {
             case name
             case browserDownloadURL = "browser_download_url"
+            case url
             case digest
         }
     }
@@ -343,16 +361,25 @@ public enum ReleaseFeedParser {
 
         var parsedAssets: [Asset] = []
         var manifestURL: URL?
+        var manifestAPIURL: URL?
 
         for item in raw.assets {
-            guard let url = URL(string: item.browserDownloadURL), isAllowedDownloadURL(url) else {
+            guard let downloadURL = URL(string: item.browserDownloadURL), isAllowedDownloadURL(downloadURL) else {
                 throw ReleaseUpdateError.invalidReleaseData("Asset \(item.name) uses a disallowed URL.")
             }
+            var apiURL: URL?
+            if let rawAPI = item.url?.trimmingCharacters(in: .whitespacesAndNewlines), !rawAPI.isEmpty {
+                guard let parsedAPI = URL(string: rawAPI), isAllowedDownloadURL(parsedAPI) else {
+                    throw ReleaseUpdateError.invalidReleaseData("Asset \(item.name) uses a disallowed API URL.")
+                }
+                apiURL = parsedAPI
+            }
             let digest = parseAPIDigest(item.digest)
-            let asset = Asset(name: item.name, downloadURL: url, sha256Digest: digest)
+            let asset = Asset(name: item.name, downloadURL: downloadURL, apiURL: apiURL, sha256Digest: digest)
             parsedAssets.append(asset)
             if item.name == "herdy-release.json" {
-                manifestURL = url
+                manifestURL = downloadURL
+                manifestAPIURL = apiURL
             }
         }
 
@@ -360,7 +387,8 @@ public enum ReleaseFeedParser {
             tagName: tagName,
             htmlURL: htmlURL,
             assets: parsedAssets,
-            manifestAssetURL: manifestURL
+            manifestAssetURL: manifestURL,
+            manifestAssetAPIURL: manifestAPIURL
         )
     }
 
@@ -409,7 +437,9 @@ public enum ReleaseFeedParser {
                 arch: manifest.arch?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
                 assetName: matchedAsset.name,
                 downloadURL: matchedAsset.downloadURL,
+                downloadAPIURL: matchedAsset.apiURL,
                 checksumURL: checksumAsset?.downloadURL,
+                checksumAPIURL: checksumAsset?.apiURL,
                 sha256: resolvedSHA,
                 releasePageURL: release.htmlURL
             )
@@ -434,7 +464,9 @@ public enum ReleaseFeedParser {
             arch: nil,
             assetName: dmgAsset.name,
             downloadURL: dmgAsset.downloadURL,
+            downloadAPIURL: dmgAsset.apiURL,
             checksumURL: checksumAsset?.downloadURL,
+            checksumAPIURL: checksumAsset?.apiURL,
             sha256: dmgAsset.sha256Digest,
             releasePageURL: release.htmlURL
         )
@@ -516,8 +548,93 @@ public enum ReleaseChecksum {
     }
 }
 
+private final class GitHubRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        guard let url = request.url, ReleaseFeedParser.isAllowedDownloadURL(url) else {
+            completionHandler(nil)
+            return
+        }
+        var nextRequest = request
+        if url.host?.lowercased() != "api.github.com" {
+            nextRequest.setValue(nil, forHTTPHeaderField: "Authorization")
+        }
+        completionHandler(nextRequest)
+    }
+}
+
 public enum GitHubReleaseClient {
-    public static func fetchLatestRelease(repository: String, session: URLSession = .shared) async throws -> ReleaseBuild {
+    public static func resolveAuthToken(environment: [String: String] = ProcessInfo.processInfo.environment) -> String? {
+        for key in ["HERDY_GITHUB_TOKEN", "GH_TOKEN", "GITHUB_TOKEN"] {
+            if let value = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty {
+                return value
+            }
+        }
+
+        let candidates = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/usr/bin/gh"]
+        for path in candidates where FileManager.default.isExecutableFile(atPath: path) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: path)
+            process.arguments = ["auth", "token"]
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = FileHandle.nullDevice
+            process.standardInput = FileHandle.nullDevice
+            do {
+                try process.run()
+                let data = pipe.fileHandleForReading.readDataToEndOfFile()
+                process.waitUntilExit()
+                if process.terminationStatus == 0 {
+                    let token = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !token.isEmpty {
+                        return token
+                    }
+                }
+            } catch {
+                continue
+            }
+        }
+        return nil
+    }
+
+    public static func makeAssetRequest(
+        downloadURL: URL,
+        apiURL: URL?,
+        token: String?,
+        timeout: TimeInterval = 20
+    ) throws -> URLRequest {
+        let trimmedToken = token?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let trimmedToken, !trimmedToken.isEmpty, let apiURL {
+            guard ReleaseFeedParser.isAllowedDownloadURL(apiURL) else {
+                throw ReleaseUpdateError.invalidReleaseData("Asset API URL is not on an allowed GitHub host.")
+            }
+            var request = URLRequest(url: apiURL)
+            request.timeoutInterval = timeout
+            request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
+            request.setValue("Bearer \(trimmedToken)", forHTTPHeaderField: "Authorization")
+            request.setValue("Herdy", forHTTPHeaderField: "User-Agent")
+            return request
+        }
+
+        guard ReleaseFeedParser.isAllowedDownloadURL(downloadURL) else {
+            throw ReleaseUpdateError.invalidReleaseData("Asset URL is not on an allowed GitHub host.")
+        }
+        var request = URLRequest(url: downloadURL)
+        request.timeoutInterval = timeout
+        request.setValue("Herdy", forHTTPHeaderField: "User-Agent")
+        return request
+    }
+
+    public static func fetchLatestRelease(
+        repository: String,
+        token: String? = GitHubReleaseClient.resolveAuthToken(),
+        session: URLSession? = nil
+    ) async throws -> ReleaseBuild {
         guard let slug = ReleaseRepository.parse(repository) else {
             throw ReleaseUpdateError.invalidRepository(repository)
         }
@@ -525,7 +642,19 @@ public enum GitHubReleaseClient {
             throw ReleaseUpdateError.invalidRepository(repository)
         }
 
-        let (data, response) = try await fetchData(from: apiURL, accept: "application/vnd.github+json", session: session)
+        let ownedSession = session == nil ? makeEphemeralSession() : nil
+        defer { ownedSession?.finishTasksAndInvalidate() }
+        let activeSession = session ?? ownedSession!
+
+        var request = URLRequest(url: apiURL)
+        request.timeoutInterval = 20
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("Herdy", forHTTPHeaderField: "User-Agent")
+        if let token = token?.trimmingCharacters(in: .whitespacesAndNewlines), !token.isEmpty {
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        }
+
+        let (data, response) = try await performDataRequest(request, session: activeSession)
         if response.statusCode == 404 {
             throw ReleaseUpdateError.noPublishedReleases(slug)
         }
@@ -534,7 +663,13 @@ public enum GitHubReleaseClient {
         let parsed = try ReleaseFeedParser.parseGitHubReleaseJSON(data)
         let manifestData: Data?
         if let manifestURL = parsed.manifestAssetURL {
-            let (rawManifest, manifestResp) = try await fetchData(from: manifestURL, accept: "application/json", session: session)
+            let manifestRequest = try makeAssetRequest(
+                downloadURL: manifestURL,
+                apiURL: parsed.manifestAssetAPIURL,
+                token: token,
+                timeout: 20
+            )
+            let (rawManifest, manifestResp) = try await performDataRequest(manifestRequest, session: activeSession)
             try validateHTTPResponse(manifestResp, data: rawManifest)
             manifestData = rawManifest
         } else {
@@ -546,24 +681,56 @@ public enum GitHubReleaseClient {
 
     public static func fetchChecksum(
         from url: URL,
+        apiURL: URL? = nil,
         expectedFilename: String,
-        session: URLSession = .shared
+        token: String? = GitHubReleaseClient.resolveAuthToken(),
+        session: URLSession? = nil
     ) async throws -> String {
-        guard ReleaseFeedParser.isAllowedDownloadURL(url) else {
-            throw ReleaseUpdateError.invalidReleaseData("Checksum URL is not on an allowed GitHub host.")
-        }
-        let (data, response) = try await fetchData(from: url, accept: "text/plain", session: session)
+        let ownedSession = session == nil ? makeEphemeralSession() : nil
+        defer { ownedSession?.finishTasksAndInvalidate() }
+        let activeSession = session ?? ownedSession!
+
+        let request = try makeAssetRequest(downloadURL: url, apiURL: apiURL, token: token, timeout: 20)
+        let (data, response) = try await performDataRequest(request, session: activeSession)
         try validateHTTPResponse(response, data: data)
         let text = String(decoding: data, as: UTF8.self)
         return try ReleaseFeedParser.parseSHA256Checksum(text, expectedFilename: expectedFilename)
     }
 
-    private static func fetchData(from url: URL, accept: String, session: URLSession) async throws -> (Data, HTTPURLResponse) {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 20
-        request.setValue(accept, forHTTPHeaderField: "Accept")
-        request.setValue("Herdy", forHTTPHeaderField: "User-Agent")
+    public static func downloadAsset(
+        downloadURL: URL,
+        apiURL: URL? = nil,
+        token: String? = GitHubReleaseClient.resolveAuthToken(),
+        to destination: URL,
+        session: URLSession? = nil
+    ) async throws {
+        let ownedSession = session == nil ? makeEphemeralSession() : nil
+        defer { ownedSession?.finishTasksAndInvalidate() }
+        let activeSession = session ?? ownedSession!
 
+        let request = try makeAssetRequest(downloadURL: downloadURL, apiURL: apiURL, token: token, timeout: 120)
+        let (tempURL, response) = try await activeSession.download(for: request)
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw ReleaseUpdateError.invalidReleaseData("Unexpected response while downloading update.")
+        }
+        guard (200...299).contains(http.statusCode) else {
+            throw ReleaseUpdateError.httpError(http.statusCode, "Failed to download \(downloadURL.lastPathComponent).")
+        }
+
+        let fm = FileManager.default
+        if fm.fileExists(atPath: destination.path) {
+            try fm.removeItem(at: destination)
+        }
+        try fm.moveItem(at: tempURL, to: destination)
+    }
+
+    private static func makeEphemeralSession() -> URLSession {
+        URLSession(configuration: .ephemeral, delegate: GitHubRedirectDelegate(), delegateQueue: nil)
+    }
+
+    private static func performDataRequest(_ request: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse) {
         let (data, response) = try await session.data(for: request)
         guard let http = response as? HTTPURLResponse else {
             throw ReleaseUpdateError.invalidReleaseData("Unexpected non-HTTP response from GitHub.")

@@ -206,11 +206,17 @@ final class SourceUpdater: ObservableObject {
 
         do {
             try fm.createDirectory(at: stagingDir, withIntermediateDirectories: true)
+            let token = GitHubReleaseClient.resolveAuthToken()
             appendLog("Starting Herdy update to \(release.label) from \(release.downloadURL.absoluteString)")
 
             onStage("Downloading \(release.assetName)…")
             let dmgURL = stagingDir.appendingPathComponent(release.assetName, isDirectory: false)
-            try await downloadReleaseAsset(from: release.downloadURL, to: dmgURL)
+            try await GitHubReleaseClient.downloadAsset(
+                downloadURL: release.downloadURL,
+                apiURL: release.downloadAPIURL,
+                token: token,
+                to: dmgURL
+            )
             appendLog("Downloaded \(release.assetName)")
 
             onStage("Verifying SHA-256 checksum…")
@@ -220,7 +226,9 @@ final class SourceUpdater: ObservableObject {
             } else if let checksumURL = release.checksumURL {
                 expectedSHA = try await GitHubReleaseClient.fetchChecksum(
                     from: checksumURL,
-                    expectedFilename: release.assetName
+                    apiURL: release.checksumAPIURL,
+                    expectedFilename: release.assetName,
+                    token: token
                 )
             } else {
                 throw ReleaseUpdateError.missingChecksum
@@ -276,31 +284,6 @@ final class SourceUpdater: ObservableObject {
             appendLog("ERROR: \(error.localizedDescription)")
             throw error
         }
-    }
-
-    private nonisolated static func downloadReleaseAsset(from url: URL, to destination: URL) async throws {
-        guard ReleaseFeedParser.isAllowedDownloadURL(url) else {
-            throw ReleaseUpdateError.invalidReleaseData("Download URL is not on an allowed GitHub host.")
-        }
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 120
-        request.setValue("Herdy", forHTTPHeaderField: "User-Agent")
-
-        let (tempURL, response) = try await URLSession.shared.download(for: request)
-        defer { try? FileManager.default.removeItem(at: tempURL) }
-
-        guard let http = response as? HTTPURLResponse else {
-            throw ReleaseUpdateError.invalidReleaseData("Unexpected response while downloading update.")
-        }
-        guard (200...299).contains(http.statusCode) else {
-            throw ReleaseUpdateError.httpError(http.statusCode, "Failed to download \(url.lastPathComponent).")
-        }
-
-        let fm = FileManager.default
-        if fm.fileExists(atPath: destination.path) {
-            try fm.removeItem(at: destination)
-        }
-        try fm.moveItem(at: tempURL, to: destination)
     }
 
     private nonisolated static func extractAndVerifyApp(
