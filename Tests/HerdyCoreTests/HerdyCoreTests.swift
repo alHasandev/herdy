@@ -564,6 +564,21 @@ final class HerdyCoreTests: XCTestCase {
             "https://brave-otter-dev.trycloudflare.com"
         )
         XCTAssertNil(ExposeManager.parseCloudflareURL(from: "Starting metrics server on 127.0.0.1:49201"))
+        XCTAssertNil(ExposeManager.parseCloudflareURL(from: #"failed to request quick Tunnel: Post "https://api.trycloudflare.com/tunnel": dial tcp"#))
+        XCTAssertNil(ExposeManager.parseCloudflareURL(from: "Visit https://www.trycloudflare.com for details"))
+
+        let quickArgs = ExposeManager.cloudflareQuickArguments(configPath: "/tmp/herdy/run/cloudflared-quick.yml", bridgePort: 18400)
+        XCTAssertEqual(
+            quickArgs,
+            ["tunnel", "--config", "/tmp/herdy/run/cloudflared-quick.yml", "--no-autoupdate", "--url", "http://127.0.0.1:18400"]
+        )
+        XCTAssertFalse(quickArgs.contains("--http-host-header"))
+        XCTAssertFalse(quickArgs.contains("--no-tls-verify"))
+
+        XCTAssertTrue(ExposeProvider.cloudflareQuick.usesLocalBridge)
+        XCTAssertTrue(ExposeProvider.tailscaleServe.usesLocalBridge)
+        XCTAssertTrue(ExposeProvider.tailscaleFunnel.usesLocalBridge)
+        XCTAssertFalse(ExposeProvider.cloudflareNamed.usesLocalBridge)
 
         let tsJSON = """
         {
@@ -578,17 +593,27 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertEqual(tsStatus.tailnetName, "tail1234.ts.net")
 
         let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy-bridge", isDirectory: true))
+        XCTAssertEqual(paths.cloudflaredQuickConfigPath.lastPathComponent, "cloudflared-quick.yml")
         let phpManager = PHPManager(paths: paths)
         let site = DetectedSite(id: "app", name: "app", domain: "app.test", path: "/tmp/app", runtime: .laravel, documentRoot: "public", phpVersion: "8.4")
+        let viteSite = DetectedSite(id: "web", name: "web", domain: "web.test", path: "/tmp/web", runtime: .vite, documentRoot: ".", port: 4100)
+        let nextSite = DetectedSite(id: "next", name: "next", domain: "next.test", path: "/tmp/next", runtime: .nextjs, documentRoot: ".", port: 4101)
         let bridge = ExposeBridgeRoute(id: "share-1", site: site, bridgePort: 18400)
+        let viteBridge = ExposeBridgeRoute(id: "share-2", site: viteSite, bridgePort: 18401)
+        let nextBridge = ExposeBridgeRoute(id: "share-3", site: nextSite, bridgePort: 18402)
         let caddyfile = CaddyManager.generateCaddyfile(
             config: HerdyConfig(),
-            sites: [site],
+            sites: [site, viteSite, nextSite],
             phpManager: phpManager,
-            exposeBridges: [bridge]
+            exposeBridges: [bridge, viteBridge, nextBridge]
         )
-        XCTAssertTrue(caddyfile.contains("http://127.0.0.1:18400 {"))
+        XCTAssertTrue(caddyfile.contains("http://:18400 {\n    bind 127.0.0.1"))
+        XCTAssertFalse(caddyfile.contains("http://127.0.0.1:18400 {"))
         XCTAssertTrue(caddyfile.contains("php_fastcgi"))
+        XCTAssertTrue(caddyfile.contains("http://:18401 {\n    bind 127.0.0.1"))
+        XCTAssertTrue(caddyfile.contains("header_up Host 127.0.0.1:4100"))
+        XCTAssertTrue(caddyfile.contains("http://:18402 {\n    bind 127.0.0.1"))
+        XCTAssertFalse(caddyfile.contains("header_up Host 127.0.0.1:4101"))
     }
 
     func testRuntimeManagerParsingRecipesAndDefaults() throws {

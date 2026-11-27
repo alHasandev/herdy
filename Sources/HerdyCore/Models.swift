@@ -956,6 +956,15 @@ public enum ExposeProvider: String, Codable, CaseIterable, Identifiable, Sendabl
     public var isTailscale: Bool {
         self == .tailscaleServe || self == .tailscaleFunnel
     }
+
+    public var usesLocalBridge: Bool {
+        switch self {
+        case .cloudflareQuick, .tailscaleServe, .tailscaleFunnel:
+            return true
+        case .cloudflareNamed:
+            return false
+        }
+    }
 }
 
 public struct ExposeBridgeRoute: Equatable, Sendable {

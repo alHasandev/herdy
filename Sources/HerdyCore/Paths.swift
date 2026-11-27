@@ -59,6 +59,10 @@ public struct HerdyPaths: Equatable, Sendable {
         rootDir.appendingPathComponent("updates", isDirectory: true)
     }
 
+    public var cloudflaredQuickConfigPath: URL {
+        runDir.appendingPathComponent("cloudflared-quick.yml", isDirectory: false)
+    }
+
     public var reverbRuntimeDir: URL {
         servicesDir.appendingPathComponent("reverb-runtime", isDirectory: true)
     }

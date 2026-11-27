@@ -114,8 +114,9 @@ public final class CaddyManager {
 
         for bridge in exposeBridges {
             lines.append("# Temporary Expose bridge for \(bridge.site.domain)")
-            lines.append("http://127.0.0.1:\(bridge.bridgePort) {")
-            appendSiteDirectives(for: bridge.site, config: config, phpManager: phpManager, into: &lines)
+            lines.append("http://:\(bridge.bridgePort) {")
+            lines.append("    bind 127.0.0.1")
+            appendSiteDirectives(for: bridge.site, config: config, phpManager: phpManager, forExposeBridge: true, into: &lines)
             lines.append("}")
             lines.append("")
         }
@@ -127,6 +128,7 @@ public final class CaddyManager {
         for site: DetectedSite,
         config: HerdyConfig,
         phpManager: PHPManager,
+        forExposeBridge: Bool = false,
         into lines: inout [String]
     ) {
         if site.runtime.usesPHPFPM {
@@ -144,7 +146,13 @@ public final class CaddyManager {
             lines.append("    file_server")
         } else if let port = site.port {
             lines.append("    encode gzip zstd")
-            lines.append("    reverse_proxy 127.0.0.1:\(port)")
+            if forExposeBridge && site.runtime == .vite {
+                lines.append("    reverse_proxy 127.0.0.1:\(port) {")
+                lines.append("        header_up Host 127.0.0.1:\(port)")
+                lines.append("    }")
+            } else {
+                lines.append("    reverse_proxy 127.0.0.1:\(port)")
+            }
             lines.append("    handle_errors 502 {")
             lines.append("        header Content-Type \"text/html; charset=utf-8\"")
             lines.append("        respond \"<html><body style='font-family:-apple-system,sans-serif;max-width:620px;margin:64px auto;line-height:1.5'><h2>Herdy: \(escapeCaddyRaw(site.name)) is not running</h2><p>Runtime: <strong>\(escapeCaddyRaw(site.runtime.displayName))</strong> &middot; Expected upstream: <code>127.0.0.1:\(port)</code></p><p>Start the site from the Herdy menu bar, dashboard, or run <code>herdy start \(escapeCaddyRaw(site.name))</code>.</p></body></html>\" 502")
@@ -237,6 +245,47 @@ public final class CaddyManager {
             onLog?(LogEntry(source: "caddy", stream: .stderr, message: "Caddy live reload failed (\(error.localizedDescription)); restarting Caddy."))
             stop()
             try start(config: config, sites: sites, phpManager: phpManager, exposeBridges: exposeBridges)
+        }
+    }
+
+    /// Returns true if a Caddy admin API endpoint is currently reachable on `config.caddyAdminPort`.
+    public func isAdminReachable(config: HerdyConfig) -> Bool {
+        guard let url = URL(string: "http://127.0.0.1:\(config.caddyAdminPort)/config/") else {
+            return false
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 0.5
+
+        let semaphore = DispatchSemaphore(value: 0)
+        var reachable = false
+
+        URLSession.shared.dataTask(with: request) { _, response, error in
+            if error == nil, let http = response as? HTTPURLResponse, (200..<400).contains(http.statusCode) {
+                reachable = true
+            }
+            semaphore.signal()
+        }.resume()
+
+        _ = semaphore.wait(timeout: .now() + 0.5)
+        return reachable
+    }
+
+    /// Reloads either the Caddy process managed by this instance or an already-running external Caddy instance via its admin API.
+    public func reloadRunningOrExternal(
+        config: HerdyConfig,
+        sites: [DetectedSite],
+        phpManager: PHPManager,
+        exposeBridges: [ExposeBridgeRoute] = []
+    ) throws {
+        if isRunning {
+            try reload(config: config, sites: sites, phpManager: phpManager, exposeBridges: exposeBridges)
+        } else if isAdminReachable(config: config) {
+            let content = try writeCaddyfile(config: config, sites: sites, phpManager: phpManager, exposeBridges: exposeBridges)
+            try reloadViaAdminAPI(config: config, caddyfile: content)
+        } else {
+            _ = try writeCaddyfile(config: config, sites: sites, phpManager: phpManager, exposeBridges: exposeBridges)
         }
     }
 

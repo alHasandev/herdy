@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum ExposeError: LocalizedError {
@@ -28,6 +29,7 @@ public final class ExposeManager {
         let pipe: Pipe?
     }
 
+    public let paths: HerdyPaths
     private var active: [String: ActiveProcess] = [:]
     private let lock = NSLock()
     private var nextBridgePort = 18400
@@ -35,7 +37,9 @@ public final class ExposeManager {
     public var onSessionsChanged: (([ExposeSession]) -> Void)?
     public var onLog: ((LogEntry) -> Void)?
 
-    public init() {}
+    public init(paths: HerdyPaths = HerdyPaths()) {
+        self.paths = paths
+    }
 
     public func sessions() -> [ExposeSession] {
         lock.lock()
@@ -158,50 +162,156 @@ public final class ExposeManager {
         try? NSRegularExpression(pattern: #"https://[a-zA-Z0-9-]+\.trycloudflare\.com"#)
     }()
 
+    private static let ignoredCloudflareHosts: Set<String> = [
+        "api.trycloudflare.com",
+        "www.trycloudflare.com",
+        "update.trycloudflare.com"
+    ]
+
     public static func parseCloudflareURL(from text: String) -> String? {
         guard let regex = cloudflareURLRegex else { return nil }
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let match = regex.firstMatch(in: text, range: range),
-              let swiftRange = Range(match.range, in: text) else {
-            return nil
+        for match in regex.matches(in: text, range: range) {
+            guard let swiftRange = Range(match.range, in: text) else { continue }
+            let candidate = String(text[swiftRange])
+            if let host = URL(string: candidate)?.host?.lowercased(),
+               ignoredCloudflareHosts.contains(host) {
+                continue
+            }
+            return candidate
         }
-        return String(text[swiftRange])
+        return nil
+    }
+
+    public static func cloudflareQuickArguments(configPath: String, bridgePort: Int) -> [String] {
+        [
+            "tunnel",
+            "--config", configPath,
+            "--no-autoupdate",
+            "--url", "http://127.0.0.1:\(bridgePort)"
+        ]
+    }
+
+    private func ensureCloudflaredQuickConfig() throws -> String {
+        try paths.ensureDirectories()
+        // Empty YAML object suppresses cloudflared's default ~/.cloudflared/config.yml lookup without empty-file warnings.
+        try "{}\n".write(to: paths.cloudflaredQuickConfigPath, atomically: true, encoding: .utf8)
+        return paths.cloudflaredQuickConfigPath.path
     }
 
     public func startExpose(
         site: DetectedSite,
         provider: ExposeProvider,
         config: HerdyConfig,
-        caddyReload: ([ExposeBridgeRoute]) throws -> Void
+        caddyReload: @escaping ([ExposeBridgeRoute]) throws -> Void
     ) throws -> ExposeSession {
         let sessionID = "\(site.id)-\(provider.rawValue)-\(UUID().uuidString.prefix(6).lowercased())"
 
         switch provider {
-        case .cloudflareQuick, .cloudflareNamed:
+        case .cloudflareQuick:
             guard let cfBin = findCloudflaredBinary() else {
                 throw ExposeError.cloudflaredMissing
             }
 
-            var args: [String]
-            if provider == .cloudflareNamed {
-                guard let token = config.cloudflareTunnelToken?.trimmingCharacters(in: .whitespacesAndNewlines),
-                      !token.isEmpty else {
-                    throw ExposeError.cloudflareTokenMissing
+            let quickConfigPath = try ensureCloudflaredQuickConfig()
+            let bridgePort = allocateBridgePort()
+            let bridge = ExposeBridgeRoute(id: sessionID, site: site, bridgePort: bridgePort)
+
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: cfBin)
+            proc.arguments = Self.cloudflareQuickArguments(configPath: quickConfigPath, bridgePort: bridgePort)
+
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = pipe
+
+            let initialSession = ExposeSession(
+                id: sessionID,
+                siteID: site.id,
+                siteDomain: site.domain,
+                provider: provider,
+                publicURL: nil,
+                state: .starting,
+                bridgePort: bridgePort
+            )
+
+            lock.lock()
+            active[sessionID] = ActiveProcess(session: initialSession, bridgeRoute: bridge, process: proc, pipe: pipe)
+            let routes = active.values.compactMap(\.bridgeRoute)
+            lock.unlock()
+
+            do {
+                try caddyReload(routes)
+
+                pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+                    let data = handle.availableData
+                    guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else {
+                        handle.readabilityHandler = nil
+                        return
+                    }
+                    for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
+                        let msg = String(line)
+                        self?.onLog?(LogEntry(source: "expose-\(site.id)", stream: .stdout, message: msg))
+                        if let url = Self.parseCloudflareURL(from: msg) {
+                            self?.updateSession(sessionID) { sess in
+                                sess.publicURL = url
+                            }
+                        }
+                    }
                 }
-                args = ["tunnel", "run", "--token", token]
-            } else {
-                let localScheme = site.https ? "https" : "http"
-                let localPort = site.https ? config.httpsPort : config.httpPort
-                let targetURL = "\(localScheme)://127.0.0.1:\(localPort)"
-                args = ["tunnel", "--url", targetURL, "--http-host-header", site.domain]
-                if site.https {
-                    args.append("--no-tls-verify")
+
+                proc.terminationHandler = { [weak self] process in
+                    pipe.fileHandleForReading.readabilityHandler = nil
+                    guard let self else { return }
+                    self.lock.lock()
+                    let removed = self.active.removeValue(forKey: sessionID)
+                    let remainingRoutes = self.active.values.compactMap(\.bridgeRoute)
+                    self.lock.unlock()
+
+                    guard let removed else { return }
+                    if removed.bridgeRoute != nil {
+                        try? caddyReload(remainingRoutes)
+                    }
+                    self.onLog?(LogEntry(source: "expose-\(site.id)", stream: .system, message: "Cloudflare tunnel exited (status \(process.terminationStatus))"))
+                    self.notifySessionsChanged()
                 }
+
+                try proc.run()
+            } catch {
+                pipe.fileHandleForReading.readabilityHandler = nil
+                lock.lock()
+                active.removeValue(forKey: sessionID)
+                let rollbackRoutes = active.values.compactMap(\.bridgeRoute)
+                lock.unlock()
+                try? caddyReload(rollbackRoutes)
+                throw error
+            }
+
+            var started = initialSession
+            started.state = .running(pid: proc.processIdentifier)
+
+            lock.lock()
+            if active[sessionID] != nil {
+                active[sessionID] = ActiveProcess(session: started, bridgeRoute: bridge, process: proc, pipe: pipe)
+            }
+            lock.unlock()
+
+            onLog?(LogEntry(source: "expose-\(site.id)", stream: .system, message: "Started \(provider.displayName) for \(site.domain) -> 127.0.0.1:\(bridgePort)"))
+            notifySessionsChanged()
+            return started
+
+        case .cloudflareNamed:
+            guard let cfBin = findCloudflaredBinary() else {
+                throw ExposeError.cloudflaredMissing
+            }
+            guard let token = config.cloudflareTunnelToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !token.isEmpty else {
+                throw ExposeError.cloudflareTokenMissing
             }
 
             let proc = Process()
             proc.executableURL = URL(fileURLWithPath: cfBin)
-            proc.arguments = args
+            proc.arguments = ["tunnel", "--no-autoupdate", "run", "--token", token]
 
             let pipe = Pipe()
             proc.standardOutput = pipe
@@ -237,8 +347,9 @@ public final class ExposeManager {
                 pipe.fileHandleForReading.readabilityHandler = nil
                 guard let self else { return }
                 self.lock.lock()
-                self.active.removeValue(forKey: sessionID)
+                let removed = self.active.removeValue(forKey: sessionID)
                 self.lock.unlock()
+                guard removed != nil else { return }
                 self.onLog?(LogEntry(source: "expose-\(site.id)", stream: .system, message: "Cloudflare tunnel exited (status \(process.terminationStatus))"))
                 self.notifySessionsChanged()
             }
@@ -331,6 +442,9 @@ public final class ExposeManager {
            let tsPort = entry.session.tailscalePort {
             let subCmd = (entry.session.provider == .tailscaleFunnel) ? "funnel" : "serve"
             try? runTailscale(binary: tsBin, arguments: [subCmd, "--https=\(tsPort)", "off"])
+        }
+
+        if entry.bridgeRoute != nil {
             try? caddyReload(remainingRoutes)
         }
 
@@ -366,11 +480,38 @@ public final class ExposeManager {
         defer { lock.unlock() }
         let used = Set(active.values.compactMap(\.bridgeRoute?.bridgePort))
         var candidate = nextBridgePort
+        for _ in 0..<200 {
+            if !used.contains(candidate) && Self.isLoopbackPortAvailable(candidate) {
+                nextBridgePort = candidate + 1
+                return candidate
+            }
+            candidate += 1
+        }
         while used.contains(candidate) {
             candidate += 1
         }
         nextBridgePort = candidate + 1
         return candidate
+    }
+
+    private static func isLoopbackPortAvailable(_ port: Int) -> Bool {
+        guard port > 0 && port <= Int(UInt16.max) else { return false }
+        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return true }
+        defer { Darwin.close(fd) }
+
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = UInt16(port).bigEndian
+        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+
+        let result = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        return result == 0
     }
 
     private func allocateTailscalePort() -> Int {

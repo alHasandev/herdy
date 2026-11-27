@@ -40,7 +40,7 @@ public final class HerdyEngine {
         self.supervisor = ProcessSupervisor()
         self.serviceManager = ManagedServiceManager(paths: paths)
         self.logWatcher = LogFileWatcher()
-        self.exposeManager = ExposeManager()
+        self.exposeManager = ExposeManager(paths: paths)
 
         try paths.ensureDirectories()
         self.config = try configStore.load()
@@ -226,9 +226,7 @@ public final class HerdyEngine {
 
     public func stopCoreServices() {
         exposeManager.stopAll { routes in
-            if caddyManager.isRunning {
-                try caddyManager.reload(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
-            }
+            try caddyManager.reloadRunningOrExternal(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
         }
         supervisor.stopAll()
         serviceManager.stopAll()
@@ -290,21 +288,23 @@ public final class HerdyEngine {
         guard let site = sites.first(where: { $0.id == siteID }) else {
             throw ManagedServiceError.missingLinkedSite(siteID)
         }
-        if provider.isTailscale && !caddyManager.isRunning {
-            try startCoreServices()
-        }
-        return try exposeManager.startExpose(site: site, provider: provider, config: config) { routes in
-            if caddyManager.isRunning {
-                try caddyManager.reload(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
+        if provider.usesLocalBridge {
+            if !caddyManager.isRunning && !caddyManager.isAdminReachable(config: config) {
+                try startCoreServices()
             }
+            if site.runtime.usesPHPFPM {
+                let phpVer = site.phpVersion ?? config.globalPHPVersion ?? "8.4"
+                try phpManager.ensurePools(for: [phpVer], installations: phpInstallations)
+            }
+        }
+        return try exposeManager.startExpose(site: site, provider: provider, config: config) { [self] routes in
+            try caddyManager.reloadRunningOrExternal(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
         }
     }
 
     public func stopExpose(sessionID: String) {
         exposeManager.stopExpose(sessionID: sessionID) { routes in
-            if caddyManager.isRunning {
-                try caddyManager.reload(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
-            }
+            try caddyManager.reloadRunningOrExternal(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
         }
     }
 
