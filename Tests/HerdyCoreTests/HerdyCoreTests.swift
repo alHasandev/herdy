@@ -426,6 +426,46 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertNil(decoded.cloudflareTunnelToken)
     }
 
+    func testDefaultServiceTypeForCategory() {
+        for category in ManagedServiceCategory.allCases {
+            XCTAssertFalse(category.serviceTypes.isEmpty)
+            XCTAssertTrue(category.serviceTypes.allSatisfy { $0.category == category })
+            XCTAssertEqual(category.defaultServiceType.category, category)
+        }
+
+        XCTAssertEqual(ServiceCatalog.defaultServiceType(for: nil), .mysql)
+        XCTAssertEqual(ServiceCatalog.defaultServiceType(for: .database), .mysql)
+        XCTAssertEqual(ServiceCatalog.defaultServiceType(for: .cacheQueue), .redis)
+        XCTAssertEqual(ServiceCatalog.defaultServiceType(for: .broadcasting), .reverb)
+        XCTAssertEqual(ServiceCatalog.defaultServiceType(for: .search), .meilisearch)
+        XCTAssertEqual(ServiceCatalog.defaultServiceType(for: .storage), .minio)
+
+        let rustfsOnlyAvailability: [ManagedServiceType: ServiceAvailability] = [
+            .minio: ServiceAvailability(
+                type: .minio,
+                installed: false,
+                versions: [],
+                installStrategy: ServiceCatalog.installStrategy(for: .minio)
+            ),
+            .rustfs: ServiceAvailability(
+                type: .rustfs,
+                installed: true,
+                versions: [ServiceBinaryVersion(version: "1.0.0", executablePath: "/tmp/rustfs", binDir: "/tmp", source: "Herdy")],
+                installStrategy: ServiceCatalog.installStrategy(for: .rustfs)
+            ),
+        ]
+        XCTAssertEqual(ServiceCatalog.defaultServiceType(for: .storage, availability: rustfsOnlyAvailability), .rustfs)
+
+        var bothStorageAvailability = rustfsOnlyAvailability
+        bothStorageAvailability[.minio] = ServiceAvailability(
+            type: .minio,
+            installed: true,
+            versions: [ServiceBinaryVersion(version: "1.0.0", executablePath: "/tmp/minio", binDir: "/tmp", source: "Herdy")],
+            installStrategy: ServiceCatalog.installStrategy(for: .minio)
+        )
+        XCTAssertEqual(ServiceCatalog.defaultServiceType(for: .storage, availability: bothStorageAvailability), .minio)
+    }
+
     func testManagedServiceCommandGeneration() throws {
         let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("Herdy Services", isDirectory: true))
         try paths.ensureDirectories()

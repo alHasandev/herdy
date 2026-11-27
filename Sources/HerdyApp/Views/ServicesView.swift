@@ -19,6 +19,10 @@ struct ServicesView: View {
         }
     }
 
+    private var showsDetectedLocalDatabases: Bool {
+        !externalDetectedDatabases.isEmpty && (selectedCategory == nil || selectedCategory == .database || selectedCategory == .cacheQueue)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack {
@@ -65,7 +69,7 @@ struct ServicesView: View {
 
             Divider()
 
-            if filteredServices.isEmpty && externalDetectedDatabases.isEmpty {
+            if filteredServices.isEmpty && !showsDetectedLocalDatabases {
                 VStack(spacing: 14) {
                     Image(systemName: "cylinder.split.1x2")
                         .font(.system(size: 42))
@@ -88,7 +92,7 @@ struct ServicesView: View {
             } else {
                 ScrollView {
                     LazyVStack(spacing: 12) {
-                        if !externalDetectedDatabases.isEmpty && (selectedCategory == nil || selectedCategory == .database || selectedCategory == .cacheQueue) {
+                        if showsDetectedLocalDatabases {
                             DetectedLocalDatabasesSection(
                                 services: externalDetectedDatabases,
                                 dbViewModel: dbViewModel,
@@ -115,7 +119,10 @@ struct ServicesView: View {
             }
         }
         .sheet(isPresented: $viewModel.showAddServiceSheet) {
-            AddServiceSheetView(viewModel: viewModel)
+            AddServiceSheetView(
+                viewModel: viewModel,
+                initialCategory: selectedCategory
+            )
         }
         .sheet(item: $editingService) { svc in
             AddServiceSheetView(viewModel: viewModel, editingInstance: svc)

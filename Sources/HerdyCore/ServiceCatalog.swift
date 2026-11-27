@@ -60,6 +60,17 @@ public struct DiscoveredDataDirectory: Identifiable, Equatable, Hashable, Sendab
 }
 
 public enum ServiceCatalog {
+    public static func defaultServiceType(
+        for category: ManagedServiceCategory?,
+        availability: [ManagedServiceType: ServiceAvailability] = [:]
+    ) -> ManagedServiceType {
+        guard let category else { return .mysql }
+        if let installed = category.serviceTypes.first(where: { availability[$0]?.installed == true }) {
+            return installed
+        }
+        return category.defaultServiceType
+    }
+
     public static func installStrategy(for type: ManagedServiceType) -> ServiceInstallStrategy {
         switch type {
         case .mysql:

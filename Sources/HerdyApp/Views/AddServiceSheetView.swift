@@ -5,14 +5,32 @@ import SwiftUI
 struct AddServiceSheetView: View {
     @ObservedObject var viewModel: AppViewModel
     var editingInstance: ManagedServiceInstance? = nil
+    var initialCategory: ManagedServiceCategory? = nil
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedType: ManagedServiceType = .mysql
+    @State private var selectedType: ManagedServiceType
     @State private var customName: String = ""
     @State private var selectedVersion: String = ""
-    @State private var portInput: String = "3306"
-    @State private var consolePortInput: String = ""
+    @State private var portInput: String
+    @State private var consolePortInput: String
     @State private var autoStart: Bool = false
+
+    init(
+        viewModel: AppViewModel,
+        editingInstance: ManagedServiceInstance? = nil,
+        initialCategory: ManagedServiceCategory? = nil
+    ) {
+        self.viewModel = viewModel
+        self.editingInstance = editingInstance
+        self.initialCategory = initialCategory
+        let resolvedType = editingInstance?.type ?? ServiceCatalog.defaultServiceType(
+            for: initialCategory,
+            availability: viewModel.serviceAvailability
+        )
+        _selectedType = State(initialValue: resolvedType)
+        _portInput = State(initialValue: String(resolvedType.defaultPort))
+        _consolePortInput = State(initialValue: resolvedType.defaultConsolePort.map(String.init) ?? "")
+    }
 
     // Data directory & DB credentials
     @State private var useCustomDataDir: Bool = false
@@ -87,30 +105,35 @@ struct AddServiceSheetView: View {
 
             HStack(alignment: .top, spacing: 16) {
                 // Left: Service Catalog grouped by category
-                List(selection: $selectedType) {
-                    ForEach(ManagedServiceCategory.allCases, id: \.self) { category in
-                        Section(category.displayName) {
-                            ForEach(ManagedServiceType.allCases.filter { $0.category == category }) { type in
-                                let installed = viewModel.serviceAvailability[type]?.installed == true
-                                HStack {
-                                    Image(systemName: type.symbolName)
-                                        .foregroundStyle(.secondary)
-                                    Text(type.displayName)
-                                    Spacer()
-                                    Circle()
-                                        .fill(installed ? Color.green : Color.orange)
-                                        .frame(width: 7, height: 7)
+                ScrollViewReader { proxy in
+                    List(selection: $selectedType) {
+                        ForEach(ManagedServiceCategory.allCases, id: \.self) { category in
+                            Section(category.displayName) {
+                                ForEach(category.serviceTypes) { type in
+                                    let installed = viewModel.serviceAvailability[type]?.installed == true
+                                    HStack {
+                                        Image(systemName: type.symbolName)
+                                            .foregroundStyle(.secondary)
+                                        Text(type.displayName)
+                                        Spacer()
+                                        Circle()
+                                            .fill(installed ? Color.green : Color.orange)
+                                            .frame(width: 7, height: 7)
+                                    }
+                                    .tag(type)
                                 }
-                                .tag(type)
                             }
                         }
                     }
+                    .listStyle(.sidebar)
+                    .frame(width: 210, height: 390)
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+                    .disabled(isEditing)
+                    .opacity(isEditing ? 0.65 : 1.0)
+                    .onAppear {
+                        proxy.scrollTo(selectedType.id, anchor: .center)
+                    }
                 }
-                .listStyle(.sidebar)
-                .frame(width: 210, height: 390)
-                .clipShape(RoundedRectangle(cornerRadius: 8))
-                .disabled(isEditing)
-                .opacity(isEditing ? 0.65 : 1.0)
 
                 // Right: Configuration form
                 ScrollView {

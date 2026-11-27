@@ -649,6 +649,20 @@ public enum ManagedServiceCategory: String, Codable, CaseIterable, Sendable {
         case .storage: return "externaldrive.fill"
         }
     }
+
+    public var serviceTypes: [ManagedServiceType] {
+        ManagedServiceType.allCases.filter { $0.category == self }
+    }
+
+    public var defaultServiceType: ManagedServiceType {
+        switch self {
+        case .database: return .mysql
+        case .cacheQueue: return .redis
+        case .broadcasting: return .reverb
+        case .search: return .meilisearch
+        case .storage: return .minio
+        }
+    }
 }
 
 public enum ManagedServiceType: String, Codable, CaseIterable, Identifiable, Sendable {
