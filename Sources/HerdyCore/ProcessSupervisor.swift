@@ -29,7 +29,7 @@ public final class ProcessSupervisor {
         return states
     }
 
-    public func start(site: DetectedSite) throws {
+    public func start(site: DetectedSite, extraPathDirs: [String] = []) throws {
         guard let command = site.command, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             let msg = "No dev command configured for \(site.name)."
             updateState(site.id, .failed(msg))
@@ -49,16 +49,26 @@ public final class ProcessSupervisor {
 
         var env = ProcessInfo.processInfo.environment
         let home = NSHomeDirectory()
-        let extraPath = [
+        var orderedDirs: [String] = []
+        var seenDirs = Set<String>()
+        for dir in extraPathDirs where !dir.isEmpty {
+            if seenDirs.insert(dir).inserted {
+                orderedDirs.append(dir)
+            }
+        }
+        let defaultDirs = [
             "/opt/homebrew/bin",
             "/opt/homebrew/sbin",
             "\(home)/.bun/bin",
             "\(home)/.cargo/bin",
             "\(home)/.local/bin",
-            "/usr/local/bin",
-            env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        ].joined(separator: ":")
-        env["PATH"] = extraPath
+            "/usr/local/bin"
+        ]
+        for dir in defaultDirs where seenDirs.insert(dir).inserted {
+            orderedDirs.append(dir)
+        }
+        let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = (orderedDirs + [basePath]).joined(separator: ":")
         env["HOST"] = "127.0.0.1"
         if let port = site.port {
             env["PORT"] = String(port)

@@ -4,6 +4,7 @@ public final class HerdyEngine {
     public let paths: HerdyPaths
     public let configStore: ConfigStore
     public let phpManager: PHPManager
+    public let runtimeManager: RuntimeManager
     public let caddyManager: CaddyManager
     public let dnsServer: EmbeddedDNSServer
     public let supervisor: ProcessSupervisor
@@ -18,6 +19,7 @@ public final class HerdyEngine {
 
     public private(set) var config: HerdyConfig
     public private(set) var phpInstallations: [PHPInstallation] = []
+    public private(set) var runtimeInstallations: [ManagedRuntimeKind: [RuntimeInstallation]] = [:]
     public private(set) var sites: [DetectedSite] = []
     public private(set) var discoveredLogFiles: [DiscoveredLogFile] = []
 
@@ -32,6 +34,7 @@ public final class HerdyEngine {
         self.paths = paths
         self.configStore = ConfigStore(paths: paths)
         self.phpManager = PHPManager(paths: paths)
+        self.runtimeManager = RuntimeManager(paths: paths, phpManager: self.phpManager)
         self.caddyManager = CaddyManager(paths: paths)
         self.dnsServer = EmbeddedDNSServer()
         self.supervisor = ProcessSupervisor()
@@ -51,6 +54,7 @@ public final class HerdyEngine {
             self?.appendLog(entry)
         }
         phpManager.onLog = logSink
+        runtimeManager.onLog = logSink
         caddyManager.onLog = logSink
         dnsServer.onLog = logSink
         supervisor.onLog = logSink
@@ -101,10 +105,58 @@ public final class HerdyEngine {
             config = reloaded
         }
         phpInstallations = phpManager.discoverInstallations()
+        runtimeInstallations[.php] = runtimeManager.phpInstallationsAsRuntimes(phpInstallations)
         sites = ProjectDetector.scanAllSites(config: config, installedPHPs: phpInstallations)
         discoveredLogFiles = LogFileWatcher.discoverLogFiles(sites: sites, paths: paths)
         rebuildDirectoryWatchers()
         onSitesChanged?(sites)
+    }
+
+    public func refreshRuntimes() {
+        phpInstallations = phpManager.discoverInstallations()
+        runtimeInstallations = runtimeManager.discoverAll(phpInstallations: phpInstallations)
+    }
+
+    public func preferredRuntimeBinDirs(for site: DetectedSite) -> [String] {
+        if runtimeInstallations[.node] == nil {
+            runtimeInstallations[.node] = runtimeManager.discoverInstallations(for: .node)
+        }
+        if runtimeInstallations[.bun] == nil {
+            runtimeInstallations[.bun] = runtimeManager.discoverInstallations(for: .bun)
+        }
+        if runtimeInstallations[.python] == nil {
+            runtimeInstallations[.python] = runtimeManager.discoverInstallations(for: .python)
+        }
+
+        let nodeBinDir = RuntimeManager.resolvePreferredInstallation(
+            for: .node,
+            config: config,
+            installations: runtimeInstallations[.node] ?? []
+        )?.binDir
+        let bunBinDir = RuntimeManager.resolvePreferredInstallation(
+            for: .bun,
+            config: config,
+            installations: runtimeInstallations[.bun] ?? []
+        )?.binDir
+        let pythonBinDir = RuntimeManager.resolvePreferredInstallation(
+            for: .python,
+            config: config,
+            installations: runtimeInstallations[.python] ?? []
+        )?.binDir
+
+        switch site.runtime.category {
+        case .javascript:
+            let usesBun = site.runtime == .bun || (site.command?.contains("bun ") == true)
+            if usesBun {
+                return [bunBinDir, nodeBinDir].compactMap { $0 }
+            } else {
+                return [nodeBinDir, bunBinDir].compactMap { $0 }
+            }
+        case .python:
+            return [pythonBinDir].compactMap { $0 }
+        default:
+            return []
+        }
     }
 
     public func reloadProxyAndPHP() throws {
@@ -142,7 +194,7 @@ public final class HerdyEngine {
 
         for site in sites where site.autoStart && site.runtime.usesReverseProxy {
             if !supervisor.state(for: site.id).isRunning {
-                try? supervisor.start(site: site)
+                try? supervisor.start(site: site, extraPathDirs: preferredRuntimeBinDirs(for: site))
             }
         }
         for svc in config.managedServices where svc.autoStart {
@@ -241,7 +293,7 @@ public final class HerdyEngine {
         guard let site = sites.first(where: { $0.id == siteId }) else {
             return
         }
-        try supervisor.start(site: site)
+        try supervisor.start(site: site, extraPathDirs: preferredRuntimeBinDirs(for: site))
     }
 
     public func stopSite(_ siteId: String) {

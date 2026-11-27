@@ -157,12 +157,114 @@ public struct SiteOverride: Codable, Equatable, Sendable {
     }
 }
 
+public enum ManagedRuntimeKind: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case php
+    case node
+    case bun
+    case python
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .php: return "PHP"
+        case .node: return "Node.js"
+        case .bun: return "Bun"
+        case .python: return "Python"
+        }
+    }
+
+    public var symbolName: String {
+        switch self {
+        case .php: return "chevron.left.forwardslash.chevron.right"
+        case .node: return "hexagon"
+        case .bun: return "bolt.fill"
+        case .python: return "terminal.fill"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .php:
+            return "Discovers Homebrew and Herd PHP-FPM installations. Herdy runs isolated on-demand PHP-FPM sockets per PHP version."
+        case .node:
+            return "Discovers Homebrew, nvm, fnm, Volta, mise, asdf, and Herd Node.js binaries. The default version is prepended to dev server PATH."
+        case .bun:
+            return "Discovers ~/.bun, Homebrew, mise, and asdf Bun binaries. The default version is prepended to Bun and JS dev server PATH."
+        case .python:
+            return "Discovers Homebrew, pyenv, uv, mise, asdf, and Python.org binaries. The default version is prepended to Python dev server PATH."
+        }
+    }
+}
+
+public struct RuntimeInstallation: Identifiable, Equatable, Hashable, Sendable {
+    public var id: String { "\(kind.rawValue):\(fullVersion):\(binaryPath)" }
+    public let kind: ManagedRuntimeKind
+    public let version: String
+    public let fullVersion: String
+    public let binaryPath: String
+    public let binDir: String
+    public let source: String
+    public let extraInfo: String?
+
+    public init(
+        kind: ManagedRuntimeKind,
+        version: String,
+        fullVersion: String,
+        binaryPath: String,
+        binDir: String,
+        source: String,
+        extraInfo: String? = nil
+    ) {
+        self.kind = kind
+        self.version = version
+        self.fullVersion = fullVersion
+        self.binaryPath = binaryPath
+        self.binDir = binDir
+        self.source = source
+        self.extraInfo = extraInfo
+    }
+}
+
+public enum RuntimeInstallMethod: Equatable, Hashable, Sendable {
+    case homebrew(formula: String, tap: String?)
+    case shellScript(command: String)
+}
+
+public struct RuntimeInstallRecipe: Identifiable, Equatable, Hashable, Sendable {
+    public let id: String
+    public let kind: ManagedRuntimeKind
+    public let label: String
+    public let matchVersion: String?
+    public let method: RuntimeInstallMethod
+    public let commandPreview: String
+
+    public init(
+        id: String,
+        kind: ManagedRuntimeKind,
+        label: String,
+        matchVersion: String? = nil,
+        method: RuntimeInstallMethod,
+        commandPreview: String
+    ) {
+        self.id = id
+        self.kind = kind
+        self.label = label
+        self.matchVersion = matchVersion
+        self.method = method
+        self.commandPreview = commandPreview
+    }
+}
+
 public struct HerdyConfig: Codable, Equatable, Sendable {
     public var tld: String
     public var parkedPaths: [String]
     public var linkedSites: [String: String]
     public var siteOverrides: [String: SiteOverride]
     public var globalPHPVersion: String?
+    public var globalNodeVersion: String?
+    public var globalBunVersion: String?
+    public var globalPythonVersion: String?
     public var httpPort: Int
     public var httpsPort: Int
     public var dnsPort: Int
@@ -178,6 +280,9 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         case linkedSites
         case siteOverrides
         case globalPHPVersion
+        case globalNodeVersion
+        case globalBunVersion
+        case globalPythonVersion
         case httpPort
         case httpsPort
         case dnsPort
@@ -194,6 +299,9 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         linkedSites: [String: String] = [:],
         siteOverrides: [String: SiteOverride] = [:],
         globalPHPVersion: String? = nil,
+        globalNodeVersion: String? = nil,
+        globalBunVersion: String? = nil,
+        globalPythonVersion: String? = nil,
         httpPort: Int = 80,
         httpsPort: Int = 443,
         dnsPort: Int = 10053,
@@ -208,6 +316,9 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         self.linkedSites = linkedSites
         self.siteOverrides = siteOverrides
         self.globalPHPVersion = globalPHPVersion
+        self.globalNodeVersion = globalNodeVersion
+        self.globalBunVersion = globalBunVersion
+        self.globalPythonVersion = globalPythonVersion
         self.httpPort = httpPort
         self.httpsPort = httpsPort
         self.dnsPort = dnsPort
@@ -225,6 +336,9 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         self.linkedSites = try container.decodeIfPresent([String: String].self, forKey: .linkedSites) ?? [:]
         self.siteOverrides = try container.decodeIfPresent([String: SiteOverride].self, forKey: .siteOverrides) ?? [:]
         self.globalPHPVersion = try container.decodeIfPresent(String.self, forKey: .globalPHPVersion)
+        self.globalNodeVersion = try container.decodeIfPresent(String.self, forKey: .globalNodeVersion)
+        self.globalBunVersion = try container.decodeIfPresent(String.self, forKey: .globalBunVersion)
+        self.globalPythonVersion = try container.decodeIfPresent(String.self, forKey: .globalPythonVersion)
         self.httpPort = try container.decodeIfPresent(Int.self, forKey: .httpPort) ?? 80
         self.httpsPort = try container.decodeIfPresent(Int.self, forKey: .httpsPort) ?? 443
         self.dnsPort = try container.decodeIfPresent(Int.self, forKey: .dnsPort) ?? 10053
@@ -233,6 +347,24 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         self.caddyBinaryPath = try container.decodeIfPresent(String.self, forKey: .caddyBinaryPath)
         self.managedServices = try container.decodeIfPresent([ManagedServiceInstance].self, forKey: .managedServices) ?? []
         self.cloudflareTunnelToken = try container.decodeIfPresent(String.self, forKey: .cloudflareTunnelToken)
+    }
+
+    public func globalRuntimeVersion(for kind: ManagedRuntimeKind) -> String? {
+        switch kind {
+        case .php: return globalPHPVersion
+        case .node: return globalNodeVersion
+        case .bun: return globalBunVersion
+        case .python: return globalPythonVersion
+        }
+    }
+
+    public mutating func setGlobalRuntimeVersion(_ version: String?, for kind: ManagedRuntimeKind) {
+        switch kind {
+        case .php: globalPHPVersion = version
+        case .node: globalNodeVersion = version
+        case .bun: globalBunVersion = version
+        case .python: globalPythonVersion = version
+        }
     }
 }
 

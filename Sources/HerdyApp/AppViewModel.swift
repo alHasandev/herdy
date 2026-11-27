@@ -3,26 +3,24 @@ import Foundation
 import HerdyCore
 import SwiftUI
 
-public enum SidebarTab: String, CaseIterable, Identifiable {
-    case sites = "Sites"
-    case php = "PHP"
-    case services = "Services"
-    case expose = "Expose"
-    case logs = "Logs"
-    case infrastructure = "Infrastructure"
-    case settings = "Settings"
+public enum SidebarTab: Hashable, Identifiable {
+    case sites
+    case runtime(ManagedRuntimeKind)
+    case services
+    case expose
+    case logs
+    case infrastructure
+    case settings
 
-    public var id: String { rawValue }
-
-    public var icon: String {
+    public var id: String {
         switch self {
-        case .sites: return "globe"
-        case .php: return "chevron.left.forwardslash.chevron.right"
-        case .services: return "cylinder.split.1x2"
-        case .expose: return "network"
-        case .logs: return "doc.text.magnifyingglass"
-        case .infrastructure: return "server.rack"
-        case .settings: return "gearshape"
+        case .sites: return "sites"
+        case .runtime(let kind): return "runtime:\(kind.rawValue)"
+        case .services: return "services"
+        case .expose: return "expose"
+        case .logs: return "logs"
+        case .infrastructure: return "infrastructure"
+        case .settings: return "settings"
         }
     }
 }
@@ -32,6 +30,11 @@ public final class AppViewModel: ObservableObject {
     @Published public var selectedTab: SidebarTab = .sites
     @Published public var sites: [DetectedSite] = []
     @Published public var phpInstallations: [PHPInstallation] = []
+    @Published public var runtimeInstallations: [ManagedRuntimeKind: [RuntimeInstallation]] = [:]
+    @Published public var isInstallingRuntime: Bool = false
+    @Published public var installingRecipeID: String? = nil
+    @Published public var runtimeInstallLogs: [String] = []
+    @Published public var lastInstalledRuntimeKind: ManagedRuntimeKind? = nil
     @Published public var config: HerdyConfig = HerdyConfig()
     @Published public var diagnostics: EnvironmentDiagnostics?
     @Published public var logs: [LogEntry] = []
@@ -161,6 +164,9 @@ public final class AppViewModel: ObservableObject {
         config = engine.config
         sites = engine.sites
         phpInstallations = engine.phpInstallations
+        if runtimeInstallations[.php] == nil || !(engine.runtimeInstallations[.php]?.isEmpty ?? true) {
+            runtimeInstallations[.php] = engine.runtimeManager.phpInstallationsAsRuntimes(engine.phpInstallations)
+        }
         logs = engine.logs()
         siteStates = engine.supervisor.allStates()
         managedServices = engine.config.managedServices
@@ -190,17 +196,22 @@ public final class AppViewModel: ObservableObject {
     public func refreshDiagnostics() {
         let eng = engine
         Task.detached(priority: .utility) {
+            eng.refreshRuntimes()
+            let runtimes = eng.runtimeInstallations
+            let phps = eng.phpInstallations
             let diag = eng.runDiagnostics()
             let reqs = DependencyInstaller.checkRequirements(
                 config: eng.config,
                 caddyManager: eng.caddyManager,
                 phpManager: eng.phpManager
             )
-            let avail = ServiceCatalog.discoverAllAvailability(paths: eng.paths, phpInstallations: eng.phpInstallations)
+            let avail = ServiceCatalog.discoverAllAvailability(paths: eng.paths, phpInstallations: phps)
             let cf = eng.exposeManager.findCloudflaredBinary()
             let ts = eng.exposeManager.inspectTailscaleStatus()
             let reverbReady = eng.serviceManager.isStandaloneReverbProvisioned()
             await MainActor.run {
+                self.phpInstallations = phps
+                self.runtimeInstallations = runtimes
                 self.diagnostics = diag
                 self.requirements = reqs
                 self.serviceAvailability = avail
@@ -394,6 +405,89 @@ public final class AppViewModel: ObservableObject {
             syncFromEngine()
         } catch {
             lastError = error.localizedDescription
+        }
+    }
+
+    public func installations(for kind: ManagedRuntimeKind) -> [RuntimeInstallation] {
+        if kind == .php {
+            return runtimeInstallations[.php] ?? engine.runtimeManager.phpInstallationsAsRuntimes(phpInstallations)
+        }
+        return runtimeInstallations[kind] ?? []
+    }
+
+    public func defaultInstallation(for kind: ManagedRuntimeKind) -> RuntimeInstallation? {
+        RuntimeManager.resolvePreferredInstallation(
+            for: kind,
+            config: config,
+            installations: installations(for: kind)
+        )
+    }
+
+    public func setGlobalRuntimeVersion(_ version: String, for kind: ManagedRuntimeKind) {
+        if kind == .php {
+            setGlobalPHPVersion(version)
+            return
+        }
+        lastError = nil
+        do {
+            try engine.updateConfig { $0.setGlobalRuntimeVersion(version, for: kind) }
+            syncFromEngine()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func installRuntime(recipe: RuntimeInstallRecipe) {
+        guard !isInstallingRuntime else { return }
+        lastError = nil
+        isInstallingRuntime = true
+        installingRecipeID = recipe.id
+        lastInstalledRuntimeKind = recipe.kind
+        runtimeInstallLogs = ["Preparing to install \(recipe.label)..."]
+        let eng = engine
+
+        Task.detached(priority: .userInitiated) {
+            do {
+                try eng.runtimeManager.install(recipe: recipe) { line in
+                    Task { @MainActor in
+                        self.runtimeInstallLogs.append(line)
+                    }
+                }
+                await MainActor.run {
+                    self.isInstallingRuntime = false
+                    self.installingRecipeID = nil
+                    self.refreshAll()
+                }
+            } catch {
+                await MainActor.run {
+                    self.isInstallingRuntime = false
+                    self.installingRecipeID = nil
+                    self.lastError = error.localizedDescription
+                    self.runtimeInstallLogs.append("ERROR: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func clearRuntimeInstallLogs() {
+        runtimeInstallLogs = []
+        lastInstalledRuntimeKind = nil
+    }
+
+    public func sites(for kind: ManagedRuntimeKind) -> [DetectedSite] {
+        switch kind {
+        case .php:
+            return sites.filter { $0.runtime.category == .php }
+        case .bun:
+            return sites.filter {
+                $0.runtime == .bun || ($0.runtime.category == .javascript && ($0.command?.contains("bun ") == true))
+            }
+        case .node:
+            return sites.filter {
+                $0.runtime.category == .javascript && $0.runtime != .bun && !($0.command?.contains("bun ") == true)
+            }
+        case .python:
+            return sites.filter { $0.runtime.category == .python }
         }
     }
 

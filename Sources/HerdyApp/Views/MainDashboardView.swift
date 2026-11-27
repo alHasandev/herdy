@@ -3,13 +3,42 @@ import SwiftUI
 
 struct MainDashboardView: View {
     @ObservedObject var viewModel: AppViewModel
+    @State private var isRuntimesExpanded: Bool = true
 
     var body: some View {
         NavigationSplitView {
             VStack(spacing: 0) {
-                List(SidebarTab.allCases, selection: $viewModel.selectedTab) { tab in
-                    Label(tab.rawValue, systemImage: tab.icon)
-                        .tag(tab)
+                List(selection: $viewModel.selectedTab) {
+                    Label("Sites", systemImage: "globe")
+                        .tag(SidebarTab.sites)
+
+                    DisclosureGroup(isExpanded: $isRuntimesExpanded) {
+                        ForEach(ManagedRuntimeKind.allCases) { kind in
+                            HStack(spacing: 6) {
+                                Label(kind.displayName, systemImage: kind.symbolName)
+                                Spacer()
+                                if let active = viewModel.defaultInstallation(for: kind) {
+                                    Text(active.version)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                            .tag(SidebarTab.runtime(kind))
+                        }
+                    } label: {
+                        Label("Runtimes", systemImage: "cpu")
+                    }
+
+                    Label("Services", systemImage: "cylinder.split.1x2")
+                        .tag(SidebarTab.services)
+                    Label("Expose", systemImage: "network")
+                        .tag(SidebarTab.expose)
+                    Label("Logs", systemImage: "doc.text.magnifyingglass")
+                        .tag(SidebarTab.logs)
+                    Label("Infrastructure", systemImage: "server.rack")
+                        .tag(SidebarTab.infrastructure)
+                    Label("Settings", systemImage: "gearshape")
+                        .tag(SidebarTab.settings)
                 }
                 .listStyle(.sidebar)
 
@@ -72,8 +101,8 @@ struct MainDashboardView: View {
                     switch viewModel.selectedTab {
                     case .sites:
                         SitesView(viewModel: viewModel)
-                    case .php:
-                        PHPView(viewModel: viewModel)
+                    case .runtime(let kind):
+                        RuntimeView(viewModel: viewModel, kind: kind)
                     case .services:
                         ServicesView(viewModel: viewModel)
                     case .expose:

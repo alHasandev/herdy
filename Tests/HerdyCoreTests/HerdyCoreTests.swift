@@ -502,6 +502,128 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertTrue(caddyfile.contains("php_fastcgi"))
     }
 
+    func testRuntimeManagerParsingRecipesAndDefaults() throws {
+        // 1. Node.js version parsing
+        let nodeParsed = RuntimeManager.parseNodeVersion("v22.14.0\n")
+        XCTAssertEqual(nodeParsed?.version, "22")
+        XCTAssertEqual(nodeParsed?.fullVersion, "22.14.0")
+        XCTAssertNil(RuntimeManager.parseNodeVersion("not-a-version"))
+        XCTAssertNil(RuntimeManager.parseNodeVersion(""))
+
+        // 2. Bun version parsing
+        let bunParsed = RuntimeManager.parseBunVersion("1.2.4\n")
+        XCTAssertEqual(bunParsed?.version, "1.2")
+        XCTAssertEqual(bunParsed?.fullVersion, "1.2.4")
+
+        // 3. Python version parsing
+        let pyParsed = RuntimeManager.parsePythonVersion("Python 3.13.2\n")
+        XCTAssertEqual(pyParsed?.version, "3.13")
+        XCTAssertEqual(pyParsed?.fullVersion, "3.13.2")
+
+        // 4. Version comparison
+        XCTAssertGreaterThan(RuntimeManager.compareVersions("22.14.0", "20.18.0"), 0)
+        XCTAssertGreaterThan(RuntimeManager.compareVersions("20.18.0", "18.20.4"), 0)
+        XCTAssertGreaterThan(RuntimeManager.compareVersions("3.13.2", "3.12.7"), 0)
+        XCTAssertGreaterThan(RuntimeManager.compareVersions("3.12.7", "3.9.1"), 0)
+
+        // 5. Install recipes exist for every runtime kind
+        for kind in ManagedRuntimeKind.allCases {
+            XCTAssertFalse(RuntimeManager.installRecipes(for: kind).isEmpty, "Missing recipes for \(kind)")
+        }
+
+        // 6. Recipe matching
+        let nodeRecipes = RuntimeManager.installRecipes(for: .node)
+        let node22Recipe = nodeRecipes.first(where: { $0.matchVersion == "22" })!
+        let node20Recipe = nodeRecipes.first(where: { $0.matchVersion == "20" })!
+        let nodeInstallations = [
+            RuntimeInstallation(
+                kind: .node,
+                version: "22",
+                fullVersion: "22.14.0",
+                binaryPath: "/opt/homebrew/opt/node@22/bin/node",
+                binDir: "/opt/homebrew/opt/node@22/bin",
+                source: "Homebrew (node@22)"
+            ),
+            RuntimeInstallation(
+                kind: .node,
+                version: "18",
+                fullVersion: "18.20.4",
+                binaryPath: "/Users/dev/.nvm/versions/node/v18.20.4/bin/node",
+                binDir: "/Users/dev/.nvm/versions/node/v18.20.4/bin",
+                source: "nvm"
+            )
+        ]
+        XCTAssertTrue(RuntimeManager.isRecipeInstalled(node22Recipe, installations: nodeInstallations))
+        XCTAssertFalse(RuntimeManager.isRecipeInstalled(node20Recipe, installations: nodeInstallations))
+
+        let pythonRecipes = RuntimeManager.installRecipes(for: .python)
+        let py313Recipe = pythonRecipes.first(where: { $0.matchVersion == "3.13" })!
+        let py312Recipe = pythonRecipes.first(where: { $0.matchVersion == "3.12" })!
+        let pythonInstallations = [
+            RuntimeInstallation(
+                kind: .python,
+                version: "3.13",
+                fullVersion: "3.13.2",
+                binaryPath: "/opt/homebrew/opt/python@3.13/bin/python3",
+                binDir: "/opt/homebrew/opt/python@3.13/bin",
+                source: "Homebrew (python@3.13)"
+            )
+        ]
+        XCTAssertTrue(RuntimeManager.isRecipeInstalled(py313Recipe, installations: pythonInstallations))
+        XCTAssertFalse(RuntimeManager.isRecipeInstalled(py312Recipe, installations: pythonInstallations))
+
+        // 7. Default resolution (fullVersion, short version, fallback to first)
+        var config = HerdyConfig()
+        XCTAssertEqual(
+            RuntimeManager.resolvePreferredInstallation(for: .node, config: config, installations: nodeInstallations)?.fullVersion,
+            "22.14.0"
+        )
+        config.setGlobalRuntimeVersion("18", for: .node)
+        XCTAssertEqual(
+            RuntimeManager.resolvePreferredInstallation(for: .node, config: config, installations: nodeInstallations)?.fullVersion,
+            "18.20.4"
+        )
+        config.setGlobalRuntimeVersion("22.14.0", for: .node)
+        XCTAssertEqual(
+            RuntimeManager.resolvePreferredInstallation(for: .node, config: config, installations: nodeInstallations)?.fullVersion,
+            "22.14.0"
+        )
+
+        // 8. HerdyConfig backwards-compatible decoding & round-trip encoding
+        let legacyJSON = """
+        {
+          "tld": "test",
+          "parkedPaths": [],
+          "linkedSites": {},
+          "siteOverrides": {}
+        }
+        """
+        let legacyDecoded = try JSONDecoder().decode(HerdyConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertNil(legacyDecoded.globalNodeVersion)
+        XCTAssertNil(legacyDecoded.globalBunVersion)
+        XCTAssertNil(legacyDecoded.globalPythonVersion)
+
+        config.globalBunVersion = "1.2.4"
+        config.globalPythonVersion = "3.13.2"
+        let encoded = try JSONEncoder().encode(config)
+        let roundTripped = try JSONDecoder().decode(HerdyConfig.self, from: encoded)
+        XCTAssertEqual(roundTripped.globalNodeVersion, "22.14.0")
+        XCTAssertEqual(roundTripped.globalBunVersion, "1.2.4")
+        XCTAssertEqual(roundTripped.globalPythonVersion, "3.13.2")
+
+        // 9. Discovery smoke check
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy-runtimes", isDirectory: true))
+        let manager = RuntimeManager(paths: paths)
+        let discovered = manager.discoverAll()
+        for kind in ManagedRuntimeKind.allCases {
+            for item in discovered[kind] ?? [] {
+                XCTAssertFalse(item.version.isEmpty)
+                XCTAssertFalse(item.fullVersion.isEmpty)
+                XCTAssertTrue(FileManager.default.isExecutableFile(atPath: item.binaryPath))
+            }
+        }
+    }
+
     private func createFiles(in dir: URL, files: [String: String]) throws {
         let fm = FileManager.default
         try fm.createDirectory(at: dir, withIntermediateDirectories: true)

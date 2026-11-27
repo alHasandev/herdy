@@ -55,6 +55,9 @@ struct CLI {
             case "php":
                 try handlePHP(args: Array(args.dropFirst()), store: store, phpManager: phpManager)
 
+            case "runtime", "runtimes":
+                try handleRuntime(args: Array(args.dropFirst()), paths: paths, store: store, phpManager: phpManager)
+
             case "secure", "unsecure":
                 let secure = (cmd == "secure")
                 let cwd = FileManager.default.currentDirectoryPath
@@ -76,8 +79,10 @@ struct CLI {
             case "doctor", "status":
                 let config = try store.load()
                 let phps = phpManager.discoverInstallations()
+                let runtimeManager = RuntimeManager(paths: paths, phpManager: phpManager)
+                let runtimes = runtimeManager.discoverAll(phpInstallations: phps)
                 let diag = Diagnostics.diagnose(config: config, caddyManager: caddyManager, phpManager: phpManager)
-                printDiagnostics(diag, config: config, phps: phps, paths: paths)
+                printDiagnostics(diag, config: config, phps: phps, runtimes: runtimes, paths: paths)
 
             case "setup":
                 let flags = Set(args.dropFirst())
@@ -166,6 +171,119 @@ struct CLI {
         }
     }
 
+    private static func parseRuntimeKind(_ raw: String) -> ManagedRuntimeKind? {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "php": return .php
+        case "node", "nodejs", "node.js": return .node
+        case "bun": return .bun
+        case "python", "py": return .python
+        default: return nil
+        }
+    }
+
+    private static func handleRuntime(
+        args: [String],
+        paths: HerdyPaths,
+        store: ConfigStore,
+        phpManager: PHPManager
+    ) throws {
+        let sub = args.first ?? "list"
+        let runtimeManager = RuntimeManager(paths: paths, phpManager: phpManager)
+
+        switch sub {
+        case "list", "ls":
+            let config = try store.load()
+            let kinds: [ManagedRuntimeKind]
+            if let rawKind = args.dropFirst().first {
+                guard let parsed = parseRuntimeKind(rawKind) else {
+                    fputs("Unknown runtime '\(rawKind)'. Expected: php, node, bun, or python.\n", stderr)
+                    Foundation.exit(1)
+                }
+                kinds = [parsed]
+            } else {
+                kinds = ManagedRuntimeKind.allCases
+            }
+
+            for kind in kinds {
+                let installs = runtimeManager.discoverInstallations(for: kind)
+                let preferred = RuntimeManager.resolvePreferredInstallation(for: kind, config: config, installations: installs)
+                print("\(kind.displayName):")
+                if installs.isEmpty {
+                    print("  (none detected — install via `herdy runtime install \(kind.rawValue)`)")
+                } else {
+                    for item in installs {
+                        let marker = preferred?.id == item.id ? "* " : "  "
+                        let extra = item.extraInfo.map { " (\($0))" } ?? ""
+                        print("\(marker)\(kind.displayName) \(item.version) (\(item.fullVersion)) — \(item.source) [\(item.binaryPath)]\(extra)")
+                    }
+                }
+            }
+
+        case "use":
+            let rest = Array(args.dropFirst())
+            guard rest.count >= 2, let kind = parseRuntimeKind(rest[0]) else {
+                fputs("Usage: herdy runtime use <php|node|bun|python> <version>\n", stderr)
+                Foundation.exit(1)
+            }
+            let targetVersion = rest[1]
+            let installs = runtimeManager.discoverInstallations(for: kind)
+            guard let matched = installs.first(where: { $0.version == targetVersion || $0.fullVersion == targetVersion }) else {
+                fputs("\(kind.displayName) \(targetVersion) is not installed.\n", stderr)
+                Foundation.exit(1)
+            }
+            let storedValue = kind == .php ? matched.version : matched.fullVersion
+            _ = try store.update { $0.setGlobalRuntimeVersion(storedValue, for: kind) }
+            print("Global \(kind.displayName) version set to \(matched.fullVersion) (\(matched.source))")
+
+        case "install":
+            let rest = Array(args.dropFirst())
+            let positional = rest.filter { !$0.hasPrefix("-") }
+            let dryRun = rest.contains("--dry-run")
+            guard let rawKind = positional.first, let kind = parseRuntimeKind(rawKind) else {
+                fputs("Usage: herdy runtime install <php|node|bun|python> [recipe-id-or-version] [--dry-run]\n", stderr)
+                Foundation.exit(1)
+            }
+            let recipes = RuntimeManager.installRecipes(for: kind)
+            let recipe: RuntimeInstallRecipe
+            if positional.count >= 2 {
+                let target = positional[1].lowercased()
+                guard let found = recipes.first(where: {
+                    $0.id.lowercased() == target || $0.matchVersion?.lowercased() == target
+                }) else {
+                    let available = recipes.map(\.id).joined(separator: ", ")
+                    fputs("Unknown recipe '\(positional[1])' for \(kind.displayName). Available: \(available)\n", stderr)
+                    Foundation.exit(1)
+                }
+                recipe = found
+            } else {
+                guard let firstRecipe = recipes.first else {
+                    fputs("No install recipes available for \(kind.displayName).\n", stderr)
+                    Foundation.exit(1)
+                }
+                recipe = firstRecipe
+            }
+
+            let installs = runtimeManager.discoverInstallations(for: kind)
+            if RuntimeManager.isRecipeInstalled(recipe, installations: installs) {
+                print("[OK] \(recipe.label) is already installed — skipping")
+                return
+            }
+
+            if dryRun {
+                print("[DRY-RUN] Would run: \(recipe.commandPreview)")
+                return
+            }
+
+            try runtimeManager.install(recipe: recipe) { line in
+                print(line)
+            }
+
+        default:
+            fputs("Unknown runtime subcommand: \(sub)\n", stderr)
+            Foundation.exit(1)
+        }
+    }
+
     private static func handlePorts(args: [String], store: ConfigStore) throws {
         let mode = args.first ?? "status"
         switch mode {
@@ -213,13 +331,21 @@ struct CLI {
         _ diag: EnvironmentDiagnostics,
         config: HerdyConfig,
         phps: [PHPInstallation],
+        runtimes: [ManagedRuntimeKind: [RuntimeInstallation]],
         paths: HerdyPaths
     ) {
+        let nodeList = (runtimes[.node] ?? []).map(\.fullVersion)
+        let bunList = (runtimes[.bun] ?? []).map(\.fullVersion)
+        let pythonList = (runtimes[.python] ?? []).map(\.fullVersion)
+
         print("Herdy Home:   \(paths.rootDir.path)")
         print("TLD:          *.\(config.tld)")
         print("Ports:        HTTP :\(config.httpPort) | HTTPS :\(config.httpsPort) | DNS :\(config.dnsPort)")
         print("Caddy:        \(diag.caddyPath ?? "MISSING (brew install caddy)") \(diag.caddyVersion.map { "(\($0))" } ?? "")")
         print("PHP-FPM:      \(phps.isEmpty ? "None" : phps.map(\.version).joined(separator: ", "))")
+        print("Node.js:      \(nodeList.isEmpty ? "None" : nodeList.joined(separator: ", "))")
+        print("Bun:          \(bunList.isEmpty ? "None" : bunList.joined(separator: ", "))")
+        print("Python:       \(pythonList.isEmpty ? "None" : pythonList.joined(separator: ", "))")
         print("DNS Resolver: \(diag.resolverStatus.descriptionText)")
         if let c = diag.httpPortConflict {
             print("HTTP Conflict:  Port \(c.port) in use by \(c.processName) (PID \(c.pid ?? 0))")
@@ -594,6 +720,9 @@ struct CLI {
           herdy php list                     List discovered PHP-FPM installations
           herdy php use <version>            Set global default PHP version (e.g. 8.4)
           herdy php isolate <ver> [site]     Pin a specific site to a PHP version
+          herdy runtime list [kind]          List discovered PHP, Node.js, Bun, and Python runtimes
+          herdy runtime use <kind> <ver>     Set global default runtime version (php|node|bun|python)
+          herdy runtime install <kind> [ver] Install a runtime version (e.g. node 22, bun, python 3.13)
           herdy secure <site>                Enable HTTPS for a site
           herdy unsecure <site>              Disable HTTPS for a site
           herdy ports [standard|coexist]     Switch between 80/443 and 8080/8443
