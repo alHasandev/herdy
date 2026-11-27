@@ -1,0 +1,111 @@
+# Herdy
+
+Native macOS desktop app (SwiftUI + Menu Bar) and CLI (`herdy`) for **zero-config local web development** (`https://<site>.test`) across **PHP** and **polyglot stacks** (JavaScript/TypeScript, Node.js, Bun, Python, Rust, and Static HTML).
+
+## Key Features
+
+- **Zero-config PHP & Laravel**: Auto-detects Laravel, Symfony, WordPress, and plain PHP projects inside parked directories; manages isolated on-demand `php-fpm` Unix sockets per PHP version (`8.1`, `8.2`, `8.4`, etc.) with per-site PHP version switching.
+- **Auto-HTTPS (`https://<site>.test`)**: Generates a Caddyfile using Caddy's built-in `tls internal` local CA and live-reloads via Caddy's Admin API without restarting processes.
+- **Polyglot Dev Server Supervisor**: Auto-detects and supervises Vite, Next.js, Nuxt, Astro, Bun, Node.js, Django, FastAPI/Uvicorn, Flask, Rust (`cargo run`), Trunk, Leptos, and Static HTML, assigning deterministic upstream ports and proxying them behind `https://<site>.test`.
+- **Embedded Wildcard DNS (`*.test`)**: Built-in RFC 1035 UDP DNS responder (`127.0.0.1:10053`) implemented directly with Apple `Network.framework`.
+- **Coexistence Mode**: Detects port conflicts on `80/443` (e.g., if Laravel Herd is currently running) and lets you switch to `8080/8443` in one click.
+- **Per-Project `herdy.toml` Overrides**: Optional config file inside any project folder.
+
+## Quick Install (Idempotent — Skips Already Installed Tools)
+
+Jalankan installer berikut untuk memeriksa `caddy` dan `php-fpm` (hanya menginstall yang belum terpasang via Homebrew, lalu memasang `Herdy.app` dan CLI `herdy`):
+
+```bash
+# Preview tindakan tanpa mengubah sistem
+./scripts/install.sh --dry-run
+
+# Install missing requirements (Caddy / PHP) + Herdy.app + CLI herdy
+./scripts/install.sh
+```
+
+Jika Anda langsung menjalankan `Herdy.app` tanpa lewat skrip, **Herdy Setup Assistant** juga akan otomatis mendeteksi dependency yang belum ada pada peluncuran pertama dan menyediakan tombol **"Install Missing Requirements"** (serta tombol untuk `/etc/resolver/test` dan `caddy trust`).
+
+## Prerequisites (macOS)
+
+1. Install Caddy (otomatis jika lewat `./scripts/install.sh` / Setup Assistant, atau manual):
+   ```bash
+   brew install caddy
+   ```
+2. Install PHP (jika menggunakan situs PHP — sudah terlewati jika PHP Homebrew sudah ada):
+   ```bash
+   brew install php
+   ```
+3. Configure macOS wildcard DNS resolver for `*.test` (one-time):
+   ```bash
+   sudo mkdir -p /etc/resolver
+   printf "nameserver 127.0.0.1\nport 10053\n" | sudo tee /etc/resolver/test
+   ```
+4. Trust Caddy's local Root CA after starting Herdy once:
+   ```bash
+   XDG_DATA_HOME="$HOME/Library/Application Support/Herdy/caddy/data" \
+   XDG_CONFIG_HOME="$HOME/Library/Application Support/Herdy/caddy/config" \
+   caddy trust
+   ```
+
+## Build & Run
+
+```bash
+# Run tests
+swift test
+
+# Build debug app + CLI
+swift build
+
+# Launch desktop app from CLI
+swift run HerdyApp
+
+# Or package a standalone dist/Herdy.app bundle
+./scripts/bundle-app.sh
+open dist/Herdy.app
+```
+
+## Build `.dmg` for Distribution (Other Macs)
+
+Untuk membuat file `.dmg` yang bisa dipindahkan dan di-install di Mac lain:
+
+```bash
+./scripts/build-dmg.sh
+```
+
+Hasilnya berada di `dist/Herdy-0.1.0.dmg` beserta checksum `.sha256`.
+
+- Untuk distribusi dengan Developer ID certificate Anda:
+  ```bash
+  HERDY_SIGN_IDENTITY="Developer ID Application: Nama Anda (TEAMID)" ./scripts/build-dmg.sh
+  ```
+- **Catatan saat membuka di Mac lain (build ad-hoc tanpa Developer ID)**: klik kanan `Herdy.app` → **Open**, atau jalankan `xattr -dr com.apple.quarantine /Applications/Herdy.app`.
+
+## CLI Quick Reference
+
+```bash
+herdy park ~/Sites
+herdy link my-api ~/Projects/my-api
+herdy sites
+herdy php list
+herdy php use 8.4
+herdy php isolate 8.2 my-legacy-laravel
+herdy secure my-site
+herdy ports coexist   # switch to 8080/8443 if port 80/443 is busy
+herdy doctor
+herdy serve
+```
+
+## `herdy.toml` Example
+
+Place an optional `herdy.toml` in any project root to customize domain, command, port, or environment variables:
+
+```toml
+domain = "api.myapp.test"
+https = true
+command = "bun run --hot src/server.ts"
+port = 4321
+auto_start = true
+
+[env]
+NODE_ENV = "development"
+```

@@ -1,0 +1,152 @@
+import HerdyCore
+import SwiftUI
+
+struct MainDashboardView: View {
+    @ObservedObject var viewModel: AppViewModel
+
+    var body: some View {
+        NavigationSplitView {
+            VStack(spacing: 0) {
+                List(SidebarTab.allCases, selection: $viewModel.selectedTab) { tab in
+                    Label(tab.rawValue, systemImage: tab.icon)
+                        .tag(tab)
+                }
+                .listStyle(.sidebar)
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 8) {
+                    StatusDotRow(label: "Caddy Proxy", active: viewModel.caddyRunning, detail: ":\(viewModel.config.httpsPort)")
+                    StatusDotRow(label: "Wildcard DNS", active: viewModel.dnsRunning, detail: "*.\(viewModel.config.tld)")
+                    StatusDotRow(label: "PHP-FPM Pools", active: !viewModel.activeFPMPools.isEmpty, detail: "\(viewModel.activeFPMPools.count) active")
+
+                    Button {
+                        viewModel.toggleAllServices()
+                    } label: {
+                        Label(
+                            (viewModel.caddyRunning || viewModel.dnsRunning) ? "Stop Services" : "Start Services",
+                            systemImage: (viewModel.caddyRunning || viewModel.dnsRunning) ? "stop.fill" : "play.fill"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint((viewModel.caddyRunning || viewModel.dnsRunning) ? .red : .accentColor)
+                    .padding(.top, 4)
+                }
+                .padding(12)
+            }
+            .navigationSplitViewColumnWidth(min: 190, ideal: 210)
+        } detail: {
+            VStack(spacing: 0) {
+                if let error = viewModel.lastError {
+                    AlertBanner(
+                        title: error,
+                        systemImage: "exclamationmark.triangle.fill",
+                        tint: .red,
+                        actionLabel: "Dismiss",
+                        action: { viewModel.lastError = nil }
+                    )
+                } else if let diag = viewModel.diagnostics, diag.caddyPath == nil {
+                    AlertBanner(
+                        title: "Caddy is not installed. Install Caddy via Homebrew to enable auto-HTTPS & reverse proxy.",
+                        systemImage: "wrench.and.screwdriver.fill",
+                        tint: .orange,
+                        actionLabel: "Install Caddy...",
+                        action: { viewModel.showOnboardingSheet = true }
+                    )
+                } else if let diag = viewModel.diagnostics, diag.hasBlockingPortConflict && !viewModel.caddyRunning {
+                    let procName = diag.httpsPortConflict?.processName ?? diag.httpPortConflict?.processName ?? "another process"
+                    AlertBanner(
+                        title: "Ports \(viewModel.config.httpPort)/\(viewModel.config.httpsPort) are currently used by \(procName).",
+                        systemImage: "network.badge.shield.half.filled",
+                        tint: .orange,
+                        actionLabel: "Use Coexist Ports (8080/8443)",
+                        action: { viewModel.switchToCoexistPorts() }
+                    )
+                }
+
+                Group {
+                    switch viewModel.selectedTab {
+                    case .sites:
+                        SitesView(viewModel: viewModel)
+                    case .php:
+                        PHPView(viewModel: viewModel)
+                    case .services:
+                        ServicesView(viewModel: viewModel)
+                    case .logs:
+                        LogsView(viewModel: viewModel)
+                    case .settings:
+                        SettingsView(viewModel: viewModel)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    viewModel.showOnboardingSheet = true
+                } label: {
+                    Label("Setup Assistant", systemImage: "checklist")
+                }
+                .help("Check and install missing requirements (Caddy, PHP, DNS)")
+
+                Button {
+                    viewModel.refreshAll()
+                } label: {
+                    Label("Refresh", systemImage: "arrow.clockwise")
+                }
+                .help("Rescan parked directories and reload diagnostics")
+            }
+        }
+        .sheet(isPresented: $viewModel.showOnboardingSheet) {
+            OnboardingSheetView(viewModel: viewModel)
+        }
+    }
+}
+
+private struct StatusDotRow: View {
+    let label: String
+    let active: Bool
+    let detail: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Circle()
+                .fill(active ? Color.green : Color.secondary.opacity(0.4))
+                .frame(width: 8, height: 8)
+            Text(label)
+                .font(.caption)
+                .foregroundStyle(.primary)
+            Spacer()
+            Text(detail)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+private struct AlertBanner: View {
+    let title: String
+    let systemImage: String
+    let tint: Color
+    let actionLabel: String
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: systemImage)
+                .foregroundStyle(tint)
+            Text(title)
+                .font(.callout)
+                .lineLimit(2)
+            Spacer()
+            Button(actionLabel, action: action)
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(tint.opacity(0.12))
+    }
+}

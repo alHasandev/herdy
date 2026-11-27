@@ -1,0 +1,433 @@
+import Foundation
+
+public enum ProjectDetector {
+    public static func sanitizeSlug(_ raw: String) -> String {
+        let lower = raw.lowercased()
+        var slug = ""
+        var previousHyphen = false
+        for scalar in lower.unicodeScalars {
+            if CharacterSet.alphanumerics.contains(scalar) {
+                slug.unicodeScalars.append(scalar)
+                previousHyphen = false
+            } else if !previousHyphen && !slug.isEmpty {
+                slug.append("-")
+                previousHyphen = true
+            }
+        }
+        while slug.hasSuffix("-") {
+            slug.removeLast()
+        }
+        return slug.isEmpty ? "site" : slug
+    }
+
+    public static func scanAllSites(
+        config: HerdyConfig,
+        installedPHPs: [PHPInstallation]
+    ) -> [DetectedSite] {
+        let fm = FileManager.default
+        var candidates: [(name: String, path: String, isLinked: Bool)] = []
+        var seenNames = Set<String>()
+
+        for (name, path) in config.linkedSites.sorted(by: { $0.key < $1.key }) {
+            let cleanPath = URL(fileURLWithPath: NSString(string: path).expandingTildeInPath).standardizedFileURL.path
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: cleanPath, isDirectory: &isDir), isDir.boolValue {
+                let slug = sanitizeSlug(name)
+                if seenNames.insert(slug).inserted {
+                    candidates.append((slug, cleanPath, true))
+                }
+            }
+        }
+
+        for parkedRaw in config.parkedPaths {
+            let parked = URL(fileURLWithPath: NSString(string: parkedRaw).expandingTildeInPath).standardizedFileURL.path
+            guard let children = try? fm.contentsOfDirectory(atPath: parked) else {
+                continue
+            }
+            for child in children.sorted() {
+                if child.hasPrefix(".") {
+                    continue
+                }
+                let childPath = (parked as NSString).appendingPathComponent(child)
+                var isDir: ObjCBool = false
+                if fm.fileExists(atPath: childPath, isDirectory: &isDir), isDir.boolValue {
+                    let slug = sanitizeSlug(child)
+                    if seenNames.insert(slug).inserted {
+                        candidates.append((slug, childPath, false))
+                    }
+                }
+            }
+        }
+
+        var usedPorts = Set<Int>()
+        for (_, override) in config.siteOverrides {
+            if let p = override.port {
+                usedPorts.insert(p)
+            }
+        }
+
+        return candidates.map { item in
+            let override = config.siteOverrides[item.name]
+            let port = ConfigStore.allocatePort(
+                for: item.name,
+                basePort: config.baseProxyPort,
+                existingPorts: &usedPorts,
+                preferredPort: override?.port
+            )
+            return detectProject(
+                name: item.name,
+                path: item.path,
+                config: config,
+                installedPHPs: installedPHPs,
+                assignedPort: port,
+                isLinked: item.isLinked
+            )
+        }
+    }
+
+    public static func detectProject(
+        name: String,
+        path: String,
+        config: HerdyConfig,
+        installedPHPs: [PHPInstallation],
+        assignedPort: Int,
+        isLinked: Bool = false
+    ) -> DetectedSite {
+        let fm = FileManager.default
+        let tomlPath = (path as NSString).appendingPathComponent("herdy.toml")
+        var tomlOverride: SiteOverride? = nil
+        if let tomlContent = try? String(contentsOfFile: tomlPath, encoding: .utf8) {
+            tomlOverride = HerdyTomlParser.parse(tomlContent)
+        }
+
+        let uiOverride = config.siteOverrides[name]
+        let mergedOverride = mergeOverrides(base: tomlOverride, top: uiOverride)
+        let effectivePort = mergedOverride.port ?? assignedPort
+
+        let detected = inferRuntime(path: path, port: effectivePort, fileManager: fm)
+
+        let domain = normalizeDomain(
+            raw: mergedOverride.domain,
+            siteName: name,
+            tld: config.tld
+        )
+        let https = mergedOverride.https ?? true
+        let command = mergedOverride.command ?? detected.command
+        let docRoot = mergedOverride.documentRoot ?? detected.documentRoot
+
+        let runtime: RuntimeKind
+        if let cmd = mergedOverride.command, !cmd.isEmpty, detected.runtime == .staticSite {
+            runtime = .custom
+        } else {
+            runtime = detected.runtime
+        }
+
+        let defaultPHP = config.globalPHPVersion ?? installedPHPs.first?.version
+        let phpVersion: String? = runtime.usesPHPFPM
+            ? (mergedOverride.phpVersion ?? defaultPHP)
+            : nil
+
+        let autoStart = mergedOverride.autoStart ?? false
+        let env = mergedOverride.env ?? [:]
+
+        return DetectedSite(
+            id: name,
+            name: name,
+            domain: domain,
+            path: path,
+            runtime: runtime,
+            documentRoot: docRoot,
+            command: command,
+            port: runtime.usesReverseProxy ? effectivePort : nil,
+            phpVersion: phpVersion,
+            https: https,
+            isLinked: isLinked,
+            hasHerdyToml: tomlOverride != nil,
+            autoStart: autoStart,
+            env: env
+        )
+    }
+
+    private static func mergeOverrides(base: SiteOverride?, top: SiteOverride?) -> SiteOverride {
+        var env = base?.env ?? [:]
+        if let topEnv = top?.env {
+            for (k, v) in topEnv {
+                env[k] = v
+            }
+        }
+        return SiteOverride(
+            domain: top?.domain ?? base?.domain,
+            https: top?.https ?? base?.https,
+            phpVersion: top?.phpVersion ?? base?.phpVersion,
+            command: top?.command ?? base?.command,
+            port: top?.port ?? base?.port,
+            documentRoot: top?.documentRoot ?? base?.documentRoot,
+            autoStart: top?.autoStart ?? base?.autoStart,
+            env: env.isEmpty ? nil : env
+        )
+    }
+
+    private static func normalizeDomain(raw: String?, siteName: String, tld: String) -> String {
+        let cleanTld = tld.trimmingCharacters(in: CharacterSet(charactersIn: "."))
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return "\(siteName).\(cleanTld)"
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if trimmed.contains(".") {
+            return trimmed
+        }
+        return "\(trimmed).\(cleanTld)"
+    }
+
+    private struct InferredRuntime {
+        let runtime: RuntimeKind
+        let documentRoot: String
+        let command: String?
+    }
+
+    private static func inferRuntime(
+        path: String,
+        port: Int,
+        fileManager fm: FileManager
+    ) -> InferredRuntime {
+        func exists(_ rel: String) -> Bool {
+            fm.fileExists(atPath: (path as NSString).appendingPathComponent(rel))
+        }
+
+        // 1. PHP ecosystems (zero-config PHP-FPM)
+        if exists("artisan") && exists("composer.json") {
+            return InferredRuntime(runtime: .laravel, documentRoot: exists("public") ? "public" : ".", command: nil)
+        }
+        if exists("bin/console") && exists("composer.json") {
+            return InferredRuntime(runtime: .symfony, documentRoot: exists("public") ? "public" : ".", command: nil)
+        }
+        if exists("wp-config.php") || exists("wp-includes/version.php") {
+            return InferredRuntime(runtime: .wordpress, documentRoot: ".", command: nil)
+        }
+        if exists("composer.json") || exists("public/index.php") || exists("index.php") {
+            let docRoot = exists("public/index.php") ? "public" : "."
+            return InferredRuntime(runtime: .php, documentRoot: docRoot, command: nil)
+        }
+
+        // 2. JavaScript / Node / Bun
+        if exists("package.json") || exists("bunfig.toml") {
+            return inferJavaScriptRuntime(path: path, port: port, exists: exists)
+        }
+
+        // 3. Python
+        if exists("manage.py") || exists("pyproject.toml") || exists("requirements.txt") || exists("app.py") || exists("main.py") {
+            return inferPythonRuntime(path: path, port: port, exists: exists)
+        }
+
+        // 4. Rust
+        if exists("Cargo.toml") {
+            return inferRustRuntime(path: path, port: port, exists: exists)
+        }
+
+        // 5. Static HTML
+        if exists("public/index.html") {
+            return InferredRuntime(runtime: .staticSite, documentRoot: "public", command: nil)
+        }
+        if exists("dist/index.html") {
+            return InferredRuntime(runtime: .staticSite, documentRoot: "dist", command: nil)
+        }
+        if exists("index.html") {
+            return InferredRuntime(runtime: .staticSite, documentRoot: ".", command: nil)
+        }
+
+        return InferredRuntime(runtime: .custom, documentRoot: ".", command: nil)
+    }
+
+    private static func inferJavaScriptRuntime(
+        path: String,
+        port: Int,
+        exists: (String) -> Bool
+    ) -> InferredRuntime {
+        let pkgPath = (path as NSString).appendingPathComponent("package.json")
+        var scripts: [String: String] = [:]
+        var allDeps: [String: String] = [:]
+
+        if let data = try? Data(contentsOf: URL(fileURLWithPath: pkgPath)),
+           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let s = json["scripts"] as? [String: String] {
+                scripts = s
+            }
+            if let deps = json["dependencies"] as? [String: String] {
+                for (k, v) in deps { allDeps[k] = v }
+            }
+            if let devDeps = json["devDependencies"] as? [String: String] {
+                for (k, v) in devDeps { allDeps[k] = v }
+            }
+        }
+
+        let isBun = exists("bun.lock") || exists("bun.lockb") || exists("bunfig.toml")
+        let runner: String
+        let runPrefix: String
+        if isBun {
+            runner = "bun"
+            runPrefix = "bun run"
+        } else if exists("pnpm-lock.yaml") {
+            runner = "pnpm"
+            runPrefix = "pnpm"
+        } else if exists("yarn.lock") {
+            runner = "yarn"
+            runPrefix = "yarn"
+        } else {
+            runner = "npm"
+            runPrefix = "npm run"
+        }
+
+        let devScript = scripts["dev"] ?? ""
+        let startScript = scripts["start"] ?? ""
+        let hasDev = scripts["dev"] != nil
+        let hasStart = scripts["start"] != nil
+
+        if allDeps["next"] != nil || devScript.contains("next") {
+            let cmd = hasDev
+                ? "\(runPrefix) dev -- --port \(port) --hostname 127.0.0.1"
+                : "\(runner)x next dev -p \(port) -H 127.0.0.1"
+            return InferredRuntime(runtime: .nextjs, documentRoot: ".", command: cmd)
+        }
+
+        if allDeps["nuxt"] != nil || devScript.contains("nuxt") {
+            let cmd = hasDev
+                ? "PORT=\(port) HOST=127.0.0.1 \(runPrefix) dev -- --port \(port) --host 127.0.0.1"
+                : "PORT=\(port) HOST=127.0.0.1 \(runner)x nuxt dev --port \(port) --host 127.0.0.1"
+            return InferredRuntime(runtime: .nuxt, documentRoot: ".", command: cmd)
+        }
+
+        if allDeps["astro"] != nil || devScript.contains("astro") {
+            let cmd = hasDev
+                ? "\(runPrefix) dev -- --port \(port) --host 127.0.0.1"
+                : "\(runner)x astro dev --port \(port) --host 127.0.0.1"
+            return InferredRuntime(runtime: .astro, documentRoot: ".", command: cmd)
+        }
+
+        if allDeps["vite"] != nil || devScript.contains("vite") || exists("vite.config.ts") || exists("vite.config.js") {
+            let extraSep = (runner == "npm" || runner == "bun") ? " --" : ""
+            let cmd = hasDev
+                ? "\(runPrefix) dev\(extraSep) --port \(port) --host 127.0.0.1 --strictPort"
+                : "\(runner)x vite --port \(port) --host 127.0.0.1"
+            return InferredRuntime(runtime: .vite, documentRoot: ".", command: cmd)
+        }
+
+        if isBun {
+            let cmd: String
+            if hasDev {
+                cmd = "PORT=\(port) HOST=127.0.0.1 bun run dev"
+            } else if hasStart {
+                cmd = "PORT=\(port) HOST=127.0.0.1 bun run start"
+            } else if exists("src/index.ts") {
+                cmd = "PORT=\(port) HOST=127.0.0.1 bun run --hot src/index.ts"
+            } else if exists("index.ts") {
+                cmd = "PORT=\(port) HOST=127.0.0.1 bun run --hot index.ts"
+            } else {
+                cmd = "PORT=\(port) HOST=127.0.0.1 bun run index.js"
+            }
+            return InferredRuntime(runtime: .bun, documentRoot: ".", command: cmd)
+        }
+
+        let nodeCmd: String
+        if hasDev {
+            nodeCmd = "PORT=\(port) HOST=127.0.0.1 \(runPrefix) dev"
+        } else if hasStart {
+            nodeCmd = "PORT=\(port) HOST=127.0.0.1 \(runPrefix) start"
+        } else if !startScript.isEmpty {
+            nodeCmd = "PORT=\(port) HOST=127.0.0.1 \(startScript)"
+        } else if exists("server.js") {
+            nodeCmd = "PORT=\(port) HOST=127.0.0.1 node server.js"
+        } else {
+            nodeCmd = "PORT=\(port) HOST=127.0.0.1 node index.js"
+        }
+        return InferredRuntime(runtime: .node, documentRoot: ".", command: nodeCmd)
+    }
+
+    private static func inferPythonRuntime(
+        path: String,
+        port: Int,
+        exists: (String) -> Bool
+    ) -> InferredRuntime {
+        let pythonExec: String
+        if exists(".venv/bin/python") {
+            pythonExec = ".venv/bin/python"
+        } else if exists("venv/bin/python") {
+            pythonExec = "venv/bin/python"
+        } else if exists("uv.lock") {
+            pythonExec = "uv run python"
+        } else {
+            pythonExec = "python3"
+        }
+
+        if exists("manage.py") {
+            return InferredRuntime(
+                runtime: .django,
+                documentRoot: ".",
+                command: "\(pythonExec) manage.py runserver 127.0.0.1:\(port)"
+            )
+        }
+
+        let pyproject = (try? String(contentsOfFile: (path as NSString).appendingPathComponent("pyproject.toml"), encoding: .utf8)) ?? ""
+        let requirements = (try? String(contentsOfFile: (path as NSString).appendingPathComponent("requirements.txt"), encoding: .utf8)) ?? ""
+        let combined = (pyproject + "\n" + requirements).lowercased()
+
+        if combined.contains("fastapi") || combined.contains("uvicorn") {
+            let entryModule = exists("app/main.py") ? "app.main:app" : "main:app"
+            return InferredRuntime(
+                runtime: .fastapi,
+                documentRoot: ".",
+                command: "\(pythonExec) -m uvicorn \(entryModule) --host 127.0.0.1 --port \(port) --reload"
+            )
+        }
+
+        if combined.contains("flask") {
+            return InferredRuntime(
+                runtime: .flask,
+                documentRoot: ".",
+                command: "\(pythonExec) -m flask run --host 127.0.0.1 --port \(port)"
+            )
+        }
+
+        if exists("main.py") {
+            return InferredRuntime(
+                runtime: .python,
+                documentRoot: ".",
+                command: "PORT=\(port) HOST=127.0.0.1 \(pythonExec) main.py"
+            )
+        }
+
+        return InferredRuntime(
+            runtime: .python,
+            documentRoot: ".",
+            command: "\(pythonExec) -m http.server \(port) --bind 127.0.0.1"
+        )
+    }
+
+    private static func inferRustRuntime(
+        path: String,
+        port: Int,
+        exists: (String) -> Bool
+    ) -> InferredRuntime {
+        if exists("Trunk.toml") {
+            return InferredRuntime(
+                runtime: .rustTrunk,
+                documentRoot: ".",
+                command: "trunk serve --address 127.0.0.1 --port \(port)"
+            )
+        }
+
+        let cargo = (try? String(contentsOfFile: (path as NSString).appendingPathComponent("Cargo.toml"), encoding: .utf8))?.lowercased() ?? ""
+        if cargo.contains("leptos") {
+            return InferredRuntime(
+                runtime: .rustLeptos,
+                documentRoot: ".",
+                command: "LEPTOS_SITE_ADDR=127.0.0.1:\(port) cargo leptos watch"
+            )
+        }
+
+        return InferredRuntime(
+            runtime: .rust,
+            documentRoot: ".",
+            command: "HOST=127.0.0.1 PORT=\(port) cargo run"
+        )
+    }
+}

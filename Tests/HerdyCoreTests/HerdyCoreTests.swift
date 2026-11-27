@@ -1,0 +1,369 @@
+import Foundation
+import XCTest
+@testable import HerdyCore
+
+final class HerdyCoreTests: XCTestCase {
+    private var tempRoot: URL!
+
+    override func setUpWithError() throws {
+        tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent("herdy-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempRoot, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        if let tempRoot {
+            try? FileManager.default.removeItem(at: tempRoot)
+        }
+    }
+
+    func testProjectDetectorPolyglotStacks() throws {
+        let projectsDir = tempRoot.appendingPathComponent("projects", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)
+
+        // 1. Laravel
+        let laravelDir = projectsDir.appendingPathComponent("my-laravel", isDirectory: true)
+        try createFiles(in: laravelDir, files: [
+            "artisan": "#!/usr/bin/env php",
+            "composer.json": "{\"require\": {\"laravel/framework\": \"^11.0\"}}",
+            "public/index.php": "<?php echo 'ok';"
+        ])
+
+        // 2. Symfony
+        let symfonyDir = projectsDir.appendingPathComponent("symfony-api", isDirectory: true)
+        try createFiles(in: symfonyDir, files: [
+            "bin/console": "#!/usr/bin/env php",
+            "composer.json": "{}",
+            "public/index.php": "<?php"
+        ])
+
+        // 3. WordPress
+        let wpDir = projectsDir.appendingPathComponent("blog-wp", isDirectory: true)
+        try createFiles(in: wpDir, files: [
+            "wp-config.php": "<?php"
+        ])
+
+        // 4. Bun
+        let bunDir = projectsDir.appendingPathComponent("bun-api", isDirectory: true)
+        try createFiles(in: bunDir, files: [
+            "package.json": "{\"name\":\"bun-api\",\"scripts\":{\"dev\":\"bun --hot src/index.ts\"}}",
+            "bun.lock": ""
+        ])
+
+        // 5. Vite + Node
+        let viteDir = projectsDir.appendingPathComponent("vite-ui", isDirectory: true)
+        try createFiles(in: viteDir, files: [
+            "package.json": "{\"scripts\":{\"dev\":\"vite\"},\"devDependencies\":{\"vite\":\"^6.0.0\"}}"
+        ])
+
+        // 6. Next.js
+        let nextDir = projectsDir.appendingPathComponent("next-web", isDirectory: true)
+        try createFiles(in: nextDir, files: [
+            "package.json": "{\"scripts\":{\"dev\":\"next dev\"},\"dependencies\":{\"next\":\"^15.0.0\"}}"
+        ])
+
+        // 7. Python Django
+        let djangoDir = projectsDir.appendingPathComponent("shop-django", isDirectory: true)
+        try createFiles(in: djangoDir, files: [
+            "manage.py": "print('django')"
+        ])
+
+        // 8. Python FastAPI
+        let fastapiDir = projectsDir.appendingPathComponent("ml-fastapi", isDirectory: true)
+        try createFiles(in: fastapiDir, files: [
+            "pyproject.toml": "[project]\ndependencies = [\"fastapi\", \"uvicorn\"]",
+            "app/main.py": "app = None"
+        ])
+
+        // 9. Rust + Trunk
+        let trunkDir = projectsDir.appendingPathComponent("wasm-trunk", isDirectory: true)
+        try createFiles(in: trunkDir, files: [
+            "Cargo.toml": "[package]\nname = \"wasm-trunk\"",
+            "Trunk.toml": ""
+        ])
+
+        // 10. Rust Axum/Cargo
+        let rustDir = projectsDir.appendingPathComponent("axum-service", isDirectory: true)
+        try createFiles(in: rustDir, files: [
+            "Cargo.toml": "[package]\nname = \"axum-service\""
+        ])
+
+        // 11. Static HTML
+        let staticDir = projectsDir.appendingPathComponent("landing-static", isDirectory: true)
+        try createFiles(in: staticDir, files: [
+            "index.html": "<h1>Hello</h1>"
+        ])
+
+        // 12. herdy.toml override
+        let customDir = projectsDir.appendingPathComponent("custom-toml", isDirectory: true)
+        try createFiles(in: customDir, files: [
+            "index.html": "<h1>Override</h1>",
+            "herdy.toml": """
+            # Custom override
+            domain = "api.custom.test"
+            https = false
+            command = "bun run server.ts --port 4999"
+            port = 4999
+            auto_start = true
+
+            [env]
+            APP_ENV = "local"
+            """
+        ])
+
+        let phps = [
+            PHPInstallation(version: "8.4", fullVersion: "8.4.25", phpBinary: "/usr/bin/true", phpFpmBinary: "/usr/bin/true", source: "Test")
+        ]
+        let config = HerdyConfig(parkedPaths: [projectsDir.path], globalPHPVersion: "8.4")
+        let sites = ProjectDetector.scanAllSites(config: config, installedPHPs: phps)
+
+        let byName = Dictionary(uniqueKeysWithValues: sites.map { ($0.name, $0) })
+
+        XCTAssertEqual(byName["my-laravel"]?.runtime, .laravel)
+        XCTAssertEqual(byName["my-laravel"]?.documentRoot, "public")
+        XCTAssertEqual(byName["my-laravel"]?.phpVersion, "8.4")
+        XCTAssertEqual(byName["my-laravel"]?.domain, "my-laravel.test")
+
+        XCTAssertEqual(byName["symfony-api"]?.runtime, .symfony)
+        XCTAssertEqual(byName["blog-wp"]?.runtime, .wordpress)
+        XCTAssertEqual(byName["blog-wp"]?.documentRoot, ".")
+
+        XCTAssertEqual(byName["bun-api"]?.runtime, .bun)
+        XCTAssertTrue(byName["bun-api"]?.command?.contains("bun run dev") == true)
+
+        XCTAssertEqual(byName["vite-ui"]?.runtime, .vite)
+        XCTAssertTrue(byName["vite-ui"]?.command?.contains("--strictPort") == true)
+
+        XCTAssertEqual(byName["next-web"]?.runtime, .nextjs)
+        XCTAssertEqual(byName["shop-django"]?.runtime, .django)
+        XCTAssertEqual(byName["ml-fastapi"]?.runtime, .fastapi)
+        XCTAssertTrue(byName["ml-fastapi"]?.command?.contains("app.main:app") == true)
+
+        XCTAssertEqual(byName["wasm-trunk"]?.runtime, .rustTrunk)
+        XCTAssertEqual(byName["axum-service"]?.runtime, .rust)
+        XCTAssertEqual(byName["landing-static"]?.runtime, .staticSite)
+
+        XCTAssertEqual(byName["custom-toml"]?.runtime, .custom)
+        XCTAssertEqual(byName["custom-toml"]?.domain, "api.custom.test")
+        XCTAssertEqual(byName["custom-toml"]?.https, false)
+        XCTAssertEqual(byName["custom-toml"]?.port, 4999)
+        XCTAssertEqual(byName["custom-toml"]?.autoStart, true)
+        XCTAssertEqual(byName["custom-toml"]?.env["APP_ENV"], "local")
+    }
+
+    func testCaddyfileGenerationWithSpacesAndStacks() {
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("Herdy Data", isDirectory: true))
+        let phpManager = PHPManager(paths: paths)
+        let config = HerdyConfig(httpPort: 8080, httpsPort: 8443)
+
+        let sites = [
+            DetectedSite(
+                id: "laravel-app",
+                name: "laravel-app",
+                domain: "laravel-app.test",
+                path: "/Users/dev/My Projects/laravel-app",
+                runtime: .laravel,
+                documentRoot: "public",
+                phpVersion: "8.4",
+                https: true
+            ),
+            DetectedSite(
+                id: "bun-app",
+                name: "bun-app",
+                domain: "bun-app.test",
+                path: "/Users/dev/My Projects/bun-app",
+                runtime: .bun,
+                documentRoot: ".",
+                command: "bun run dev",
+                port: 4123,
+                https: true
+            ),
+            DetectedSite(
+                id: "docs",
+                name: "docs",
+                domain: "docs.test",
+                path: "/Users/dev/docs",
+                runtime: .staticSite,
+                documentRoot: ".",
+                https: false
+            )
+        ]
+
+        let caddyfile = CaddyManager.generateCaddyfile(config: config, sites: sites, phpManager: phpManager)
+        XCTAssertTrue(caddyfile.contains("http_port 8080"))
+        XCTAssertTrue(caddyfile.contains("https_port 8443"))
+        XCTAssertTrue(caddyfile.contains("https://laravel-app.test {"))
+        XCTAssertTrue(caddyfile.contains("tls internal"))
+        XCTAssertTrue(caddyfile.contains("root * \"/Users/dev/My Projects/laravel-app/public\""))
+        XCTAssertTrue(caddyfile.contains("php_fastcgi \"unix//"))
+        XCTAssertTrue(caddyfile.contains("php-84.sock\""))
+        XCTAssertTrue(caddyfile.contains("reverse_proxy 127.0.0.1:4123"))
+        XCTAssertTrue(caddyfile.contains("http://docs.test {"))
+    }
+
+    func testDNSPacketCodec() throws {
+        let query = buildDNSQueryPacket(txID: 0xABCD, qname: "someweblocaldev.test", qtype: 1)
+        let response = DNSPacketCodec.buildResponse(for: query, tld: "test")
+        XCTAssertNotNil(response)
+        if let response {
+            let bytes = [UInt8](response)
+            XCTAssertEqual(bytes[0], 0xAB)
+            XCTAssertEqual(bytes[1], 0xCD)
+            // QR=1 (0x80), RCODE=0
+            XCTAssertEqual(bytes[2] & 0x80, 0x80)
+            XCTAssertEqual(bytes[3] & 0x0F, 0)
+            // ANCOUNT == 1
+            XCTAssertEqual(bytes[6], 0)
+            XCTAssertEqual(bytes[7], 1)
+            // Last 4 bytes == 127.0.0.1
+            XCTAssertEqual(Array(bytes.suffix(4)), [127, 0, 0, 1])
+        }
+
+        let aaaaQuery = buildDNSQueryPacket(txID: 0x1122, qname: "api.myapp.test", qtype: 28)
+        let aaaaResponse = DNSPacketCodec.buildResponse(for: aaaaQuery, tld: "test")
+        XCTAssertNotNil(aaaaResponse)
+        if let aaaaResponse {
+            let bytes = [UInt8](aaaaResponse)
+            XCTAssertEqual(bytes[7], 1)
+            XCTAssertEqual(Array(bytes.suffix(16)), [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1])
+        }
+
+        let httpsQuery = buildDNSQueryPacket(txID: 0x2233, qname: "app.test", qtype: 65)
+        let httpsResponse = DNSPacketCodec.buildResponse(for: httpsQuery, tld: "test")
+        XCTAssertNotNil(httpsResponse)
+        if let httpsResponse {
+            let bytes = [UInt8](httpsResponse)
+            XCTAssertEqual(bytes[3] & 0x0F, 0) // NOERROR
+            XCTAssertEqual(bytes[7], 0) // ANCOUNT=0
+        }
+
+        let nxQuery = buildDNSQueryPacket(txID: 0x3344, qname: "example.com", qtype: 1)
+        let nxResponse = DNSPacketCodec.buildResponse(for: nxQuery, tld: "test")
+        XCTAssertNotNil(nxResponse)
+        if let nxResponse {
+            let bytes = [UInt8](nxResponse)
+            // RCODE == 3 (NXDOMAIN)
+            XCTAssertEqual(bytes[3] & 0x0F, 3)
+            XCTAssertEqual(bytes[7], 0)
+        }
+
+        XCTAssertNil(DNSPacketCodec.buildResponse(for: Data([0x00, 0x01]), tld: "test"))
+    }
+
+    func testConfigStorePersistenceAndPortAllocation() throws {
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy-home", isDirectory: true))
+        let store = ConfigStore(paths: paths)
+
+        let parked = tempRoot.appendingPathComponent("Sites", isDirectory: true).path
+        _ = try store.park(path: parked)
+        _ = try store.link(name: "Custom App", path: parked)
+        _ = try store.setSiteOverride(siteName: "custom-app") {
+            $0.https = false
+            $0.phpVersion = "8.2"
+        }
+
+        let reloaded = try store.load()
+        XCTAssertEqual(reloaded.parkedPaths, [URL(fileURLWithPath: parked).standardizedFileURL.path])
+        XCTAssertEqual(reloaded.linkedSites["custom-app"], URL(fileURLWithPath: parked).standardizedFileURL.path)
+        XCTAssertEqual(reloaded.siteOverrides["custom-app"]?.https, false)
+        XCTAssertEqual(reloaded.siteOverrides["custom-app"]?.phpVersion, "8.2")
+
+        var used = Set<Int>()
+        let p1 = ConfigStore.allocatePort(for: "app-one", basePort: 4100, existingPorts: &used)
+        let p2 = ConfigStore.allocatePort(for: "app-two", basePort: 4100, existingPorts: &used)
+        XCTAssertNotEqual(p1, p2)
+        XCTAssertTrue(p1 >= 4100 && p2 >= 4100)
+    }
+
+    func testPHPManagerDiscoveryAndConfigGeneration() {
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy-php", isDirectory: true))
+        let manager = PHPManager(paths: paths)
+        let conf = PHPManager.generateFPMConfig(
+            version: "8.4",
+            socketPath: "/tmp/herdy/php-84.sock",
+            pidPath: "/tmp/herdy/php-84.pid",
+            errorLogPath: "/tmp/herdy/php-84.log"
+        )
+        XCTAssertTrue(conf.contains("daemonize = no"))
+        XCTAssertTrue(conf.contains("pm = ondemand"))
+        XCTAssertTrue(conf.contains("listen = \"/tmp/herdy/php-84.sock\""))
+
+        // Discovery should work cleanly without throwing (on this host Homebrew PHPs exist)
+        let installs = manager.discoverInstallations()
+        for install in installs {
+            XCTAssertFalse(install.version.isEmpty)
+            XCTAssertTrue(FileManager.default.isExecutableFile(atPath: install.phpBinary))
+            XCTAssertTrue(FileManager.default.isExecutableFile(atPath: install.phpFpmBinary))
+        }
+    }
+
+    func testDependencyInstallerPlanIsIdempotent() throws {
+        let allInstalled = [
+            RequirementStatus(id: "homebrew", name: "Homebrew", installed: true, installedPath: "/opt/homebrew/bin/brew", brewFormula: nil, isRequired: false),
+            RequirementStatus(id: "caddy", name: "Caddy", installed: true, installedPath: "/opt/homebrew/bin/caddy", brewFormula: "caddy", isRequired: true),
+            RequirementStatus(id: "php", name: "PHP (PHP-FPM)", installed: true, installedPath: "/opt/homebrew/opt/php@8.4/bin/php", brewFormula: "php", isRequired: false)
+        ]
+        let completePlan = DependencyInstaller.buildInstallPlan(from: allInstalled)
+        XCTAssertTrue(completePlan.isComplete)
+        XCTAssertEqual(completePlan.missingFormulas, [])
+        XCTAssertEqual(completePlan.skippedNames, ["Caddy", "PHP (PHP-FPM)"])
+
+        // Calling installMissing with no missing formulas must be a no-op without invoking brew
+        var messages: [String] = []
+        try DependencyInstaller.installMissing(plan: completePlan) { messages.append($0) }
+        XCTAssertTrue(messages.contains(where: { $0.contains("already installed") }))
+
+        let onlyCaddyMissing = [
+            RequirementStatus(id: "homebrew", name: "Homebrew", installed: true, installedPath: "/opt/homebrew/bin/brew", brewFormula: nil, isRequired: false),
+            RequirementStatus(id: "caddy", name: "Caddy", installed: false, installedPath: nil, brewFormula: "caddy", isRequired: true),
+            RequirementStatus(id: "php", name: "PHP (PHP-FPM)", installed: true, installedPath: "/opt/homebrew/opt/php@8.4/bin/php", brewFormula: "php", isRequired: false)
+        ]
+        let partialPlan = DependencyInstaller.buildInstallPlan(from: onlyCaddyMissing)
+        XCTAssertFalse(partialPlan.isComplete)
+        XCTAssertEqual(partialPlan.missingFormulas, ["caddy"])
+        XCTAssertEqual(partialPlan.skippedNames, ["PHP (PHP-FPM)"])
+
+        let bothMissing = [
+            RequirementStatus(id: "homebrew", name: "Homebrew", installed: true, installedPath: "/opt/homebrew/bin/brew", brewFormula: nil, isRequired: false),
+            RequirementStatus(id: "caddy", name: "Caddy", installed: false, installedPath: nil, brewFormula: "caddy", isRequired: true),
+            RequirementStatus(id: "php", name: "PHP (PHP-FPM)", installed: false, installedPath: nil, brewFormula: "php", isRequired: false)
+        ]
+        let fullMissingPlan = DependencyInstaller.buildInstallPlan(from: bothMissing)
+        XCTAssertEqual(fullMissingPlan.missingFormulas, ["caddy", "php"])
+        XCTAssertEqual(fullMissingPlan.skippedNames, [])
+
+        let resolverCmd = DependencyInstaller.buildResolverShellCommand(tld: "test", dnsPort: 10053)
+        XCTAssertEqual(
+            resolverCmd,
+            "mkdir -p /etc/resolver && printf 'nameserver 127.0.0.1\\nport 10053\\n' > /etc/resolver/test"
+        )
+    }
+
+    private func createFiles(in dir: URL, files: [String: String]) throws {
+        let fm = FileManager.default
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        for (relPath, content) in files {
+            let fileURL = dir.appendingPathComponent(relPath)
+            try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try content.write(to: fileURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private func buildDNSQueryPacket(txID: UInt16, qname: String, qtype: UInt16) -> Data {
+        var data = Data()
+        data.append(UInt8((txID >> 8) & 0xFF))
+        data.append(UInt8(txID & 0xFF))
+        data.append(contentsOf: [0x01, 0x00]) // Standard query, RD=1
+        data.append(contentsOf: [0x00, 0x01]) // QDCOUNT=1
+        data.append(contentsOf: [0x00, 0x00, 0x00, 0x00, 0x00, 0x00])
+        for label in qname.split(separator: ".") {
+            let utf8 = Array(label.utf8)
+            data.append(UInt8(utf8.count))
+            data.append(contentsOf: utf8)
+        }
+        data.append(0x00)
+        data.append(UInt8((qtype >> 8) & 0xFF))
+        data.append(UInt8(qtype & 0xFF))
+        data.append(contentsOf: [0x00, 0x01]) // QCLASS=IN
+        return data
+    }
+}

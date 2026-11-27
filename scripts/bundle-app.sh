@@ -1,0 +1,70 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+HERDY_VERSION="${HERDY_VERSION:-0.1.0}"
+HERDY_SIGN_IDENTITY="${HERDY_SIGN_IDENTITY:--}"
+
+SWIFT_FLAGS=()
+if [[ "${HERDY_NO_SANDBOX:-0}" == "1" ]]; then
+    SWIFT_FLAGS+=(--disable-sandbox)
+fi
+
+APP_DIR="$ROOT_DIR/dist/Herdy.app"
+rm -rf "$APP_DIR"
+mkdir -p "$APP_DIR/Contents/MacOS"
+mkdir -p "$APP_DIR/Contents/Resources"
+
+echo "Building release binaries (HerdyApp + herdy)..."
+swift build -c release "${SWIFT_FLAGS[@]}"
+
+BIN_DIR="$(swift build -c release "${SWIFT_FLAGS[@]}" --show-bin-path)"
+cp "$BIN_DIR/HerdyApp" "$APP_DIR/Contents/MacOS/HerdyApp"
+cp "$BIN_DIR/herdy" "$APP_DIR/Contents/Resources/herdy"
+chmod +x "$APP_DIR/Contents/MacOS/HerdyApp" "$APP_DIR/Contents/Resources/herdy"
+
+cat > "$APP_DIR/Contents/Info.plist" << EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>en</string>
+    <key>CFBundleDisplayName</key>
+    <string>Herdy</string>
+    <key>CFBundleExecutable</key>
+    <string>HerdyApp</string>
+    <key>CFBundleIdentifier</key>
+    <string>dev.herdy.app</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>Herdy</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${HERDY_VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+</dict>
+</plist>
+EOF
+
+SIGN_ARGS=(--force --deep --sign "$HERDY_SIGN_IDENTITY")
+if [[ "$HERDY_SIGN_IDENTITY" != "-" ]]; then
+    SIGN_ARGS+=(--options runtime --timestamp)
+    echo "Code-signing bundle with identity: $HERDY_SIGN_IDENTITY"
+else
+    echo "Code-signing bundle (ad-hoc)..."
+fi
+
+codesign "${SIGN_ARGS[@]}" "$APP_DIR"
+codesign --verify --verbose=2 "$APP_DIR"
+
+echo "Bundled successfully at: $APP_DIR"

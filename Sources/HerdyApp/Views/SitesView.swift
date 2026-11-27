@@ -1,0 +1,425 @@
+import AppKit
+import HerdyCore
+import SwiftUI
+
+struct SitesView: View {
+    @ObservedObject var viewModel: AppViewModel
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 0) {
+                VStack(spacing: 8) {
+                    HStack {
+                        Image(systemName: "magnifyingglass")
+                            .foregroundStyle(.secondary)
+                        TextField("Search sites or runtimes...", text: $viewModel.searchText)
+                            .textFieldStyle(.plain)
+                    }
+                    .padding(7)
+                    .background(Color.secondary.opacity(0.1))
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            FilterPill(title: "All", selected: viewModel.selectedCategory == nil) {
+                                viewModel.selectedCategory = nil
+                            }
+                            ForEach(RuntimeCategory.allCases, id: \.self) { category in
+                                FilterPill(title: category.displayName, selected: viewModel.selectedCategory == category) {
+                                    viewModel.selectedCategory = category
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(10)
+
+                Divider()
+
+                if viewModel.filteredSites.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "folder.badge.plus")
+                            .font(.largeTitle)
+                            .foregroundStyle(.secondary)
+                        Text("No Sites Detected")
+                            .font(.headline)
+                        Text("Park a directory containing PHP, JS/Node/Bun, Python, Rust, or static projects.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .multilineTextAlignment(.center)
+                        Button("Park Projects Folder...") {
+                            pickDirectory { path in
+                                viewModel.parkDirectory(path)
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                    }
+                    .padding(24)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    List(viewModel.filteredSites, selection: $viewModel.selectedSiteID) { site in
+                        SiteListRow(
+                            site: site,
+                            state: viewModel.siteStates[site.id] ?? .stopped,
+                            httpPort: viewModel.config.httpPort,
+                            httpsPort: viewModel.config.httpsPort
+                        )
+                        .tag(site.id)
+                    }
+                    .listStyle(.inset)
+                }
+            }
+            .frame(minWidth: 280, idealWidth: 320)
+
+            if let site = viewModel.selectedSite {
+                SiteDetailView(viewModel: viewModel, site: site)
+            } else {
+                VStack(spacing: 8) {
+                    Image(systemName: "globe")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                    Text("Select a site to inspect or start")
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func pickDirectory(completion: @escaping (String) -> Void) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            completion(url.path)
+        }
+    }
+}
+
+private struct FilterPill: View {
+    let title: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.caption.weight(.medium))
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(selected ? Color.accentColor : Color.secondary.opacity(0.14))
+                .foregroundStyle(selected ? Color.white : Color.primary)
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct SiteListRow: View {
+    let site: DetectedSite
+    let state: ProcessState
+    let httpPort: Int
+    let httpsPortValue: Int
+
+    init(site: DetectedSite, state: ProcessState, httpPort: Int, httpsPort: Int) {
+        self.site = site
+        self.state = state
+        self.httpPort = httpPort
+        self.httpsPortValue = httpsPort
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: site.runtime.symbolName)
+                .foregroundStyle(colorForRuntime(site.runtime.category))
+                .frame(width: 20)
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(site.name)
+                        .font(.body.weight(.medium))
+                        .lineLimit(1)
+                    if site.hasHerdyToml {
+                        Text("herdy.toml")
+                            .font(.caption2.monospaced())
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.secondary.opacity(0.15))
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                    }
+                }
+                Text(site.urlString(httpPort: httpPort, httpsPort: httpsPortValue))
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+
+            Spacer()
+
+            VStack(alignment: .trailing, spacing: 3) {
+                Text(site.runtime.displayName)
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                if site.runtime.usesPHPFPM {
+                    Text("PHP \(site.phpVersion ?? "?")")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.blue)
+                } else if site.runtime.usesReverseProxy {
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(state.isRunning ? Color.green : Color.secondary.opacity(0.4))
+                            .frame(width: 7, height: 7)
+                        Text(":\(site.port ?? 0)")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+private struct SiteDetailView: View {
+    @ObservedObject var viewModel: AppViewModel
+    let site: DetectedSite
+
+    @State private var editedCommand: String = ""
+    @State private var editedPort: String = ""
+    @State private var loadedSiteID: String = ""
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                // Header
+                HStack(alignment: .top) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Image(systemName: site.runtime.symbolName)
+                                .font(.title2)
+                                .foregroundStyle(colorForRuntime(site.runtime.category))
+                            Text(site.name)
+                                .font(.title.bold())
+                            Text(site.runtime.displayName)
+                                .font(.caption.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(colorForRuntime(site.runtime.category).opacity(0.15))
+                                .foregroundStyle(colorForRuntime(site.runtime.category))
+                                .clipShape(Capsule())
+                        }
+
+                        let url = site.urlString(httpPort: viewModel.config.httpPort, httpsPort: viewModel.config.httpsPort)
+                        Button {
+                            viewModel.openSiteInBrowser(site)
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: site.https ? "lock.fill" : "lock.open")
+                                    .foregroundStyle(site.https ? .green : .orange)
+                                Text(url)
+                                    .font(.callout.monospaced())
+                                Image(systemName: "arrow.up.right.square")
+                            }
+                        }
+                        .buttonStyle(.link)
+                    }
+
+                    Spacer()
+
+                    HStack(spacing: 8) {
+                        Button {
+                            viewModel.openInFinder(site.path)
+                        } label: {
+                            Label("Finder", systemImage: "folder")
+                        }
+                        Button {
+                            viewModel.openInTerminal(site.path)
+                        } label: {
+                            Label("Terminal", systemImage: "terminal")
+                        }
+                    }
+                }
+
+                Divider()
+
+                // Routing & HTTPS Settings
+                GroupBox("Routing & Security") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        InfoRow(label: "Project Path", value: site.path)
+                        InfoRow(label: "Document Root", value: site.resolvedDocumentRootPath)
+                        Toggle(
+                            "Enable HTTPS (`tls internal`)",
+                            isOn: Binding(
+                                get: { site.https },
+                                set: { viewModel.setSiteHTTPS(site.id, enabled: $0) }
+                            )
+                        )
+
+                        if site.runtime.usesPHPFPM {
+                            HStack {
+                                Text("PHP Version")
+                                Spacer()
+                                Picker(
+                                    "",
+                                    selection: Binding(
+                                        get: { site.phpVersion ?? viewModel.phpInstallations.first?.version ?? "" },
+                                        set: { newVal in
+                                            viewModel.setSitePHPVersion(site.id, version: newVal.isEmpty ? nil : newVal)
+                                        }
+                                    )
+                                ) {
+                                    ForEach(viewModel.phpInstallations) { php in
+                                        Text("PHP \(php.version) (\(php.fullVersion))").tag(php.version)
+                                    }
+                                }
+                                .labelsHidden()
+                                .frame(width: 240)
+                            }
+                        }
+                    }
+                    .padding(6)
+                }
+
+                // Polyglot Process Runner
+                if site.runtime.usesReverseProxy {
+                    let procState = viewModel.siteStates[site.id] ?? .stopped
+
+                    GroupBox("Dev Server Process (Reverse Proxy)") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            HStack {
+                                Circle()
+                                    .fill(procState.isRunning ? Color.green : Color.secondary.opacity(0.4))
+                                    .frame(width: 9, height: 9)
+                                Text(procState.label)
+                                    .font(.callout.weight(.medium))
+
+                                Spacer()
+
+                                if procState.isRunning {
+                                    Button("Restart") {
+                                        viewModel.restartSite(site.id)
+                                    }
+                                    Button("Stop") {
+                                        viewModel.stopSite(site.id)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(.red)
+                                } else {
+                                    Button("Start Server") {
+                                        viewModel.startSite(site.id)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                }
+                            }
+
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("Command")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                TextField("e.g. bun run dev -- --port $PORT", text: $editedCommand)
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.callout.monospaced())
+                            }
+
+                            HStack {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("Upstream Port (127.0.0.1)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    TextField("4100", text: $editedPort)
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.callout.monospaced())
+                                        .frame(width: 110)
+                                }
+
+                                Spacer()
+
+                                Toggle(
+                                    "Auto-start with Herdy",
+                                    isOn: Binding(
+                                        get: { site.autoStart },
+                                        set: { viewModel.setSiteAutoStart(site.id, enabled: $0) }
+                                    )
+                                )
+                                .padding(.top, 16)
+
+                                Button("Save Command & Port") {
+                                    let parsedPort = Int(editedPort.trimmingCharacters(in: .whitespacesAndNewlines))
+                                    viewModel.saveSiteCommand(site.id, command: editedCommand, port: parsedPort)
+                                }
+                                .padding(.top, 16)
+                            }
+                        }
+                        .padding(6)
+                    }
+
+                    // Live Site Log Tail
+                    let siteLogs = viewModel.logs.filter { $0.source == site.id }.suffix(40)
+                    GroupBox("Site Output Logs") {
+                        if siteLogs.isEmpty {
+                            Text("No process output yet. Start the dev server to view live logs.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                        } else {
+                            ScrollView {
+                                LazyVStack(alignment: .leading, spacing: 2) {
+                                    ForEach(Array(siteLogs)) { entry in
+                                        Text(entry.message)
+                                            .font(.caption.monospaced())
+                                            .foregroundStyle(entry.stream == .stderr ? .orange : .primary)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(6)
+                            }
+                            .frame(height: 170)
+                        }
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .onAppear { syncFields() }
+        .onChange(of: site.id) { _, _ in syncFields() }
+    }
+
+    private func syncFields() {
+        if loadedSiteID != site.id {
+            loadedSiteID = site.id
+            editedCommand = site.command ?? ""
+            editedPort = site.port.map(String.init) ?? ""
+        }
+    }
+}
+
+private struct InfoRow: View {
+    let label: String
+    let value: String
+
+    var body: some View {
+        HStack(alignment: .top) {
+            Text(label)
+                .foregroundStyle(.secondary)
+                .frame(width: 120, alignment: .leading)
+            Text(value)
+                .font(.callout.monospaced())
+                .textSelection(.enabled)
+            Spacer()
+        }
+    }
+}
+
+private func colorForRuntime(_ category: RuntimeCategory) -> Color {
+    switch category {
+    case .php: return .indigo
+    case .javascript: return .yellow
+    case .python: return .blue
+    case .rust: return .orange
+    case .staticSite: return .teal
+    case .custom: return .purple
+    }
+}
