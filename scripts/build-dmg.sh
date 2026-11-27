@@ -4,7 +4,6 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-HERDY_VERSION="${HERDY_VERSION:-0.1.0}"
 HERDY_SIGN_IDENTITY="${HERDY_SIGN_IDENTITY:--}"
 SKIP_BUILD=0
 
@@ -34,7 +33,6 @@ EOF
 done
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
-    HERDY_VERSION="$HERDY_VERSION" \
     HERDY_SIGN_IDENTITY="$HERDY_SIGN_IDENTITY" \
     "$ROOT_DIR/scripts/bundle-app.sh"
 fi
@@ -45,7 +43,8 @@ if [[ ! -d "$APP_DIR" ]]; then
     exit 1
 fi
 
-DMG_NAME="Herdy-${HERDY_VERSION}.dmg"
+RELEASE_VERSION="$(plutil -extract CFBundleShortVersionString raw "$APP_DIR/Contents/Info.plist")"
+DMG_NAME="Herdy-${RELEASE_VERSION}.dmg"
 DMG_PATH="$ROOT_DIR/dist/$DMG_NAME"
 STAGE_DIR="$ROOT_DIR/dist/dmg-stage"
 

@@ -76,6 +76,7 @@ public final class AppViewModel: ObservableObject {
 
     private var hasEvaluatedInitialOnboarding = false
     private let engine: HerdyEngine
+    let sourceUpdater: SourceUpdater
 
     public init() {
         do {
@@ -83,6 +84,7 @@ public final class AppViewModel: ObservableObject {
         } catch {
             fatalError("Failed to initialize HerdyEngine: \(error)")
         }
+        sourceUpdater = SourceUpdater(logDirectory: engine.paths.logsDir)
 
         syncFromEngine()
 

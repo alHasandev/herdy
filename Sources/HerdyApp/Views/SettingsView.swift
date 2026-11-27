@@ -18,6 +18,8 @@ struct SettingsView: View {
                 Text("Settings")
                     .font(.title2.bold())
 
+                SourceUpdateView(updater: viewModel.sourceUpdater)
+
                 // Parked Directories
                 GroupBox("Parked Directories") {
                     VStack(alignment: .leading, spacing: 10) {

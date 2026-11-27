@@ -4,8 +4,9 @@ set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
-HERDY_VERSION="${HERDY_VERSION:-0.1.0}"
 HERDY_SIGN_IDENTITY="${HERDY_SIGN_IDENTITY:--}"
+BUILD_INFO="$("$ROOT_DIR/scripts/build-info.sh" "$ROOT_DIR")"
+IFS=$'\t' read -r RELEASE_VERSION BUILD_NUMBER SOURCE_COMMIT <<< "$BUILD_INFO"
 
 set --
 if [[ "${HERDY_NO_SANDBOX:-0}" == "1" ]]; then
@@ -45,9 +46,11 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>${HERDY_VERSION}</string>
+    <string>${RELEASE_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${BUILD_NUMBER}</string>
+    <key>HerdySourceCommit</key>
+    <string>${SOURCE_COMMIT}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
     <key>NSHighResolutionCapable</key>

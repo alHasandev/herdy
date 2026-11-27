@@ -22,6 +22,11 @@ struct OnboardingSheetView: View {
 
             Divider()
 
+            SourceUpdateView(updater: viewModel.sourceUpdater) {
+                // macOS defers the updater's quit request while a sheet is open.
+                dismiss()
+            }
+
             VStack(spacing: 8) {
                 ForEach(viewModel.requirements) { req in
                     HStack(spacing: 10) {

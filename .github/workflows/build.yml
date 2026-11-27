@@ -1,0 +1,41 @@
+name: Build Herdy
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Run tests
+        run: swift test
+
+      - name: Build and verify the DMG
+        id: package
+        shell: bash
+        run: |
+          ./scripts/build-dmg.sh
+          info="$(./scripts/build-info.sh "$PWD" "$GITHUB_SHA")"
+          IFS=$'\t' read -r version build commit <<< "$info"
+          plist=dist/Herdy.app/Contents/Info.plist
+          test "$(plutil -extract CFBundleShortVersionString raw "$plist")" = "$version"
+          test "$(plutil -extract CFBundleVersion raw "$plist")" = "$build"
+          test "$(plutil -extract HerdySourceCommit raw "$plist")" = "$commit"
+          echo "artifact=Herdy-${version}-build-${build}" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.package.outputs.artifact }}
+          path: |
+            dist/*.dmg
+            dist/*.dmg.sha256
+          if-no-files-found: error
