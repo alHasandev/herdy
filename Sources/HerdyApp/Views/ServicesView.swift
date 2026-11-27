@@ -436,12 +436,9 @@ private struct ClientOnlyDatabaseCard: View {
                     }
                     .controlSize(.small)
 
-                    Button {
+                    CopyEnvButton {
                         viewModel.copyDatabaseConnectionEnv(connection)
-                    } label: {
-                        Label("Copy .env", systemImage: "doc.on.doc")
                     }
-                    .controlSize(.small)
 
                     Button(showEnvPreview ? "Hide .env" : "Preview .env") {
                         showEnvPreview.toggle()
@@ -714,12 +711,9 @@ private struct ManagedServiceCard: View {
                         .disabled(!state.isRunning)
                     }
 
-                    Button {
+                    CopyEnvButton {
                         viewModel.copyServiceEnv(instance)
-                    } label: {
-                        Label("Copy .env", systemImage: "doc.on.doc")
                     }
-                    .controlSize(.small)
 
                     Button(showEnvPreview ? "Hide .env" : "Preview .env") {
                         showEnvPreview.toggle()
@@ -769,6 +763,42 @@ private struct ManagedServiceCard: View {
                 }
             }
             .padding(8)
+        }
+    }
+}
+
+private struct CopyEnvButton: View {
+    let action: () -> Void
+
+    @State private var didCopy = false
+    @State private var resetTask: Task<Void, Never>? = nil
+
+    var body: some View {
+        Button {
+            action()
+            resetTask?.cancel()
+            withAnimation(.easeInOut(duration: 0.15)) {
+                didCopy = true
+            }
+            resetTask = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(1.8))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.15)) {
+                    didCopy = false
+                }
+            }
+        } label: {
+            if didCopy {
+                Label("Copied", systemImage: "checkmark")
+                    .foregroundStyle(.green)
+            } else {
+                Label("Copy .env", systemImage: "doc.on.doc")
+            }
+        }
+        .controlSize(.small)
+        .onDisappear {
+            resetTask?.cancel()
+            resetTask = nil
         }
     }
 }

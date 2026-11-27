@@ -125,6 +125,17 @@ struct MainDashboardView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .overlay(alignment: .bottom) {
+                if let toast = viewModel.activeToast {
+                    ToastBanner(toast: toast) {
+                        viewModel.dismissToast()
+                    }
+                    .padding(.bottom, 18)
+                    .padding(.horizontal, 20)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            .animation(.spring(duration: 0.25), value: viewModel.activeToast)
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -207,5 +218,37 @@ private struct AlertBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(tint.opacity(0.12))
+    }
+}
+
+private struct ToastBanner: View {
+    let toast: ToastNotification
+    let onDismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: toast.systemImage)
+                .foregroundStyle(.green)
+            Text(toast.message)
+                .font(.callout.weight(.medium))
+                .lineLimit(2)
+            Button {
+                onDismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("Dismiss")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
     }
 }

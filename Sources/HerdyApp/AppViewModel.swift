@@ -25,6 +25,18 @@ public enum SidebarTab: Hashable, Identifiable {
     }
 }
 
+public struct ToastNotification: Equatable, Identifiable {
+    public let id: UUID
+    public let message: String
+    public let systemImage: String
+
+    public init(id: UUID = UUID(), message: String, systemImage: String = "checkmark.circle.fill") {
+        self.id = id
+        self.message = message
+        self.systemImage = systemImage
+    }
+}
+
 @MainActor
 public final class AppViewModel: ObservableObject {
     @Published public var selectedTab: SidebarTab = .sites
@@ -54,6 +66,8 @@ public final class AppViewModel: ObservableObject {
     @Published public var caddyRunning: Bool = false
     @Published public var activeFPMPools: Set<String> = []
     @Published public var lastError: String?
+    @Published public var activeToast: ToastNotification? = nil
+    private var toastDismissTask: Task<Void, Never>? = nil
 
     @Published public var requirements: [RequirementStatus] = []
     @Published public var isInstallingDependencies: Bool = false
@@ -837,8 +851,28 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    public func showToast(_ message: String, systemImage: String = "checkmark.circle.fill", duration: Duration = .seconds(2.2)) {
+        toastDismissTask?.cancel()
+        let toast = ToastNotification(message: message, systemImage: systemImage)
+        activeToast = toast
+        toastDismissTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: duration)
+            guard !Task.isCancelled else { return }
+            if self?.activeToast?.id == toast.id {
+                self?.activeToast = nil
+            }
+        }
+    }
+
+    public func dismissToast() {
+        toastDismissTask?.cancel()
+        toastDismissTask = nil
+        activeToast = nil
+    }
+
     public func copyServiceEnv(_ instance: ManagedServiceInstance) {
         copyToClipboard(ServiceCatalog.envSnippet(for: instance))
+        showToast("Copied .env for \(instance.name) to clipboard")
     }
 
     public func openServiceWebUI(_ instance: ManagedServiceInstance) {
@@ -853,6 +887,7 @@ public final class AppViewModel: ObservableObject {
 
     public func copyDatabaseConnectionEnv(_ connection: DatabaseConnectionConfig) {
         copyToClipboard(ServiceCatalog.envSnippet(for: connection))
+        showToast("Copied .env for \(connection.name) to clipboard")
     }
 
     public func openDatabaseConnectionCLI(_ connection: DatabaseConnectionConfig) {
