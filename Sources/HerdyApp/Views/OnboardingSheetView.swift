@@ -4,6 +4,7 @@ import SwiftUI
 struct OnboardingSheetView: View {
     @ObservedObject var viewModel: AppViewModel
     @Environment(\.dismiss) private var dismiss
+    var onInstallUpdate: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -24,6 +25,7 @@ struct OnboardingSheetView: View {
 
             SourceUpdateView(updater: viewModel.sourceUpdater) {
                 // macOS defers the updater's quit request while a sheet is open.
+                onInstallUpdate()
                 dismiss()
             }
 

@@ -6,6 +6,7 @@ struct MainDashboardView: View {
     @ObservedObject var dbViewModel: HerdyDBViewModel
     @Environment(\.openWindow) private var openWindow
     @State private var isRuntimesExpanded: Bool = true
+    @State private var openSettingsAfterOnboardingDismiss: Bool = false
 
     var body: some View {
         NavigationSplitView {
@@ -150,8 +151,15 @@ struct MainDashboardView: View {
                 .help("Rescan parked directories and reload diagnostics")
             }
         }
-        .sheet(isPresented: $viewModel.showOnboardingSheet) {
-            OnboardingSheetView(viewModel: viewModel)
+        .sheet(isPresented: $viewModel.showOnboardingSheet, onDismiss: {
+            if openSettingsAfterOnboardingDismiss {
+                openSettingsAfterOnboardingDismiss = false
+                viewModel.selectedTab = .settings
+            }
+        }) {
+            OnboardingSheetView(viewModel: viewModel) {
+                openSettingsAfterOnboardingDismiss = true
+            }
         }
     }
 }
