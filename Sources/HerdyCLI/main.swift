@@ -618,7 +618,13 @@ struct CLI {
                 }
                 settingsOverrides["provider"] = provider.rawValue
                 settingsOverrides["region"] = opts["--region"] ?? provider.defaultRegion
-                settingsOverrides["endpoint"] = opts["--endpoint"] ?? provider.defaultEndpoint
+                let endpoint = (opts["--endpoint"] ?? provider.defaultEndpoint)
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                if provider.requiresCustomEndpoint && endpoint.isEmpty {
+                    fputs("Remote storage provider \(provider.displayName) requires --endpoint <url>.\n", stderr)
+                    Foundation.exit(1)
+                }
+                settingsOverrides["endpoint"] = endpoint
                 if let bucket = opts["--bucket"] { settingsOverrides["bucket"] = bucket }
                 if let accessKey = opts["--access-key"] { settingsOverrides["accessKey"] = accessKey }
                 if let secretKey = opts["--secret-key"] { settingsOverrides["secretKey"] = secretKey }
