@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import XCTest
 @testable import HerdyCore
 
@@ -25,15 +26,19 @@ final class HerdyCoreTests: XCTestCase {
         let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy"))
         let cli = try HerdyEngine(paths: paths)
         try cli.link(name: "shared-site", path: project.path)
-        let desktop = try HerdyEngine(paths: paths)
+        let desktopBeforeUpdate = try HerdyEngine(paths: paths)
         defer {
             cli.supervisor.stopAll()
-            desktop.supervisor.stopAll()
         }
 
         try cli.startSite("shared-site")
         let first = cli.supervisor.state(for: "shared-site")
         XCTAssertTrue(first.isRunning)
+        XCTAssertEqual(desktopBeforeUpdate.supervisor.state(for: "shared-site"), first)
+        desktopBeforeUpdate.shutdown()
+
+        let desktop = try HerdyEngine(paths: paths)
+        defer { desktop.supervisor.stopAll() }
         XCTAssertEqual(desktop.supervisor.state(for: "shared-site"), first)
         XCTAssertFalse(try desktop.startSite("shared-site"))
         XCTAssertEqual(desktop.supervisor.state(for: "shared-site"), first)
@@ -47,6 +52,33 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertEqual(cli.supervisor.state(for: "shared-site"), second)
         try cli.stopSite("shared-site")
         XCTAssertEqual(desktop.supervisor.state(for: "shared-site"), .stopped)
+    }
+
+    func testSiteStartReportsAnOccupiedUpstreamBeforeLaunchingTheCommand() throws {
+        let listener = try NWListener(using: .tcp, on: .any)
+        defer { listener.cancel() }
+        let listening = expectation(description: "Existing listener has bound a TCP port")
+        listener.stateUpdateHandler = { state in
+            if case .ready = state { listening.fulfill() }
+        }
+        listener.newConnectionHandler = { $0.cancel() }
+        listener.start(queue: DispatchQueue(label: "dev.herdy.tests.existing-listener"))
+        wait(for: [listening], timeout: 5)
+        let port = Int(try XCTUnwrap(listener.port).rawValue)
+        XCTAssertEqual(Diagnostics.checkPortConflict(port: port)?.pid, getpid())
+        let paths = HerdyPaths(rootDir: tempRoot)
+        let starter = ProcessSupervisor(paths: paths)
+        let observer = ProcessSupervisor(paths: paths)
+        let site = DetectedSite(
+            id: "occupied", name: "occupied", domain: "occupied.test", path: tempRoot.path,
+            runtime: .node, documentRoot: ".", command: "exec /bin/sleep 60", port: port
+        )
+
+        XCTAssertThrowsError(try starter.start(site: site)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("127.0.0.1:\(port)"))
+            XCTAssertEqual(observer.state(for: site.id), .failed(error.localizedDescription))
+        }
+        XCTAssertFalse(starter.ownsProcess(for: site.id))
     }
 
     func testSiteExitFailureIsPublishedToOtherSupervisors() throws {

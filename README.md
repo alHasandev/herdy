@@ -137,6 +137,9 @@ herdy serve
 The desktop app and CLI share site process status when they use the same Herdy home.
 Either can start or stop a site. If you start a site from the CLI, it streams logs in the
 foreground until you press Ctrl+C or stop the site from the desktop app or another terminal.
+The app continues to recognize these CLI sessions after an update. If a session started
+before shared process status was introduced still holds the site's port, stop it with
+Ctrl+C in its original terminal, then start the site from either interface.
 
 ## `herdy.toml` Example
 

@@ -1,7 +1,8 @@
+import Darwin
 import Foundation
 
 public enum Diagnostics {
-    public static func checkPortConflict(port: Int) -> PortConflict? {
+    public static func checkPortConflict(port: Int, ipv4Address: String? = nil) -> PortConflict? {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
         proc.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "pcn"]
@@ -11,8 +12,8 @@ public enum Diagnostics {
 
         do {
             try proc.run()
-            proc.waitUntilExit()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            proc.waitUntilExit()
             guard let output = String(data: data, encoding: .utf8), !output.isEmpty else {
                 return nil
             }
@@ -21,14 +22,14 @@ public enum Diagnostics {
             for line in output.components(separatedBy: .newlines) {
                 if line.hasPrefix("p"), let parsed = Int32(line.dropFirst()) {
                     pid = parsed
+                    name = nil
                 } else if line.hasPrefix("c") {
                     name = String(line.dropFirst())
                 }
-                if pid != nil && name != nil {
-                    break
+                guard let pid, let name else { continue }
+                if let ipv4Address, line != "n\(ipv4Address):\(port)" {
+                    guard line == "n*:\(port)", isIPv4PortInUse(port, at: ipv4Address) else { continue }
                 }
-            }
-            if let name {
                 return PortConflict(port: port, pid: pid, processName: name)
             }
         } catch {
@@ -36,6 +37,26 @@ public enum Diagnostics {
         }
 
         return nil
+    }
+
+    private static func isIPv4PortInUse(_ port: Int, at address: String) -> Bool {
+        guard let port = UInt16(exactly: port) else { return false }
+        let addressSize = MemoryLayout<sockaddr_in>.size
+        var socketAddress = sockaddr_in()
+        socketAddress.sin_len = UInt8(addressSize)
+        socketAddress.sin_family = sa_family_t(AF_INET)
+        socketAddress.sin_port = port.bigEndian
+        guard inet_pton(AF_INET, address, &socketAddress.sin_addr) == 1 else { return false }
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+
+        // lsof reports both dual-stack and IPv6-only wildcard listeners as "*".
+        return withUnsafePointer(to: &socketAddress) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                bind(fd, $0, socklen_t(addressSize)) == -1 && errno == EADDRINUSE
+            }
+        }
     }
 
     public static func checkResolverStatus(tld: String, dnsPort: Int) -> ResolverStatus {
