@@ -511,7 +511,7 @@ public struct PHPInstallation: Identifiable, Equatable, Hashable, Sendable {
     }
 }
 
-public enum ProcessState: Equatable, Sendable {
+public enum ProcessState: Codable, Equatable, Sendable {
     case stopped
     case starting
     case running(pid: Int32)

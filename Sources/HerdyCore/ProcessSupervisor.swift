@@ -6,41 +6,77 @@ public final class ProcessSupervisor {
         let process: Process
         let outPipe: Pipe
         let errPipe: Pipe
+        let lease: FileHandle
+        let record: SiteProcessRegistry.Record
     }
 
     private var managed: [String: ManagedProcess] = [:]
-    private var states: [String: ProcessState] = [:]
+    private var observedStates: [String: ProcessState] = [:]
+    private let registry: SiteProcessRegistry
     private let lock = NSLock()
+    private let pollTimer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "dev.herdy.site-processes"))
 
-    public var onStateChange: ((String, ProcessState) -> Void)?
+    private var stateCallback: ((String, ProcessState) -> Void)?
+    public var onStateChange: ((String, ProcessState) -> Void)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return stateCallback
+        }
+        set {
+            lock.lock()
+            stateCallback = newValue
+            lock.unlock()
+        }
+    }
     public var onLog: ((LogEntry) -> Void)?
 
-    public init() {}
+    public init(paths: HerdyPaths = HerdyPaths()) {
+        registry = SiteProcessRegistry(paths: paths)
+        pollTimer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250))
+        pollTimer.setEventHandler { [weak self] in self?.poll() }
+        pollTimer.resume()
+    }
+
+    deinit {
+        pollTimer.cancel()
+        stopAll()
+    }
 
     public func state(for siteId: String) -> ProcessState {
-        lock.lock()
-        defer { lock.unlock() }
-        return states[siteId] ?? .stopped
+        (try? registry.withLock {
+            guard let record = try registry.read(siteId) else { return .stopped }
+            return try registry.state(for: record)
+        }) ?? .stopped
     }
 
     public func allStates() -> [String: ProcessState] {
-        lock.lock()
-        defer { lock.unlock() }
-        return states
+        (try? registry.withLock { try registry.allStates() }) ?? [:]
     }
 
-    public func start(site: DetectedSite, extraPathDirs: [String] = []) throws {
+    public func ownsProcess(for siteId: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return managed[siteId] != nil
+    }
+
+    @discardableResult
+    public func start(site: DetectedSite, extraPathDirs: [String] = []) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let claim = try registry.withLock { () -> (FileHandle, SiteProcessRegistry.Record)? in
+            guard let lease = try registry.claim(site.id) else { return nil }
+            let record = SiteProcessRegistry.Record(siteID: site.id, generation: UUID(), state: .starting)
+            try registry.write(record)
+            return (lease, record)
+        }
+        guard let (lease, record) = claim else { return false }
+
         guard let command = site.command, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             let msg = "No dev command configured for \(site.name)."
-            updateState(site.id, .failed(msg))
+            try finish(record, lease: lease, state: .failed(msg))
             throw NSError(domain: "HerdySupervisor", code: 1, userInfo: [NSLocalizedDescriptionKey: msg])
         }
-
-        if state(for: site.id).isRunning {
-            return
-        }
-
-        updateState(site.id, .starting)
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
@@ -96,23 +132,7 @@ public final class ProcessSupervisor {
         attachPipe(errPipe, siteId: site.id, stream: .stderr)
 
         proc.terminationHandler = { [weak self] process in
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            errPipe.fileHandleForReading.readabilityHandler = nil
-            guard let self else { return }
-            self.lock.lock()
-            let stillTracked = self.managed[site.id]?.process === process
-            if stillTracked {
-                self.managed.removeValue(forKey: site.id)
-            }
-            self.lock.unlock()
-
-            let code = process.terminationStatus
-            if code == 0 || process.terminationReason == .uncaughtSignal {
-                self.updateState(site.id, .stopped)
-            } else {
-                self.updateState(site.id, .failed("Exited with status \(code)"))
-            }
-            self.onLog?(LogEntry(source: site.id, stream: .system, message: "Process exited (status \(code))"))
+            self?.processExited(process, siteID: site.id)
         }
 
         do {
@@ -120,71 +140,169 @@ public final class ProcessSupervisor {
         } catch {
             outPipe.fileHandleForReading.readabilityHandler = nil
             errPipe.fileHandleForReading.readabilityHandler = nil
-            updateState(site.id, .failed(error.localizedDescription))
+            try finish(record, lease: lease, state: .failed(error.localizedDescription))
             throw error
         }
 
-        lock.lock()
-        managed[site.id] = ManagedProcess(process: proc, outPipe: outPipe, errPipe: errPipe)
-        lock.unlock()
+        let entry = ManagedProcess(process: proc, outPipe: outPipe, errPipe: errPipe, lease: lease, record: record)
+        managed[site.id] = entry
+        do {
+            try registry.withLock {
+                var current = try registry.read(site.id) ?? record
+                current.state = .running(pid: proc.processIdentifier)
+                try registry.write(current)
+            }
+        } catch {
+            try? stopOwned(site.id)
+            throw error
+        }
 
-        updateState(site.id, .running(pid: proc.processIdentifier))
         onLog?(LogEntry(source: site.id, stream: .system, message: "Started `\(command)` (PID \(proc.processIdentifier))"))
+        return true
     }
 
-    public func stop(siteId: String) {
+    public func stop(siteId: String) throws {
+        if try stopIfOwned(siteId) { return }
+        let generation = try registry.withLock { () -> UUID? in
+            guard var record = try registry.read(siteId) else { return nil }
+            switch try registry.state(for: record) {
+            case .starting, .running:
+                record.stopRequested = true
+                try registry.write(record)
+                return record.generation
+            case .failed:
+                record.state = .stopped
+                try registry.write(record)
+            case .stopped:
+                break
+            }
+            return nil
+        }
+        guard let generation else { return }
+        let deadline = DispatchTime.now() + .seconds(6)
+        repeat {
+            let pending = try registry.withLock {
+                guard let record = try registry.read(siteId), record.generation == generation else { return false }
+                let state = try registry.state(for: record)
+                return state == .starting || state.isRunning
+            }
+            if !pending { return }
+            usleep(50_000)
+        } while DispatchTime.now() < deadline
+        throw NSError(domain: "HerdySupervisor", code: 2, userInfo: [
+            NSLocalizedDescriptionKey: "Timed out waiting for the Herdy instance running \(siteId) to stop."
+        ])
+    }
+
+    @discardableResult
+    public func stopIfOwned(_ siteId: String) throws -> Bool {
         lock.lock()
-        let entry = managed.removeValue(forKey: siteId)
-        lock.unlock()
-
-        guard let entry else {
-            updateState(siteId, .stopped)
-            return
-        }
-
-        let proc = entry.process
-        if proc.isRunning {
-            let rootPid = proc.processIdentifier
-            let descendants = collectDescendants(of: rootPid)
-
-            for pid in descendants.reversed() {
-                Darwin.kill(pid, SIGTERM)
-            }
-            proc.terminate()
-
-            let deadline = Date().addingTimeInterval(2.0)
-            while proc.isRunning && Date() < deadline {
-                usleep(50_000)
-            }
-
-            if proc.isRunning {
-                for pid in descendants.reversed() {
-                    Darwin.kill(pid, SIGKILL)
-                }
-                Darwin.kill(rootPid, SIGKILL)
-            }
-        }
-
-        entry.outPipe.fileHandleForReading.readabilityHandler = nil
-        entry.errPipe.fileHandleForReading.readabilityHandler = nil
-        updateState(siteId, .stopped)
-        onLog?(LogEntry(source: siteId, stream: .system, message: "Stopped process"))
+        defer { lock.unlock() }
+        guard managed[siteId] != nil else { return false }
+        try stopOwned(siteId)
+        return true
     }
 
     public func stopAll() {
         lock.lock()
-        let ids = Array(managed.keys)
-        lock.unlock()
-        for id in ids {
-            stop(siteId: id)
+        defer { lock.unlock() }
+        for siteID in Array(managed.keys) {
+            try? stopOwned(siteID)
         }
     }
 
-    private func updateState(_ siteId: String, _ newState: ProcessState) {
+    private func stopOwned(_ siteID: String) throws {
+        guard let entry = managed.removeValue(forKey: siteID) else { return }
+        let proc = entry.process
+        if proc.isRunning {
+            let rootPid = proc.processIdentifier
+            let ownsGroup = getpgid(rootPid) == rootPid
+            let descendants = ownsGroup ? [] : Array(collectDescendants(of: rootPid).reversed())
+
+            if ownsGroup {
+                Darwin.kill(-rootPid, SIGTERM)
+            } else {
+                for pid in descendants { Darwin.kill(pid, SIGTERM) }
+                proc.terminate()
+            }
+
+            let deadline = DispatchTime.now() + .seconds(2)
+            while DispatchTime.now() < deadline {
+                let groupAlive = ownsGroup && Darwin.kill(-rootPid, 0) == 0
+                let childrenAlive = descendants.contains { Darwin.kill($0, 0) == 0 }
+                if !proc.isRunning && !groupAlive && !childrenAlive { break }
+                usleep(50_000)
+            }
+
+            if ownsGroup {
+                if Darwin.kill(-rootPid, 0) == 0 { Darwin.kill(-rootPid, SIGKILL) }
+            } else {
+                for pid in descendants where Darwin.kill(pid, 0) == 0 { Darwin.kill(pid, SIGKILL) }
+                if proc.isRunning { Darwin.kill(rootPid, SIGKILL) }
+            }
+            let killDeadline = DispatchTime.now() + .seconds(1)
+            while proc.isRunning && DispatchTime.now() < killDeadline {
+                usleep(20_000)
+            }
+        }
+
+        detachPipes(entry)
+        try finish(entry.record, lease: entry.lease, state: .stopped)
+        onLog?(LogEntry(source: siteID, stream: .system, message: "Stopped process"))
+    }
+
+    private func processExited(_ process: Process, siteID: String) {
         lock.lock()
-        states[siteId] = newState
+        defer { lock.unlock() }
+        guard let entry = managed[siteID], entry.process === process else { return }
+        managed.removeValue(forKey: siteID)
+        detachPipes(entry)
+
+        let code = process.terminationStatus
+        let state: ProcessState = code == 0 || process.terminationReason == .uncaughtSignal
+            ? .stopped
+            : .failed("Exited with status \(code)")
+        do {
+            try finish(entry.record, lease: entry.lease, state: state)
+        } catch {
+            onLog?(LogEntry(source: siteID, stream: .system, message: error.localizedDescription))
+        }
+        onLog?(LogEntry(source: siteID, stream: .system, message: "Process exited (status \(code))"))
+    }
+
+    private func finish(_ record: SiteProcessRegistry.Record, lease: FileHandle, state: ProcessState) throws {
+        try registry.withLock {
+            defer { try? lease.close() }
+            let requested = try registry.read(record.siteID)?.stopRequested == true
+            var finished = record
+            finished.state = requested ? .stopped : state
+            try registry.write(finished)
+        }
+    }
+
+    private func detachPipes(_ entry: ManagedProcess) {
+        entry.outPipe.fileHandleForReading.readabilityHandler = nil
+        entry.errPipe.fileHandleForReading.readabilityHandler = nil
+    }
+
+    private func poll() {
+        lock.lock()
+        let requested = try? registry.withLock {
+            try managed.keys.filter { try registry.read($0)?.stopRequested == true }
+        }
+        for siteID in requested ?? [] {
+            try? stopOwned(siteID)
+        }
+        let current = allStates()
+        let previous = observedStates
+        let callback = stateCallback
+        observedStates = current
         lock.unlock()
-        onStateChange?(siteId, newState)
+
+        for siteID in Set(current.keys).union(previous.keys) {
+            let state = current[siteID] ?? .stopped
+            if previous[siteID] != state { callback?(siteID, state) }
+        }
     }
 
     private func attachPipe(_ pipe: Pipe, siteId: String, stream: LogStream) {

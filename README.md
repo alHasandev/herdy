@@ -128,8 +128,15 @@ herdy service env redis-6379
 herdy logs my-laravel
 herdy expose my-laravel --provider cloudflare
 herdy expose my-laravel --provider tailscale-serve
+herdy start my-api
+herdy status my-api
+herdy stop my-api
 herdy serve
 ```
+
+The desktop app and CLI share site process status when they use the same Herdy home.
+Either can start or stop a site. If you start a site from the CLI, it streams logs in the
+foreground until you press Ctrl+C or stop the site from the desktop app or another terminal.
 
 ## `herdy.toml` Example
 

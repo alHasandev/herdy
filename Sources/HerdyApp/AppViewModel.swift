@@ -128,9 +128,10 @@ public final class AppViewModel: ObservableObject {
                 self?.syncServiceStates()
             }
         }
-        engine.onSiteProcessStateChanged = { [weak self] siteId, state in
+        engine.onSiteProcessStateChanged = { [weak self] siteId, _ in
             Task { @MainActor in
-                self?.siteStates[siteId] = state
+                guard let self else { return }
+                self.siteStates[siteId] = self.engine.supervisor.state(for: siteId)
             }
         }
         engine.onManagedServiceStateChanged = { [weak self] serviceId, state in
@@ -428,7 +429,12 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func stopSite(_ siteId: String) {
-        engine.stopSite(siteId)
+        lastError = nil
+        do {
+            try engine.stopSite(siteId)
+        } catch {
+            lastError = error.localizedDescription
+        }
     }
 
     public func restartSite(_ siteId: String) {

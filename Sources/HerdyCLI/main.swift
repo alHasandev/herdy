@@ -76,6 +76,11 @@ struct CLI {
                 let sites = ProjectDetector.scanAllSites(config: config, installedPHPs: phps)
                 print(CaddyManager.generateCaddyfile(config: config, sites: sites, phpManager: phpManager))
 
+            case "status" where args.count > 1:
+                let engine = try HerdyEngine(paths: paths)
+                let site = try resolveSite(args[1], in: engine)
+                print("\(site.name): \(engine.supervisor.state(for: site.id).label)")
+
             case "doctor", "status":
                 let config = try store.load()
                 let phps = phpManager.discoverInstallations()
@@ -113,6 +118,12 @@ struct CLI {
 
             case "start":
                 try runSingleSiteForeground(paths: paths, siteArg: args.dropFirst().first)
+
+            case "stop":
+                let engine = try HerdyEngine(paths: paths)
+                let site = try resolveSite(args.dropFirst().first, in: engine)
+                try engine.stopSite(site.id)
+                print("\(site.name): \(engine.supervisor.state(for: site.id).label)")
 
             default:
                 fputs("Unknown command: \(cmd)\n\n", stderr)
@@ -461,23 +472,54 @@ struct CLI {
             print("[\(entry.source)] \(entry.message)")
         }
 
-        let cwd = FileManager.default.currentDirectoryPath
-        let slug = ProjectDetector.sanitizeSlug(siteArg ?? URL(fileURLWithPath: cwd).lastPathComponent)
-        guard let site = engine.sites.first(where: { $0.id == slug }) else {
-            fputs("Site '\(slug)' not found in parked/linked sites.\n", stderr)
-            Foundation.exit(1)
+        let site = try resolveSite(siteArg, in: engine)
+        let signals: [Int32] = [SIGINT, SIGTERM]
+        let handlers = signals.map { number in
+            signal(number, SIG_IGN)
+            let handler = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            handler.setEventHandler {
+                do {
+                    try engine.supervisor.stopIfOwned(site.id)
+                    Foundation.exit(0)
+                } catch {
+                    fputs("Error: \(error.localizedDescription)\n", stderr)
+                    Foundation.exit(1)
+                }
+            }
+            handler.resume()
+            return handler
         }
-
-        try engine.startSite(site.id)
-        print("Running \(site.name) (\(site.runtime.displayName)) on 127.0.0.1:\(site.port ?? 0). Press Ctrl+C to stop.")
-        signal(SIGINT, SIG_IGN)
-        let sigSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-        sigSource.setEventHandler {
-            engine.stopSite(site.id)
+        guard try engine.startSite(site.id) else {
+            print("\(site.name): \(engine.supervisor.state(for: site.id).label)")
+            return
+        }
+        print("Started \(site.name). Press Ctrl+C to stop.")
+        let monitor = DispatchSource.makeTimerSource(queue: .main)
+        monitor.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250))
+        monitor.setEventHandler {
+            guard !engine.supervisor.ownsProcess(for: site.id) else { return }
+            let state = engine.supervisor.state(for: site.id)
+            if case .failed = state {
+                fputs("\(site.name): \(state.label)\n", stderr)
+                Foundation.exit(1)
+            }
             Foundation.exit(0)
         }
-        sigSource.resume()
-        dispatchMain()
+        monitor.resume()
+        withExtendedLifetime((handlers, monitor)) { dispatchMain() }
+    }
+
+    private static func resolveSite(_ argument: String?, in engine: HerdyEngine) throws -> DetectedSite {
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        let target = argument ?? cwd.lastPathComponent
+        let slug = ProjectDetector.sanitizeSlug(target)
+        if let site = engine.sites.first(where: { $0.domain.caseInsensitiveCompare(target) == .orderedSame })
+            ?? engine.sites.first(where: { $0.id == slug }) {
+            return site
+        }
+        throw NSError(domain: "HerdyCLI", code: 1, userInfo: [
+            NSLocalizedDescriptionKey: "Site '\(target)' not found in parked/linked sites."
+        ])
     }
 
     private static func handleInstallDeps(
@@ -889,6 +931,8 @@ struct CLI {
           herdy logs [site] [--lines N]      Inspect application & PHP-FPM logs
           herdy expose [site] [--provider p] Share site via cloudflare | tailscale-serve | tailscale-funnel
           herdy start [site]                 Start a polyglot site's dev server in foreground
+          herdy stop [site]                  Stop a site started by the app or CLI
+          herdy status <site>                Show the site's shared process state
           herdy serve [site]                 Run DNS + PHP-FPM + Caddy (+ optional site)
         """)
     }

@@ -16,6 +16,59 @@ final class HerdyCoreTests: XCTestCase {
         }
     }
 
+    func testSiteLifecycleIsSharedByIndependentEngines() throws {
+        let project = tempRoot.appendingPathComponent("shared-site")
+        try createFiles(in: project, files: [
+            "herdy.toml": "runtime = \"node\"\ncommand = \"exec /bin/sleep 60\"\n",
+            "package.json": #"{"scripts":{"dev":"sleep 60"}}"#
+        ])
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy"))
+        let cli = try HerdyEngine(paths: paths)
+        try cli.link(name: "shared-site", path: project.path)
+        let desktop = try HerdyEngine(paths: paths)
+        defer {
+            cli.supervisor.stopAll()
+            desktop.supervisor.stopAll()
+        }
+
+        try cli.startSite("shared-site")
+        let first = cli.supervisor.state(for: "shared-site")
+        XCTAssertTrue(first.isRunning)
+        XCTAssertEqual(desktop.supervisor.state(for: "shared-site"), first)
+        XCTAssertFalse(try desktop.startSite("shared-site"))
+        XCTAssertEqual(desktop.supervisor.state(for: "shared-site"), first)
+        try desktop.stopSite("shared-site")
+        XCTAssertEqual(cli.supervisor.state(for: "shared-site"), .stopped)
+
+        try desktop.startSite("shared-site")
+        let second = desktop.supervisor.state(for: "shared-site")
+        XCTAssertTrue(second.isRunning)
+        XCTAssertNotEqual(second, first)
+        XCTAssertEqual(cli.supervisor.state(for: "shared-site"), second)
+        try cli.stopSite("shared-site")
+        XCTAssertEqual(desktop.supervisor.state(for: "shared-site"), .stopped)
+    }
+
+    func testSiteExitFailureIsPublishedToOtherSupervisors() throws {
+        let paths = HerdyPaths(rootDir: tempRoot)
+        let owner = ProcessSupervisor(paths: paths)
+        let observer = ProcessSupervisor(paths: paths)
+        let site = DetectedSite(
+            id: "fails", name: "fails", domain: "fails.test", path: tempRoot.path,
+            runtime: .node, documentRoot: ".", command: "exit 17"
+        )
+        let failure = expectation(description: "Observer receives the process exit status")
+        let failedState = ProcessState.failed("Exited with status 17")
+        observer.onStateChange = { id, state in
+            if id == site.id && state == failedState { failure.fulfill() }
+        }
+
+        try owner.start(site: site)
+        wait(for: [failure], timeout: 5)
+        XCTAssertEqual(observer.allStates()[site.id], failedState)
+        XCTAssertEqual(owner.state(for: site.id), failedState)
+    }
+
     func testQuickConfigUpdatesOnlyTheVitePackageInABunMonorepo() throws {
         let rootManifest = """
         {"scripts":{"dev":"bun run --parallel dev:api dev:web","dev:api":"bun --env-file=../../.env --cwd apps/api dev","dev:web":"bun --cwd apps/web dev"}}

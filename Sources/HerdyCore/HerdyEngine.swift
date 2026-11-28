@@ -37,7 +37,7 @@ public final class HerdyEngine {
         self.runtimeManager = RuntimeManager(paths: paths, phpManager: self.phpManager)
         self.caddyManager = CaddyManager(paths: paths)
         self.dnsServer = EmbeddedDNSServer()
-        self.supervisor = ProcessSupervisor()
+        self.supervisor = ProcessSupervisor(paths: paths)
         self.serviceManager = ManagedServiceManager(paths: paths)
         self.logWatcher = LogFileWatcher()
         self.exposeManager = ExposeManager(paths: paths)
@@ -211,7 +211,7 @@ public final class HerdyEngine {
 
         for site in sites where site.autoStart && site.runtime.usesReverseProxy {
             if !supervisor.state(for: site.id).isRunning {
-                try? supervisor.start(site: site, extraPathDirs: preferredRuntimeBinDirs(for: site))
+                _ = try? startSite(site.id)
             }
         }
         for svc in config.managedServices where svc.autoStart && !svc.isRemote {
@@ -293,7 +293,7 @@ public final class HerdyEngine {
             )
             if site.autoStart, site.runtime.usesReverseProxy, let port = site.port,
                !supervisor.state(for: site.id).isRunning, !ExposeBridge.hasListener(on: port) {
-                try? startSite(site.id)
+                _ = try? startSite(site.id)
             }
             return bridge
         }
@@ -303,19 +303,20 @@ public final class HerdyEngine {
         exposeManager.stopExpose(sessionID: sessionID)
     }
 
-    public func startSite(_ siteId: String) throws {
+    @discardableResult
+    public func startSite(_ siteId: String) throws -> Bool {
         guard let site = sites.first(where: { $0.id == siteId }) else {
-            return
+            return false
         }
-        try supervisor.start(site: site, extraPathDirs: preferredRuntimeBinDirs(for: site))
+        return try supervisor.start(site: site, extraPathDirs: preferredRuntimeBinDirs(for: site))
     }
 
-    public func stopSite(_ siteId: String) {
-        supervisor.stop(siteId: siteId)
+    public func stopSite(_ siteId: String) throws {
+        try supervisor.stop(siteId: siteId)
     }
 
     public func restartSite(_ siteId: String) throws {
-        stopSite(siteId)
+        try stopSite(siteId)
         try startSite(siteId)
     }
 
