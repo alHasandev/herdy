@@ -317,6 +317,12 @@ struct DBDataGridView: View {
     // MARK: - Grid View
 
     private func gridView(page: TableDataPage) -> some View {
+        GeometryReader { viewport in
+            scrollableGrid(page: page, viewportHeight: viewport.size.height)
+        }
+    }
+
+    private func scrollableGrid(page: TableDataPage, viewportHeight: CGFloat) -> some View {
         ScrollView([.horizontal, .vertical]) {
             LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
                 Section {
@@ -428,6 +434,7 @@ struct DBDataGridView: View {
                     .overlay(Divider(), alignment: .bottom)
                 }
             }
+            .frame(minHeight: viewportHeight, alignment: .topLeading)
         }
     }
 
