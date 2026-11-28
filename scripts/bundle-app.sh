@@ -91,6 +91,8 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <string>${SOURCE_COMMIT}</string>
     <key>LSMinimumSystemVersion</key>
     <string>14.0</string>
+    <key>NSAppleEventsUsageDescription</key>
+    <string>Herdy uses Terminal to run project scripts and CLI commands you choose.</string>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>
@@ -99,7 +101,7 @@ EOF
 
 SIGN_ARGS=(--force --deep --sign "$HERDY_SIGN_IDENTITY")
 if [[ "$HERDY_SIGN_IDENTITY" != "-" ]]; then
-    SIGN_ARGS+=(--options runtime --timestamp)
+    SIGN_ARGS+=(--options runtime --timestamp --entitlements "$ROOT_DIR/scripts/HerdyApp.entitlements")
     echo "Code-signing bundle with identity: $HERDY_SIGN_IDENTITY"
 else
     echo "Code-signing bundle (ad-hoc)..."

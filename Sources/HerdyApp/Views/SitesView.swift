@@ -281,34 +281,39 @@ private struct SiteDetailView: View {
                     let procState = viewModel.siteStates[site.id] ?? .stopped
 
                     GroupBox("Dev Server Process (Reverse Proxy)") {
-                        VStack(alignment: .leading, spacing: 12) {
-                            HStack {
+                        VStack(alignment: .leading, spacing: 14) {
+                            HStack(spacing: 8) {
                                 Circle()
                                     .fill(procState.isRunning ? Color.green : Color.secondary.opacity(0.4))
                                     .frame(width: 9, height: 9)
+                                    .accessibilityHidden(true)
                                 Text(procState.label)
                                     .font(.callout.weight(.medium))
 
-                                Spacer()
+                                Spacer(minLength: 8)
 
-                                if procState.isRunning {
-                                    Button("Restart") {
-                                        viewModel.restartSite(site.id)
+                                HStack(spacing: 8) {
+                                    if procState.isRunning {
+                                        Button("Restart") {
+                                            viewModel.restartSite(site.id)
+                                        }
+                                        Button("Stop", role: .destructive) {
+                                            viewModel.stopSite(site.id)
+                                        }
+                                    } else {
+                                        Button("Start Server") {
+                                            viewModel.startSite(site.id)
+                                        }
+                                        .buttonStyle(.borderedProminent)
                                     }
-                                    Button("Stop") {
-                                        viewModel.stopSite(site.id)
-                                    }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(.red)
-                                } else {
-                                    Button("Start Server") {
-                                        viewModel.startSite(site.id)
-                                    }
-                                    .buttonStyle(.borderedProminent)
                                 }
+                                .buttonStyle(.bordered)
+                                .fixedSize(horizontal: true, vertical: false)
                             }
 
-                            VStack(alignment: .leading, spacing: 4) {
+                            Divider()
+
+                            VStack(alignment: .leading, spacing: 6) {
                                 HStack {
                                     Text("Command")
                                         .font(.caption)
@@ -318,11 +323,13 @@ private struct SiteDetailView: View {
                                         Button("Quick Config…") {
                                             previewQuickConfig()
                                         }
+                                        .buttonStyle(.bordered)
                                         .controlSize(.small)
+                                        .fixedSize(horizontal: true, vertical: false)
                                         .help("Set up the detected Vite dev script to use Herdy's upstream port.")
                                     }
                                 }
-                                TextField("e.g. bun run dev -- --port $PORT", text: $editedCommand)
+                                TextField("Command", text: $editedCommand, prompt: Text("e.g. bun run dev -- --port $PORT"))
                                     .textFieldStyle(.roundedBorder)
                                     .font(.callout.monospaced())
                                 if let quickConfigStatus {
@@ -332,33 +339,26 @@ private struct SiteDetailView: View {
                                 }
                             }
 
-                            HStack {
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text("Upstream Port (127.0.0.1)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    TextField("4100", text: $editedPort)
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.callout.monospaced())
-                                        .frame(width: 110)
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Upstream Port (127.0.0.1)")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                TextField("Upstream Port", text: $editedPort, prompt: Text("4100"))
+                                    .textFieldStyle(.roundedBorder)
+                                    .font(.callout.monospaced())
+                                    .frame(width: 88)
+                            }
+
+                            ViewThatFits(in: .horizontal) {
+                                HStack(spacing: 12) {
+                                    autoStartToggle.fixedSize(horizontal: true, vertical: false)
+                                    Spacer(minLength: 0)
+                                    saveCommandButton
                                 }
-
-                                Spacer()
-
-                                Toggle(
-                                    "Auto-start with Herdy",
-                                    isOn: Binding(
-                                        get: { site.autoStart },
-                                        set: { viewModel.setSiteAutoStart(site.id, enabled: $0) }
-                                    )
-                                )
-                                .padding(.top, 16)
-
-                                Button("Save Command & Port") {
-                                    let parsedPort = Int(editedPort.trimmingCharacters(in: .whitespacesAndNewlines))
-                                    viewModel.saveSiteCommand(site.id, command: editedCommand, port: parsedPort)
+                                VStack(alignment: .leading, spacing: 10) {
+                                    autoStartToggle
+                                    saveCommandButton.frame(maxWidth: .infinity, alignment: .trailing)
                                 }
-                                .padding(.top, 16)
                             }
                         }
                         .padding(6)
@@ -395,6 +395,7 @@ private struct SiteDetailView: View {
         }
         .onAppear { syncFields() }
         .onChange(of: site.id) { _, _ in syncFields() }
+        .onChange(of: site.path, initial: true) { _, _ in viewModel.reloadSiteScripts() }
         .alert("Apply Quick Config?", isPresented: $showQuickConfigConfirmation, presenting: quickConfigPlan) { plan in
             Button("Apply") { applyQuickConfig(plan) }
             Button("Cancel", role: .cancel) {}
@@ -408,8 +409,48 @@ private struct SiteDetailView: View {
         }
     }
 
+    private var autoStartToggle: some View {
+        Toggle(
+            "Auto-start with Herdy",
+            isOn: Binding(
+                get: { site.autoStart },
+                set: { viewModel.setSiteAutoStart(site.id, enabled: $0) }
+            )
+        )
+    }
+
+    private var saveCommandButton: some View {
+        Button("Save Command & Port") {
+            let parsedPort = Int(editedPort.trimmingCharacters(in: .whitespacesAndNewlines))
+            viewModel.saveSiteCommand(site.id, command: editedCommand, port: parsedPort)
+        }
+        .buttonStyle(.borderedProminent)
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
     private var siteActionsMenu: some View {
-        Menu {
+        let scripts = viewModel.scripts(for: site)
+        return Menu {
+            if !scripts.isEmpty {
+                Menu {
+                    ForEach(ProjectScript.Source.allCases, id: \.self) { source in
+                        let entries = scripts.filter { $0.source == source }
+                        if !entries.isEmpty {
+                            Section(source.rawValue) {
+                                ForEach(entries) { script in
+                                    Button {
+                                        viewModel.runSiteScript(script, at: site)
+                                    } label: {
+                                        Text(verbatim: script.name)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } label: {
+                    Label("Run Script", systemImage: "play")
+                }
+            }
             Menu {
                 Button("Cloudflare Quick Tunnel") {
                     viewModel.startExpose(siteID: site.id, provider: .cloudflareQuick)

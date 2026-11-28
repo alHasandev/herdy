@@ -263,22 +263,9 @@ public enum ProjectDetector {
             }
         }
 
-        let isBun = exists("bun.lock") || exists("bun.lockb") || exists("bunfig.toml")
-        let runner: String
-        let runPrefix: String
-        if isBun {
-            runner = "bun"
-            runPrefix = "bun run"
-        } else if exists("pnpm-lock.yaml") {
-            runner = "pnpm"
-            runPrefix = "pnpm"
-        } else if exists("yarn.lock") {
-            runner = "yarn"
-            runPrefix = "yarn"
-        } else {
-            runner = "npm"
-            runPrefix = "npm run"
-        }
+        let manager = JavaScriptPackageManager.infer(exists: exists)
+        let runner = manager.rawValue
+        let runPrefix = (manager == .npm || manager == .bun) ? "\(runner) run" : runner
 
         let devScript = scripts["dev"] ?? ""
         let startScript = scripts["start"] ?? ""
@@ -316,7 +303,7 @@ public enum ProjectDetector {
             return InferredRuntime(runtime: .vite, documentRoot: ".", command: cmd)
         }
 
-        if isBun {
+        if manager == .bun {
             let cmd: String
             if hasDev {
                 cmd = "PORT=\(port) HOST=127.0.0.1 bun run dev"

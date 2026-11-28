@@ -100,6 +100,8 @@ public final class AppViewModel: ObservableObject {
     @Published public var searchText: String = ""
     @Published public var selectedCategory: RuntimeCategory? = nil
     @Published public var selectedSiteID: String? = nil
+    @Published private var scriptCatalog: (path: String, scripts: [ProjectScript])?
+    private var scriptScan: Task<Void, Never>?
 
     private var hasEvaluatedInitialOnboarding = false
     private let engine: HerdyEngine
@@ -240,6 +242,7 @@ public final class AppViewModel: ObservableObject {
         if selectedSiteID == nil || !sites.contains(where: { $0.id == selectedSiteID }) {
             selectedSiteID = sites.first?.id
         }
+        reloadSiteScripts()
     }
 
     public func syncServiceStates() {
@@ -900,12 +903,35 @@ public final class AppViewModel: ObservableObject {
     }
 
     private func runInTerminal(_ cmd: String) {
-        let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
-        let script = "tell application \"Terminal\" to activate\ntell application \"Terminal\" to do script \"\(escaped)\""
+        let script = """
+        on run argv
+            set terminalCommand to item 1 of argv
+            tell application id "com.apple.Terminal"
+                activate
+                do script terminalCommand
+            end tell
+        end run
+        """
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = ["-e", script]
-        try? proc.run()
+        proc.arguments = ["-e", script, "--", cmd]
+        proc.standardOutput = FileHandle.nullDevice
+        let errors = Pipe()
+        proc.standardError = errors
+        proc.terminationHandler = { [weak self] process in
+            guard process.terminationStatus != 0 else { return }
+            let detail = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            Task { @MainActor in
+                self?.lastError = detail.isEmpty ? "Could not run the command in Terminal."
+                    : "Could not run the command in Terminal. \(detail)"
+            }
+        }
+        do {
+            try proc.run()
+        } catch {
+            lastError = "Could not open Terminal. \(error.localizedDescription)"
+        }
     }
 
     // MARK: - Expose Actions
@@ -1010,6 +1036,36 @@ public final class AppViewModel: ObservableObject {
         try? proc.run()
     }
 
+    func reloadSiteScripts() {
+        scriptScan?.cancel()
+        let path = selectedSite?.path
+        if scriptCatalog?.path != path { scriptCatalog = nil }
+        guard let path else { return }
+        scriptScan = Task.detached(priority: .utility) { [weak self] in
+            let scripts = ProjectScript.discover(in: path)
+            await self?.publishSiteScripts(scripts, for: path)
+        }
+    }
+
+    private func publishSiteScripts(_ scripts: [ProjectScript], for path: String) {
+        guard !Task.isCancelled, selectedSite?.path == path else { return }
+        scriptCatalog = (path, scripts)
+    }
+
+    func scripts(for site: DetectedSite) -> [ProjectScript] {
+        guard let scriptCatalog, scriptCatalog.path == site.path else { return [] }
+        return scriptCatalog.scripts
+    }
+
+    func runSiteScript(_ script: ProjectScript, at site: DetectedSite) {
+        lastError = nil
+        do {
+            runInTerminal(try script.terminalCommand(in: site.path))
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     public func copyToClipboard(_ text: String) {
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(text, forType: .string)
@@ -1020,6 +1076,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func shutdown() {
+        scriptScan?.cancel()
         engine.shutdown()
     }
 }

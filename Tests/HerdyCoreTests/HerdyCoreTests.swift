@@ -101,6 +101,130 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertEqual(owner.state(for: site.id), failedState)
     }
 
+    func testProjectScriptsAreGroupedByRootManifestAndKeepDuplicateNames() throws {
+        try createFiles(in: tempRoot, files: [
+            "package.json": #"{"scripts":{"test":"vitest","prebuild":"check","invalid":["echo nope"],"--help":"echo nope","\u001b":"echo nope","empty":" "}}"#,
+            "composer.json": #"{"scripts":{"test":["@prepare","phpunit"],"post-install-cmd":"@setup","invalid":["phpunit",false]}}"#,
+            "apps/web/package.json": #"{"scripts":{"dev":"vite"}}"#
+        ])
+
+        let scripts = ProjectScript.discover(in: tempRoot.path)
+        XCTAssertEqual(scripts.map(\.name), ["prebuild", "test", "post-install-cmd", "test"])
+        XCTAssertEqual(scripts.map(\.source), [.package, .package, .composer, .composer])
+        XCTAssertEqual(Set(scripts.map(\.id)).count, scripts.count)
+        let npm = try XCTUnwrap(scripts.first { $0.source == .package && $0.name == "test" })
+        let composer = try XCTUnwrap(scripts.first { $0.source == .composer && $0.name == "test" })
+        XCTAssertTrue(try npm.terminalCommand(in: tempRoot.path).hasSuffix(" && npm run 'test'"))
+        XCTAssertTrue(try composer.terminalCommand(in: tempRoot.path).hasSuffix(" && composer run-script 'test'"))
+    }
+
+    func testProjectScriptDiscoveryIgnoresMalformedManifestsIndependently() throws {
+        XCTAssertTrue(ProjectScript.discover(in: tempRoot.path).isEmpty)
+        try createFiles(in: tempRoot, files: [
+            "package.json": "{",
+            "composer.json": #"{"scripts":{"test":"phpunit"}}"#
+        ])
+        XCTAssertEqual(ProjectScript.discover(in: tempRoot.path).map(\.source), [.composer])
+
+        try createFiles(in: tempRoot, files: [
+            "package.json": #"{"scripts":{"test":"vitest"}}"#,
+            "composer.json": #"{"scripts":[]}"#
+        ])
+        XCTAssertEqual(ProjectScript.discover(in: tempRoot.path).map(\.source), [.package])
+    }
+
+    func testProjectScriptsPreferDeclaredManagerAndRevalidateBeforeLaunch() throws {
+        try createFiles(in: tempRoot, files: [
+            "yarn.lock": "",
+            "pnpm-lock.yaml": "",
+            "bun.lockb": ""
+        ])
+        for manager in ["npm", "pnpm", "yarn", "bun"] {
+            try createFiles(in: tempRoot, files: [
+                "package.json": #"{"packageManager":"\#(manager)@1.2.3","scripts":{"build":"compile"}}"#
+            ])
+            let script = try XCTUnwrap(ProjectScript.discover(in: tempRoot.path).first)
+            XCTAssertTrue(try script.terminalCommand(in: tempRoot.path).hasSuffix(" && \(manager) run 'build'"))
+        }
+        let original = try XCTUnwrap(ProjectScript.discover(in: tempRoot.path).first)
+        try createFiles(in: tempRoot, files: [
+            "package.json": #"{"packageManager":"unknown@1.0.0","scripts":{"build":"compile"}}"#
+        ])
+        for (manager, lockfile) in [("bun", "bun.lockb"), ("pnpm", "pnpm-lock.yaml"), ("yarn", "yarn.lock")] {
+            let script = try XCTUnwrap(ProjectScript.discover(in: tempRoot.path).first)
+            XCTAssertTrue(try script.terminalCommand(in: tempRoot.path).hasSuffix(" && \(manager) run 'build'"))
+            try FileManager.default.removeItem(at: tempRoot.appendingPathComponent(lockfile))
+        }
+        XCTAssertThrowsError(try original.terminalCommand(in: tempRoot.path))
+
+        let fallback = try XCTUnwrap(ProjectScript.discover(in: tempRoot.path).first)
+        XCTAssertTrue(try fallback.terminalCommand(in: tempRoot.path).hasSuffix(" && npm run 'build'"))
+        try createFiles(in: tempRoot, files: ["package.json": #"{"scripts":{}}"#])
+        XCTAssertThrowsError(try fallback.terminalCommand(in: tempRoot.path))
+    }
+
+    func testProjectScriptCommandKeepsTheWorkingDirectoryAndNameAsLiteralArguments() throws {
+        let project = tempRoot.appendingPathComponent("project's $dir\\", isDirectory: true).standardizedFileURL
+        let name = "lint's; $(echo injected)\\"
+        let bytes = try JSONSerialization.data(withJSONObject: ["scripts": [name: "echo ok"]])
+        try createFiles(in: project, files: ["package.json": String(decoding: bytes, as: UTF8.self)])
+        let script = try XCTUnwrap(ProjectScript.discover(in: project.path).first)
+        let command = try script.terminalCommand(in: project.path)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-fc", "npm() { printf '%s\\n' \"$PWD\" \"$@\"; }; \(command)"]
+        let output = Pipe()
+        process.standardOutput = output
+        try process.run()
+        let result = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        XCTAssertEqual(result, "\(project.path)\nrun\n\(name)\n")
+    }
+
+    func testProjectScriptsFindAndRunShellFilesFromRootAndSubdirectories() throws {
+        let project = tempRoot.appendingPathComponent("project", isDirectory: true)
+        let outside = tempRoot.appendingPathComponent("outside.sh")
+        let nested = "tools/shell's task.sh"
+        try createFiles(in: tempRoot, files: ["outside.sh": "echo outside"])
+        try createFiles(in: project, files: [
+            "deploy.sh": "#!/bin/sh\npwd > shell-result\n",
+            nested: "pwd > shell-result\n",
+            "node_modules/pkg/setup.sh": "echo dependency",
+            "vendor/package/setup.sh": "echo dependency",
+            ".git/hooks/setup.sh": "echo hidden",
+            "dist/generated.sh": "echo build output"
+        ])
+        let fm = FileManager.default
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: project.appendingPathComponent("deploy.sh").path)
+        try fm.createSymbolicLink(at: project.appendingPathComponent("linked.sh"), withDestinationURL: outside)
+
+        let scripts = ProjectScript.discover(in: project.path)
+        XCTAssertEqual(scripts.map(\.name), ["deploy.sh", nested])
+        XCTAssertEqual(scripts.map(\.source), [.shell, .shell])
+        let executable = try XCTUnwrap(scripts.first { $0.name == "deploy.sh" })
+        let nonExecutable = try XCTUnwrap(scripts.first { $0.name == nested })
+        XCTAssertTrue(try executable.terminalCommand(in: project.path).hasSuffix(" && './deploy.sh'"))
+        XCTAssertTrue(try nonExecutable.terminalCommand(in: project.path).contains(" && bash "))
+
+        for script in scripts {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+            process.arguments = ["-fc", try script.terminalCommand(in: project.path)]
+            try process.run()
+            process.waitUntilExit()
+            XCTAssertEqual(process.terminationStatus, 0)
+            let resultPath = project.appendingPathComponent("shell-result")
+            XCTAssertEqual(try String(contentsOf: resultPath, encoding: .utf8), "\(project.path)\n")
+            try fm.removeItem(at: resultPath)
+        }
+
+        let file = project.appendingPathComponent(nested)
+        try fm.removeItem(at: file)
+        try fm.createSymbolicLink(at: file, withDestinationURL: outside)
+        XCTAssertThrowsError(try nonExecutable.terminalCommand(in: project.path))
+    }
+
     func testQuickConfigUpdatesOnlyTheVitePackageInABunMonorepo() throws {
         let rootManifest = """
         {"scripts":{"dev":"bun run --parallel dev:api dev:web","dev:api":"bun --env-file=../../.env --cwd apps/api dev","dev:web":"bun --cwd apps/web dev"}}
