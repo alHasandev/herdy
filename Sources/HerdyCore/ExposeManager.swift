@@ -23,8 +23,8 @@ public enum ExposeError: LocalizedError {
 
 public final class ExposeManager {
     private struct ActiveProcess {
-        let session: ExposeSession
-        let bridgeRoute: ExposeBridgeRoute?
+        var session: ExposeSession
+        let bridge: ExposeBridge?
         let process: Process?
         let pipe: Pipe?
     }
@@ -32,7 +32,6 @@ public final class ExposeManager {
     public let paths: HerdyPaths
     private var active: [String: ActiveProcess] = [:]
     private let lock = NSLock()
-    private var nextBridgePort = 18400
 
     public var onSessionsChanged: (([ExposeSession]) -> Void)?
     public var onLog: ((LogEntry) -> Void)?
@@ -45,12 +44,6 @@ public final class ExposeManager {
         lock.lock()
         defer { lock.unlock() }
         return active.values.map(\.session).sorted { $0.startedAt < $1.startedAt }
-    }
-
-    public func activeBridgeRoutes() -> [ExposeBridgeRoute] {
-        lock.lock()
-        defer { lock.unlock() }
-        return active.values.compactMap(\.bridgeRoute)
     }
 
     public func findCloudflaredBinary() -> String? {
@@ -199,190 +192,67 @@ public final class ExposeManager {
         return paths.cloudflaredQuickConfigPath.path
     }
 
-    public func startExpose(
+    func startExpose(
         site: DetectedSite,
         provider: ExposeProvider,
         config: HerdyConfig,
-        caddyReload: @escaping ([ExposeBridgeRoute]) throws -> Void
+        startBridge: () throws -> ExposeBridge
     ) throws -> ExposeSession {
         let sessionID = "\(site.id)-\(provider.rawValue)-\(UUID().uuidString.prefix(6).lowercased())"
 
         switch provider {
-        case .cloudflareQuick:
-            guard let cfBin = findCloudflaredBinary() else {
+        case .cloudflareQuick, .cloudflareNamed:
+            guard let binary = findCloudflaredBinary() else {
                 throw ExposeError.cloudflaredMissing
             }
 
-            let quickConfigPath = try ensureCloudflaredQuickConfig()
-            let bridgePort = allocateBridgePort()
-            let bridge = ExposeBridgeRoute(id: sessionID, site: site, bridgePort: bridgePort)
-
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: cfBin)
-            proc.arguments = Self.cloudflareQuickArguments(configPath: quickConfigPath, bridgePort: bridgePort)
-
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = pipe
-
-            let initialSession = ExposeSession(
+            let bridge: ExposeBridge?
+            let arguments: [String]
+            if provider == .cloudflareQuick {
+                let configPath = try ensureCloudflaredQuickConfig()
+                let localBridge = try startBridge()
+                bridge = localBridge
+                arguments = Self.cloudflareQuickArguments(configPath: configPath, bridgePort: localBridge.port)
+            } else {
+                guard let token = config.cloudflareTunnelToken?.trimmingCharacters(in: .whitespacesAndNewlines),
+                      !token.isEmpty else {
+                    throw ExposeError.cloudflareTokenMissing
+                }
+                bridge = nil
+                arguments = ["tunnel", "--no-autoupdate", "run", "--token", token]
+            }
+            let session = ExposeSession(
                 id: sessionID,
                 siteID: site.id,
                 siteDomain: site.domain,
                 provider: provider,
                 publicURL: nil,
                 state: .starting,
-                bridgePort: bridgePort
+                bridgePort: bridge?.port
             )
-
-            lock.lock()
-            active[sessionID] = ActiveProcess(session: initialSession, bridgeRoute: bridge, process: proc, pipe: pipe)
-            let routes = active.values.compactMap(\.bridgeRoute)
-            lock.unlock()
-
-            do {
-                try caddyReload(routes)
-
-                pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-                    let data = handle.availableData
-                    guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else {
-                        handle.readabilityHandler = nil
-                        return
-                    }
-                    for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                        let msg = String(line)
-                        self?.onLog?(LogEntry(source: "expose-\(site.id)", stream: .stdout, message: msg))
-                        if let url = Self.parseCloudflareURL(from: msg) {
-                            self?.updateSession(sessionID) { sess in
-                                sess.publicURL = url
-                            }
-                        }
-                    }
-                }
-
-                proc.terminationHandler = { [weak self] process in
-                    pipe.fileHandleForReading.readabilityHandler = nil
-                    guard let self else { return }
-                    self.lock.lock()
-                    let removed = self.active.removeValue(forKey: sessionID)
-                    let remainingRoutes = self.active.values.compactMap(\.bridgeRoute)
-                    self.lock.unlock()
-
-                    guard let removed else { return }
-                    if removed.bridgeRoute != nil {
-                        try? caddyReload(remainingRoutes)
-                    }
-                    self.onLog?(LogEntry(source: "expose-\(site.id)", stream: .system, message: "Cloudflare tunnel exited (status \(process.terminationStatus))"))
-                    self.notifySessionsChanged()
-                }
-
-                try proc.run()
-            } catch {
-                pipe.fileHandleForReading.readabilityHandler = nil
-                lock.lock()
-                active.removeValue(forKey: sessionID)
-                let rollbackRoutes = active.values.compactMap(\.bridgeRoute)
-                lock.unlock()
-                try? caddyReload(rollbackRoutes)
-                throw error
-            }
-
-            var started = initialSession
-            started.state = .running(pid: proc.processIdentifier)
-
-            lock.lock()
-            if active[sessionID] != nil {
-                active[sessionID] = ActiveProcess(session: started, bridgeRoute: bridge, process: proc, pipe: pipe)
-            }
-            lock.unlock()
-
-            onLog?(LogEntry(source: "expose-\(site.id)", stream: .system, message: "Started \(provider.displayName) for \(site.domain) -> 127.0.0.1:\(bridgePort)"))
-            notifySessionsChanged()
-            return started
-
-        case .cloudflareNamed:
-            guard let cfBin = findCloudflaredBinary() else {
-                throw ExposeError.cloudflaredMissing
-            }
-            guard let token = config.cloudflareTunnelToken?.trimmingCharacters(in: .whitespacesAndNewlines),
-                  !token.isEmpty else {
-                throw ExposeError.cloudflareTokenMissing
-            }
-
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: cfBin)
-            proc.arguments = ["tunnel", "--no-autoupdate", "run", "--token", token]
-
-            let pipe = Pipe()
-            proc.standardOutput = pipe
-            proc.standardError = pipe
-
-            let initialSession = ExposeSession(
-                id: sessionID,
-                siteID: site.id,
-                siteDomain: site.domain,
-                provider: provider,
-                publicURL: nil,
-                state: .starting
-            )
-
-            pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
-                let data = handle.availableData
-                guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else {
-                    handle.readabilityHandler = nil
-                    return
-                }
-                for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-                    let msg = String(line)
-                    self?.onLog?(LogEntry(source: "expose-\(site.id)", stream: .stdout, message: msg))
-                    if let url = Self.parseCloudflareURL(from: msg) {
-                        self?.updateSession(sessionID) { sess in
-                            sess.publicURL = url
-                        }
-                    }
-                }
-            }
-
-            proc.terminationHandler = { [weak self] process in
-                pipe.fileHandleForReading.readabilityHandler = nil
-                guard let self else { return }
-                self.lock.lock()
-                let removed = self.active.removeValue(forKey: sessionID)
-                self.lock.unlock()
-                guard removed != nil else { return }
-                self.onLog?(LogEntry(source: "expose-\(site.id)", stream: .system, message: "Cloudflare tunnel exited (status \(process.terminationStatus))"))
-                self.notifySessionsChanged()
-            }
-
-            try proc.run()
-
-            var started = initialSession
-            started.state = .running(pid: proc.processIdentifier)
-
-            lock.lock()
-            active[sessionID] = ActiveProcess(session: started, bridgeRoute: nil, process: proc, pipe: pipe)
-            lock.unlock()
-
-            onLog?(LogEntry(source: "expose-\(site.id)", stream: .system, message: "Started \(provider.displayName) for \(site.domain)"))
-            notifySessionsChanged()
-            return started
+            return try launchCloudflared(binary: binary, arguments: arguments, session: session, bridge: bridge)
 
         case .tailscaleServe, .tailscaleFunnel:
-            guard let tsBin = findTailscaleBinary() else {
+            guard let binary = findTailscaleBinary() else {
                 throw ExposeError.tailscaleMissing
             }
             let status = inspectTailscaleStatus()
-            guard status.running else {
-                throw ExposeError.tailscaleNotRunning(status.detail)
+            guard status.running, let hostname = status.dnsName else {
+                throw ExposeError.tailscaleNotRunning(status.running ? "MagicDNS hostname is unavailable." : status.detail)
             }
 
-            let bridgePort = allocateBridgePort()
-            let tsPort = allocateTailscalePort()
-            let bridge = ExposeBridgeRoute(id: sessionID, site: site, bridgePort: bridgePort)
-
-            let hostLabel = status.dnsName ?? "your-device.ts.net"
-            let url = tsPort == 443 ? "https://\(hostLabel)" : "https://\(hostLabel):\(tsPort)"
-
+            let bridge = try startBridge()
+            let tailscalePort = try withTailscaleConfigLock {
+                let current = try readTailscaleConfig(binary: binary)
+                let used = current.usedPorts
+                guard let port = [443, 8443, 10000].first(where: { !used.contains($0) }) else {
+                    throw ExposeError.tailscaleNotRunning("All sharing ports (443, 8443, 10000) are in use.")
+                }
+                let command = provider == .tailscaleFunnel ? "funnel" : "serve"
+                try runTailscale(binary: binary, arguments: [command, "--bg", "--https=\(port)", "http://127.0.0.1:\(bridge.port)"])
+                return port
+            }
+            let url = tailscalePort == 443 ? "https://\(hostname)" : "https://\(hostname):\(tailscalePort)"
             let session = ExposeSession(
                 id: sessionID,
                 siteID: site.id,
@@ -390,141 +260,190 @@ public final class ExposeManager {
                 provider: provider,
                 publicURL: url,
                 state: .running(pid: 0),
-                tailscalePort: tsPort,
-                bridgePort: bridgePort
+                tailscalePort: tailscalePort,
+                bridgePort: bridge.port
             )
-
             lock.lock()
-            active[sessionID] = ActiveProcess(session: session, bridgeRoute: bridge, process: nil, pipe: nil)
-            let routes = active.values.compactMap(\.bridgeRoute)
+            active[sessionID] = ActiveProcess(session: session, bridge: bridge, process: nil, pipe: nil)
             lock.unlock()
-
-            do {
-                try caddyReload(routes)
-                let subCmd = (provider == .tailscaleFunnel) ? "funnel" : "serve"
-                try runTailscale(
-                    binary: tsBin,
-                    arguments: [subCmd, "--bg", "--https=\(tsPort)", "http://127.0.0.1:\(bridgePort)"]
-                )
-            } catch {
-                lock.lock()
-                active.removeValue(forKey: sessionID)
-                let rollbackRoutes = active.values.compactMap(\.bridgeRoute)
-                lock.unlock()
-                try? caddyReload(rollbackRoutes)
-                throw error
-            }
-
-            onLog?(LogEntry(source: "expose-\(site.id)", stream: .system, message: "Started \(provider.displayName) at \(url) -> 127.0.0.1:\(bridgePort)"))
+            watchBridge(bridge, sessionID: session.id)
+            onLog?(LogEntry(source: "expose-\(site.id)", stream: .system, message: "Started \(provider.displayName) at \(url) -> 127.0.0.1:\(bridge.port)"))
             notifySessionsChanged()
             return session
         }
     }
 
-    public func stopExpose(sessionID: String, caddyReload: ([ExposeBridgeRoute]) throws -> Void) {
-        lock.lock()
-        let entry = active.removeValue(forKey: sessionID)
-        let remainingRoutes = active.values.compactMap(\.bridgeRoute)
-        lock.unlock()
+    func launchCloudflared(
+        binary: String,
+        arguments: [String],
+        session: ExposeSession,
+        bridge: ExposeBridge?
+    ) throws -> ExposeSession {
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = URL(fileURLWithPath: binary)
+        process.arguments = arguments
+        process.standardOutput = pipe
+        process.standardError = pipe
 
-        guard let entry else { return }
-
-        if let proc = entry.process {
-            if proc.isRunning {
-                proc.terminate()
-                proc.waitUntilExit()
+        pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
+            let data = handle.availableData
+            guard !data.isEmpty else {
+                handle.readabilityHandler = nil
+                return
             }
-            entry.pipe?.fileHandleForReading.readabilityHandler = nil
+            for line in String(decoding: data, as: UTF8.self).split(separator: "\n") {
+                let message = String(line)
+                self?.onLog?(LogEntry(source: "expose-\(session.siteID)", stream: .stdout, message: message))
+                if let url = Self.parseCloudflareURL(from: message) {
+                    self?.setCloudflareURL(url, sessionID: session.id)
+                }
+            }
         }
+
+        process.terminationHandler = { [weak self] process in
+            pipe.fileHandleForReading.readabilityHandler = nil
+            guard let self, let removed = self.removeSession(session.id) else { return }
+            self.onLog?(LogEntry(source: "expose-\(removed.session.siteID)", stream: .system, message: "Cloudflare tunnel exited (status \(process.terminationStatus))"))
+            self.notifySessionsChanged()
+        }
+
+        // Publish the running session before either process callback can change it.
+        lock.lock()
+        var started = session
+        do {
+            try process.run()
+            started.state = .running(pid: process.processIdentifier)
+            active[session.id] = ActiveProcess(session: started, bridge: bridge, process: process, pipe: pipe)
+            lock.unlock()
+        } catch {
+            lock.unlock()
+            pipe.fileHandleForReading.readabilityHandler = nil
+            throw error
+        }
+
+        if let bridge {
+            watchBridge(bridge, sessionID: session.id)
+        }
+        onLog?(LogEntry(source: "expose-\(session.siteID)", stream: .system, message: "Started \(session.provider.displayName) for \(session.siteDomain)"))
+        notifySessionsChanged()
+        return started
+    }
+
+    private func watchBridge(_ bridge: ExposeBridge, sessionID: String) {
+        bridge.watchForExit { [weak self] in
+            self?.stopExpose(sessionID: sessionID)
+        }
+    }
+
+    public func stopExpose(sessionID: String) {
+        guard let entry = removeSession(sessionID) else { return }
+        if let process = entry.process, process.isRunning {
+            process.terminate()
+            process.waitUntilExit()
+        }
+        entry.pipe?.fileHandleForReading.readabilityHandler = nil
 
         if entry.session.provider.isTailscale,
-           let tsBin = findTailscaleBinary(),
-           let tsPort = entry.session.tailscalePort {
-            let subCmd = (entry.session.provider == .tailscaleFunnel) ? "funnel" : "serve"
-            try? runTailscale(binary: tsBin, arguments: [subCmd, "--https=\(tsPort)", "off"])
+           let binary = findTailscaleBinary(),
+           let port = entry.session.tailscalePort,
+           let bridge = entry.bridge {
+            do {
+                try withTailscaleConfigLock {
+                    let current = try readTailscaleConfig(binary: binary)
+                    guard current.proxies(on: port, to: bridge.port) else { return }
+                    let command = entry.session.provider == .tailscaleFunnel ? "funnel" : "serve"
+                    try runTailscale(binary: binary, arguments: [command, "--https=\(port)", "off"])
+                }
+            } catch {
+                onLog?(LogEntry(source: "expose-\(entry.session.siteID)", stream: .stderr, message: error.localizedDescription))
+            }
         }
-
-        if entry.bridgeRoute != nil {
-            try? caddyReload(remainingRoutes)
-        }
-
         onLog?(LogEntry(source: "expose-\(entry.session.siteID)", stream: .system, message: "Stopped \(entry.session.provider.displayName)"))
         notifySessionsChanged()
     }
 
-    public func stopAll(caddyReload: ([ExposeBridgeRoute]) throws -> Void) {
-        let ids = sessions().map(\.id)
-        for id in ids {
-            stopExpose(sessionID: id, caddyReload: caddyReload)
+    public func stopAll() {
+        for session in sessions() {
+            stopExpose(sessionID: session.id)
         }
     }
 
-    private func updateSession(_ sessionID: String, mutate: (inout ExposeSession) -> Void) {
+    private func removeSession(_ id: String) -> ActiveProcess? {
         lock.lock()
-        if let item = active[sessionID] {
-            var sess = item.session
-            mutate(&sess)
-            active[sessionID] = ActiveProcess(session: sess, bridgeRoute: item.bridgeRoute, process: item.process, pipe: item.pipe)
-        }
+        defer { lock.unlock() }
+        return active.removeValue(forKey: id)
+    }
+
+    private func setCloudflareURL(_ url: String, sessionID: String) {
+        lock.lock()
+        let exists = active[sessionID] != nil
+        active[sessionID]?.session.publicURL = url
         lock.unlock()
-        notifySessionsChanged()
+        if exists {
+            notifySessionsChanged()
+        }
     }
 
     private func notifySessionsChanged() {
-        let current = sessions()
-        onSessionsChanged?(current)
+        onSessionsChanged?(sessions())
     }
 
-    private func allocateBridgePort() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        let used = Set(active.values.compactMap(\.bridgeRoute?.bridgePort))
-        var candidate = nextBridgePort
-        for _ in 0..<200 {
-            if !used.contains(candidate) && Self.isLoopbackPortAvailable(candidate) {
-                nextBridgePort = candidate + 1
-                return candidate
+    struct TailscaleServeConfig: Decodable {
+        struct WebServer: Decodable {
+            struct Handler: Decodable {
+                let Proxy: String?
             }
-            candidate += 1
+
+            let Handlers: [String: Handler]?
         }
-        while used.contains(candidate) {
-            candidate += 1
-        }
-        nextBridgePort = candidate + 1
-        return candidate
-    }
 
-    private static func isLoopbackPortAvailable(_ port: Int) -> Bool {
-        guard port > 0 && port <= Int(UInt16.max) else { return false }
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard fd >= 0 else { return true }
-        defer { Darwin.close(fd) }
+        struct PortHandler: Decodable {}
 
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = UInt16(port).bigEndian
-        addr.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
+        let TCP: [String: PortHandler]?
+        let Web: [String: WebServer]?
+        let Foreground: [String: TailscaleServeConfig]?
 
-        let result = withUnsafePointer(to: &addr) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                Darwin.bind(fd, sockPtr, socklen_t(MemoryLayout<sockaddr_in>.size))
+        var usedPorts: Set<Int> {
+            var ports = Set(TCP?.keys.compactMap(Int.init) ?? [])
+            for config in (Foreground ?? [:]).values {
+                ports.formUnion(config.usedPorts)
             }
+            return ports
         }
-        return result == 0
+
+        func proxies(on port: Int, to bridgePort: Int) -> Bool {
+            Web?.contains { host, server in
+                host.hasSuffix(":\(port)") && server.Handlers?["/"]?.Proxy == "http://127.0.0.1:\(bridgePort)"
+            } == true
+        }
     }
 
-    private func allocateTailscalePort() -> Int {
-        lock.lock()
-        defer { lock.unlock() }
-        let used = Set(active.values.compactMap(\.session.tailscalePort))
-        for p in [443, 8443, 10000] where !used.contains(p) {
-            return p
+    private func withTailscaleConfigLock<T>(_ operation: () throws -> T) throws -> T {
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent("herdy-tailscale.lock").path
+        let descriptor = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else {
+            throw ExposeError.tailscaleNotRunning("Could not open the Tailscale sharing lock.")
         }
-        return 8443
+        defer { Darwin.close(descriptor) }
+        guard flock(descriptor, LOCK_EX) == 0 else {
+            throw ExposeError.tailscaleNotRunning("Could not lock the Tailscale sharing configuration.")
+        }
+        return try operation()
     }
 
-    private func runTailscale(binary: String, arguments: [String]) throws {
+    private func readTailscaleConfig(binary: String) throws -> TailscaleServeConfig {
+        let output = try runTailscale(binary: binary, arguments: ["serve", "status", "--json"])
+        do {
+            return try JSONDecoder().decode(TailscaleServeConfig?.self, from: output)
+                ?? TailscaleServeConfig(TCP: nil, Web: nil, Foreground: nil)
+        } catch {
+            throw ExposeError.tailscaleNotRunning("Could not read Tailscale sharing status: \(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    private func runTailscale(binary: String, arguments: [String]) throws -> Data {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binary)
         proc.arguments = arguments
@@ -532,12 +451,12 @@ public final class ExposeManager {
         proc.standardOutput = pipe
         proc.standardError = pipe
         try proc.run()
-        proc.waitUntilExit()
-
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
         let out = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         if proc.terminationStatus != 0 {
             throw ExposeError.tailscaleNotRunning(out.isEmpty ? "tailscale exited with status \(proc.terminationStatus)" : out)
         }
+        return data
     }
 }

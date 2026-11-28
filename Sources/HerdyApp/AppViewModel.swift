@@ -179,8 +179,7 @@ public final class AppViewModel: ObservableObject {
         CaddyManager.generateCaddyfile(
             config: config,
             sites: sites,
-            phpManager: engine.phpManager,
-            exposeBridges: engine.exposeManager.activeBridgeRoutes()
+            phpManager: engine.phpManager
         )
     }
 

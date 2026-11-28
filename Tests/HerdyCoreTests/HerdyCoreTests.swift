@@ -598,24 +598,139 @@ final class HerdyCoreTests: XCTestCase {
         let site = DetectedSite(id: "app", name: "app", domain: "app.test", path: "/tmp/app", runtime: .laravel, documentRoot: "public", phpVersion: "8.4")
         let viteSite = DetectedSite(id: "web", name: "web", domain: "web.test", path: "/tmp/web", runtime: .vite, documentRoot: ".", port: 4100)
         let nextSite = DetectedSite(id: "next", name: "next", domain: "next.test", path: "/tmp/next", runtime: .nextjs, documentRoot: ".", port: 4101)
-        let bridge = ExposeBridgeRoute(id: "share-1", site: site, bridgePort: 18400)
-        let viteBridge = ExposeBridgeRoute(id: "share-2", site: viteSite, bridgePort: 18401)
-        let nextBridge = ExposeBridgeRoute(id: "share-3", site: nextSite, bridgePort: 18402)
+        let config = HerdyConfig()
         let caddyfile = CaddyManager.generateCaddyfile(
-            config: HerdyConfig(),
+            config: config,
             sites: [site, viteSite, nextSite],
-            phpManager: phpManager,
-            exposeBridges: [bridge, viteBridge, nextBridge]
+            phpManager: phpManager
         )
-        XCTAssertTrue(caddyfile.contains("http://:18400 {\n    bind 127.0.0.1"))
-        XCTAssertFalse(caddyfile.contains("http://127.0.0.1:18400 {"))
-        XCTAssertTrue(caddyfile.contains("php_fastcgi"))
-        XCTAssertTrue(caddyfile.contains("http://:18401 {\n    bind 127.0.0.1"))
-        XCTAssertTrue(caddyfile.contains("header_up Host 127.0.0.1:4100"))
-        XCTAssertTrue(caddyfile.contains("http://:18402 {\n    bind 127.0.0.1"))
-        XCTAssertTrue(caddyfile.contains("header_up Host 127.0.0.1:4101"))
+        let phpBridge = CaddyManager.generateExposeCaddyfile(site: site, port: 18400, config: config, phpManager: phpManager)
+        let viteBridge = CaddyManager.generateExposeCaddyfile(site: viteSite, port: 18401, config: config, phpManager: phpManager)
+        let nextBridge = CaddyManager.generateExposeCaddyfile(site: nextSite, port: 18402, config: config, phpManager: phpManager)
+        XCTAssertTrue(phpBridge.contains("    admin off\n    persist_config off\n    auto_https off"))
+        XCTAssertTrue(phpBridge.contains("http://:18400 {\n    bind 127.0.0.1"))
+        XCTAssertTrue(phpBridge.contains("php_fastcgi"))
+        XCTAssertTrue(viteBridge.contains("http://:18401 {\n    bind 127.0.0.1"))
+        XCTAssertTrue(viteBridge.contains("header_up Host 127.0.0.1:4100"))
+        XCTAssertTrue(nextBridge.contains("http://:18402 {\n    bind 127.0.0.1"))
+        XCTAssertTrue(nextBridge.contains("header_up Host 127.0.0.1:4101"))
+        XCTAssertFalse(caddyfile.contains("18400"))
         XCTAssertTrue(caddyfile.contains("https://web.test {\n    tls internal\n    encode gzip zstd\n    reverse_proxy 127.0.0.1:4100\n"))
         XCTAssertTrue(caddyfile.contains("https://next.test {\n    tls internal\n    encode gzip zstd\n    reverse_proxy 127.0.0.1:4101\n"))
+    }
+
+    func testCloudflaredPublishesURLFromImmediateOutput() async throws {
+        let manager = ExposeManager()
+        defer { manager.stopAll() }
+        let url = "https://brave-otter-dev.trycloudflare.com"
+        let published = expectation(description: "Quick Tunnel URL published")
+        published.assertForOverFulfill = false
+        manager.onSessionsChanged = { sessions in
+            if sessions.first?.publicURL == url {
+                published.fulfill()
+            }
+        }
+        let session = ExposeSession(
+            id: "immediate-url", siteID: "site", siteDomain: "site.test",
+            provider: .cloudflareQuick, publicURL: nil, state: .starting
+        )
+
+        _ = try manager.launchCloudflared(
+            binary: "/bin/sh",
+            arguments: ["-c", "printf '%s\\n' \"$1\"; exec /bin/sleep 30", "cloudflared-test", url],
+            session: session,
+            bridge: nil
+        )
+
+        await fulfillment(of: [published], timeout: 3)
+        XCTAssertEqual(manager.sessions().first?.publicURL, url)
+    }
+
+    func testTailscaleSharingConfigIdentifiesOccupiedPortsAndOwnedRoute() throws {
+        let json = """
+        {
+          "TCP": {"443": {"HTTPS": true}, "8443": {"TCPForward": "127.0.0.1:8080"}},
+          "Web": {"mac.tailnet.ts.net:443": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:18400"}}}},
+          "Foreground": {"other": {"TCP": {"10000": {"HTTPS": true}}}}
+        }
+        """
+        let config = try JSONDecoder().decode(ExposeManager.TailscaleServeConfig.self, from: Data(json.utf8))
+        XCTAssertEqual(config.usedPorts, [443, 8443, 10000])
+        XCTAssertTrue(config.proxies(on: 443, to: 18400))
+        XCTAssertFalse(config.proxies(on: 443, to: 18401))
+        XCTAssertFalse(config.proxies(on: 8443, to: 18400))
+    }
+
+    func testExposeBridgesKeepIndependentSitesAlive() async throws {
+        guard ProcessInfo.processInfo.environment["HERDY_TEST_LIVE_EXPOSE"] == "1" else {
+            throw XCTSkip("Set HERDY_TEST_LIVE_EXPOSE=1 to run the local Caddy and PHP-FPM integration test.")
+        }
+        let mainRoot = URL(fileURLWithPath: "/tmp/herdy-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: mainRoot) }
+        let paths = HerdyPaths(rootDir: mainRoot)
+        let mainCaddy = CaddyManager(paths: paths)
+        let mainPHP = PHPManager(paths: paths)
+        let installations = mainPHP.discoverInstallations()
+        let php = try XCTUnwrap(installations.first)
+        defer { mainPHP.stopAllPools() }
+        try mainPHP.startPool(for: php)
+        try createFiles(in: tempRoot, files: [
+            "first/index.php": "<?php echo 'first bridge';",
+            "second/index.html": "second bridge"
+        ])
+        let phpSite = DetectedSite(
+            id: "first", name: "first", domain: "first.test", path: tempRoot.appendingPathComponent("first").path,
+            runtime: .php, documentRoot: ".", phpVersion: php.version
+        )
+        let staticSite = DetectedSite(
+            id: "second", name: "second", domain: "second.test", path: tempRoot.appendingPathComponent("second").path,
+            runtime: .staticSite, documentRoot: "."
+        )
+
+        let config = HerdyConfig()
+        let original = try mainCaddy.writeCaddyfile(config: config, sites: [phpSite], phpManager: mainPHP)
+        let gui = ExposeManager(paths: paths)
+        let cli = ExposeManager(paths: paths)
+        defer {
+            gui.stopAll()
+            cli.stopAll()
+        }
+        func start(_ site: DetectedSite, in manager: ExposeManager, caddy: CaddyManager) throws -> Int {
+            let bridge = try ExposeBridge(
+                site: site, config: config, caddyManager: caddy, phpInstallations: installations
+            )
+            let session = ExposeSession(
+                id: site.id, siteID: site.id, siteDomain: site.domain, provider: .cloudflareQuick,
+                publicURL: nil, state: .starting, bridgePort: bridge.port
+            )
+            _ = try manager.launchCloudflared(binary: "/bin/sleep", arguments: ["30"], session: session, bridge: bridge)
+            return bridge.port
+        }
+
+        let firstPort = try start(phpSite, in: gui, caddy: mainCaddy)
+        let secondPort = try start(staticSite, in: cli, caddy: CaddyManager(paths: paths))
+        let firstBody = try await readExposeBridge(on: firstPort)
+        let secondBody = try await readExposeBridge(on: secondPort)
+        XCTAssertNotEqual(firstPort, secondPort)
+        XCTAssertEqual(firstBody, "first bridge")
+        XCTAssertEqual(secondBody, "second bridge")
+
+        gui.stopExpose(sessionID: phpSite.id)
+
+        XCTAssertTrue(gui.sessions().isEmpty)
+        XCTAssertEqual(cli.sessions().count, 1)
+        let survivingBody = try await readExposeBridge(on: secondPort)
+        XCTAssertEqual(survivingBody, "second bridge")
+        XCTAssertTrue(mainPHP.isPoolRunning(version: php.version))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: mainPHP.socketPath(for: php.version)))
+        XCTAssertEqual(try String(contentsOf: paths.caddyfilePath, encoding: .utf8), original)
+    }
+
+    private func readExposeBridge(on port: Int) async throws -> String {
+        let url = try XCTUnwrap(URL(string: "http://127.0.0.1:\(port)/"))
+        let (data, response) = try await URLSession.shared.data(for: URLRequest(url: url, timeoutInterval: 3))
+        XCTAssertEqual((response as? HTTPURLResponse)?.statusCode, 200)
+        return String(decoding: data, as: UTF8.self)
     }
 
     func testRuntimeManagerParsingRecipesAndDefaults() throws {

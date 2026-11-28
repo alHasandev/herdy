@@ -967,18 +967,6 @@ public enum ExposeProvider: String, Codable, CaseIterable, Identifiable, Sendabl
     }
 }
 
-public struct ExposeBridgeRoute: Equatable, Sendable {
-    public let id: String
-    public let site: DetectedSite
-    public let bridgePort: Int
-
-    public init(id: String, site: DetectedSite, bridgePort: Int) {
-        self.id = id
-        self.site = site
-        self.bridgePort = bridgePort
-    }
-}
-
 public struct ExposeSession: Identifiable, Equatable, Sendable {
     public let id: String
     public let siteID: String

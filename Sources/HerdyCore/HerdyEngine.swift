@@ -188,8 +188,7 @@ public final class HerdyEngine {
             try caddyManager.reload(
                 config: config,
                 sites: sites,
-                phpManager: phpManager,
-                exposeBridges: exposeManager.activeBridgeRoutes()
+                phpManager: phpManager
             )
         }
     }
@@ -207,8 +206,7 @@ public final class HerdyEngine {
         try caddyManager.start(
             config: config,
             sites: sites,
-            phpManager: phpManager,
-            exposeBridges: exposeManager.activeBridgeRoutes()
+            phpManager: phpManager
         )
 
         for site in sites where site.autoStart && site.runtime.usesReverseProxy {
@@ -225,9 +223,7 @@ public final class HerdyEngine {
     }
 
     public func stopCoreServices() {
-        exposeManager.stopAll { routes in
-            try caddyManager.reloadRunningOrExternal(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
-        }
+        exposeManager.stopAll()
         supervisor.stopAll()
         serviceManager.stopAll()
         caddyManager.stop()
@@ -288,24 +284,23 @@ public final class HerdyEngine {
         guard let site = sites.first(where: { $0.id == siteID }) else {
             throw ManagedServiceError.missingLinkedSite(siteID)
         }
-        if provider.usesLocalBridge {
-            if !caddyManager.isRunning && !caddyManager.isAdminReachable(config: config) {
-                try startCoreServices()
+        return try exposeManager.startExpose(site: site, provider: provider, config: config) {
+            let bridge = try ExposeBridge(
+                site: site,
+                config: config,
+                caddyManager: caddyManager,
+                phpInstallations: phpInstallations
+            )
+            if site.autoStart, site.runtime.usesReverseProxy, let port = site.port,
+               !supervisor.state(for: site.id).isRunning, !ExposeBridge.hasListener(on: port) {
+                try? startSite(site.id)
             }
-            if site.runtime.usesPHPFPM {
-                let phpVer = site.phpVersion ?? config.globalPHPVersion ?? "8.4"
-                try phpManager.ensurePools(for: [phpVer], installations: phpInstallations)
-            }
-        }
-        return try exposeManager.startExpose(site: site, provider: provider, config: config) { [self] routes in
-            try caddyManager.reloadRunningOrExternal(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
+            return bridge
         }
     }
 
     public func stopExpose(sessionID: String) {
-        exposeManager.stopExpose(sessionID: sessionID) { routes in
-            try caddyManager.reloadRunningOrExternal(config: config, sites: sites, phpManager: phpManager, exposeBridges: routes)
-        }
+        exposeManager.stopExpose(sessionID: sessionID)
     }
 
     public func startSite(_ siteId: String) throws {
@@ -365,12 +360,11 @@ public final class HerdyEngine {
             try? dnsServer.start(port: config.dnsPort, tld: config.tld)
         }
         if wasCaddyRunning {
-            let bridges = exposeManager.activeBridgeRoutes()
             if oldHttp != config.httpPort || oldHttps != config.httpsPort {
                 caddyManager.stop()
-                try caddyManager.start(config: config, sites: sites, phpManager: phpManager, exposeBridges: bridges)
+                try caddyManager.start(config: config, sites: sites, phpManager: phpManager)
             } else {
-                try caddyManager.reload(config: config, sites: sites, phpManager: phpManager, exposeBridges: bridges)
+                try caddyManager.reload(config: config, sites: sites, phpManager: phpManager)
             }
         }
         onServiceStateChanged?()
