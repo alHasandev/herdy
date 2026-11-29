@@ -1,0 +1,311 @@
+import Foundation
+
+public struct CodeGraphSymbol: Codable, Equatable, Identifiable, Sendable {
+    public let id: String
+    public let name: String
+    public let path: String
+    public let kind: String
+    public let line: Int?
+}
+
+public struct CodeGraphResults: Equatable, Sendable {
+    public let symbols: [CodeGraphSymbol]
+    public let isTruncated: Bool
+
+    init(_ symbols: [CodeGraphSymbol], limit: Int) {
+        self.symbols = Array(symbols.prefix(limit))
+        isTruncated = symbols.count > limit
+    }
+}
+
+public struct CodeCallGraph: Equatable, Sendable {
+    public let focus: CodeGraphSymbol
+    public let callers: CodeGraphResults
+    public let callees: CodeGraphResults
+}
+
+public struct CodeGraphIndexStatus: Equatable, Sendable {
+    public let storage: URL
+    public let isAvailable: Bool
+    public let indexedAt: Date?
+    public let headDiffers: Bool
+    public let hasLocalChanges: Bool?
+}
+
+public enum CodeGraphError: LocalizedError {
+    case projectUnavailable
+    case notGitWorktree
+    case gitNexusUnavailable
+    case invalidResponse
+    case commandFailed(String)
+    case symbolNotFound
+
+    public var errorDescription: String? {
+        switch self {
+        case .projectUnavailable: return "The site folder is unavailable."
+        case .notGitWorktree: return "Code Graph requires a Git worktree and a working Git installation."
+        case .gitNexusUnavailable: return "Install GitNexus and its required Node.js runtime separately, then try again."
+        case .invalidResponse: return "This GitNexus response could not be read. Code Graph was tested with GitNexus 1.6.12."
+        case .commandFailed(let message): return message
+        case .symbolNotFound: return "This symbol is no longer in the index. Search for it again."
+        }
+    }
+}
+
+public actor CodeGraphIndex {
+    private struct IndexMetadata: Decodable {
+        let indexedAt: String?
+        let lastCommit: String?
+    }
+
+    private struct RegistryEntry: Decodable {
+        let path: String
+        let storagePath: String
+    }
+
+    private var refreshJobs: [URL: Task<Void, Error>] = [:]
+    private let registryHome: URL
+
+    public init() {
+        let configuredHome = ProcessInfo.processInfo.environment["GITNEXUS_HOME"]
+        registryHome = configuredHome.flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0, isDirectory: true) }
+            ?? URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent(".gitnexus", isDirectory: true)
+    }
+
+    init(registryHome: URL) {
+        self.registryHome = registryHome
+    }
+
+    public func worktree(for sitePath: String) async throws -> URL {
+        let site = URL(fileURLWithPath: sitePath, isDirectory: true)
+        guard (try? site.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else {
+            throw CodeGraphError.projectUnavailable
+        }
+        guard let root = try await git(["rev-parse", "--show-toplevel"], in: site), !root.isEmpty else {
+            throw CodeGraphError.notGitWorktree
+        }
+        return URL(fileURLWithPath: root, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+    }
+
+    public func status(in root: URL) async throws -> CodeGraphIndexStatus {
+        try await waitForRefresh(in: root)
+        let storage = storageDirectory(in: root)
+        let decoder = JSONDecoder()
+        let meta = ["gitnexus.json", "meta.json"].lazy.compactMap { name in
+            (try? Data(contentsOf: storage.appendingPathComponent(name))).flatMap {
+                try? decoder.decode(IndexMetadata.self, from: $0)
+            }
+        }.first
+        async let head = git(["rev-parse", "HEAD"], in: root)
+        async let changes = git(["status", "--porcelain", "--untracked-files=normal"], in: root)
+        let currentCommit = try await head
+        let changedFiles = try await changes
+        let indexedCommit = meta?.lastCommit
+        return CodeGraphIndexStatus(
+            storage: storage,
+            isAvailable: meta != nil && FileManager.default.fileExists(atPath: storage.appendingPathComponent("lbug").path),
+            indexedAt: meta?.indexedAt.flatMap(Self.indexDate),
+            headDiffers: currentCommit != nil && indexedCommit != nil && currentCommit != indexedCommit,
+            hasLocalChanges: changedFiles.map { !$0.isEmpty }
+        )
+    }
+
+    public func checkAvailability() async throws {
+        _ = try await runGitNexus(["--version"], timeout: 10)
+    }
+
+    public func refresh(in root: URL) async throws {
+        if let job = refreshJobs[root] {
+            return try await job.value
+        }
+        let storage = storageDirectory(in: root)
+        let job = Task {
+            _ = try await runGitNexus(
+                ["analyze", "--index-only", "--allow-duplicate-name", root.path],
+                timeout: 900,
+                storage: storage
+            )
+        }
+        refreshJobs[root] = job
+        defer { refreshJobs[root] = nil }
+        try await job.value
+    }
+
+    public func search(_ term: String, in root: URL) async throws -> CodeGraphResults {
+        let term = String(term.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
+        let limit = 50
+        guard !term.isEmpty else { return CodeGraphResults([], limit: limit) }
+        let value = try CodeGraphQuery.literal(term.lowercased())
+        let rows = try await query("""
+            MATCH (n)
+            WHERE \(CodeGraphQuery.callable) AND (lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value))
+            \(CodeGraphQuery.projection)
+            ORDER BY CASE WHEN lower(n.name) = \(value) THEN 0 ELSE 1 END, n.name, n.filePath, n.id
+            LIMIT \(limit + 1)
+            """, in: root)
+        return CodeGraphResults(rows, limit: limit)
+    }
+
+    public func calls(for id: String, in root: URL) async throws -> CodeCallGraph {
+        let value = try CodeGraphQuery.literal(id)
+        let limit = 20
+        async let focus = query("""
+            MATCH (n) WHERE n.id = \(value) AND \(CodeGraphQuery.callable)
+            \(CodeGraphQuery.projection) LIMIT 1
+            """, in: root)
+        async let callers = neighbors(pattern: "(n)-[r:CodeRelation]->(focus)", focus: value, limit: limit, in: root)
+        async let callees = neighbors(pattern: "(focus)-[r:CodeRelation]->(n)", focus: value, limit: limit, in: root)
+        guard let symbol = try await focus.first else { throw CodeGraphError.symbolNotFound }
+        return try await CodeCallGraph(focus: symbol, callers: callers, callees: callees)
+    }
+
+    public nonisolated static func sourceURL(for relativePath: String, in root: URL) -> URL? {
+        guard !relativePath.isEmpty, !relativePath.hasPrefix("/") else { return nil }
+        let root = root.resolvingSymlinksInPath().standardizedFileURL
+        let source = root.appendingPathComponent(relativePath).resolvingSymlinksInPath().standardizedFileURL
+        guard source.pathComponents.starts(with: root.pathComponents),
+              source.pathComponents.count > root.pathComponents.count,
+              (try? source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else {
+            return nil
+        }
+        return source
+    }
+
+    private func neighbors(pattern: String, focus: String, limit: Int, in root: URL) async throws -> CodeGraphResults {
+        let rows = try await query("""
+            MATCH \(pattern)
+            WHERE focus.id = \(focus) AND r.type = "CALLS" AND \(CodeGraphQuery.callable)
+            WITH DISTINCT n
+            \(CodeGraphQuery.projection)
+            ORDER BY n.name, n.filePath, n.id LIMIT \(limit + 1)
+            """, in: root)
+        return CodeGraphResults(rows, limit: limit)
+    }
+
+    private func query(_ statement: String, in root: URL) async throws -> [CodeGraphSymbol] {
+        try await waitForRefresh(in: root)
+        try Task.checkCancellation()
+        let output = try await runGitNexus(["cypher", "--repo", root.path, statement], timeout: 30)
+        try Task.checkCancellation()
+        return try CodeGraphQuery.decode(output)
+    }
+
+    private func waitForRefresh(in root: URL) async throws {
+        try await refreshJobs[root]?.value
+    }
+
+    private func git(_ arguments: [String], in root: URL) async throws -> String? {
+        let result = try await DatabaseClientLocator.runProcessAsync(
+            executable: "/usr/bin/git",
+            arguments: ["-C", root.path, "-c", "core.fsmonitor=false"] + arguments,
+            extraEnvironment: ["GIT_OPTIONAL_LOCKS": "0"],
+            timeoutSeconds: 10
+        )
+        guard result.exitCode == 0 else { return nil }
+        return String(decoding: result.stdout, as: UTF8.self).trimmingCharacters(in: .newlines)
+    }
+
+    private func storageDirectory(in root: URL) -> URL {
+        if let data = try? Data(contentsOf: registryHome.appendingPathComponent("registry.json")),
+           let registry = try? JSONDecoder().decode([RegistryEntry].self, from: data),
+           let entry = registry.first(where: {
+               URL(fileURLWithPath: $0.path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL == root
+           }) {
+            return URL(fileURLWithPath: entry.storagePath, isDirectory: true)
+        }
+        return root.appendingPathComponent(".gitnexus", isDirectory: true)
+    }
+
+    private static func indexDate(_ value: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
+    }
+
+    private nonisolated func runGitNexus(
+        _ arguments: [String], timeout: TimeInterval, storage: URL? = nil
+    ) async throws -> Data {
+        let home = NSHomeDirectory()
+        let environment = ProcessInfo.processInfo.environment
+        let path = (environment["PATH"] ?? "").split(separator: ":").map(String.init)
+        let directories = path.filter { $0.hasPrefix("/") } + [
+            "/opt/homebrew/bin", "/usr/local/bin", "\(home)/.local/bin",
+            "\(home)/.npm-global/bin", "\(home)/.npm/bin", "\(home)/.bun/bin", "/usr/bin", "/bin"
+        ]
+        guard let executable = directories.lazy.map({ "\($0)/gitnexus" })
+            .first(where: FileManager.default.isExecutableFile(atPath:)) else {
+            throw CodeGraphError.gitNexusUnavailable
+        }
+        var overrides = [
+            "PATH": directories.joined(separator: ":"),
+            "GITNEXUS_HOME": registryHome.path,
+            "GITNEXUS_NO_UPDATE_NOTIFIER": "1"
+        ]
+        if let storage {
+            // Scope any globally configured index directory to this specific worktree.
+            overrides["GITNEXUS_STORAGE_PATH"] = storage.path
+        }
+        let result = try await DatabaseClientLocator.runProcessAsync(
+            executable: executable,
+            arguments: arguments,
+            extraEnvironment: overrides,
+            timeoutSeconds: timeout
+        )
+        guard result.exitCode == 0 else {
+            let details = [result.stdout, result.stderr]
+                .map { String(decoding: $0, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) }
+                .filter { !$0.isEmpty }
+                .joined(separator: "\n")
+            if details.contains("env: node:") { throw CodeGraphError.gitNexusUnavailable }
+            let summary = details.isEmpty ? "" : " " + String(details.suffix(800))
+            throw CodeGraphError.commandFailed("GitNexus exited with status \(result.exitCode).\(summary)")
+        }
+        return result.stdout
+    }
+}
+
+enum CodeGraphQuery {
+    static let callable = #"labels(n) IN ["Function", "Method", "Constructor"]"#
+    static let projection = "RETURN {id: n.id, name: n.name, path: n.filePath, kind: labels(n), line: n.startLine} AS symbol"
+
+    static func literal(_ value: String) throws -> String {
+        // Cypher accepts JSON-style escapes in a double-quoted string literal.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        return String(decoding: try encoder.encode(value), as: UTF8.self)
+    }
+
+    static func decode(_ data: Data) throws -> [CodeGraphSymbol] {
+        struct Table: Decodable {
+            let markdown: String
+            let row_count: Int
+        }
+        struct Row: Decodable {
+            let id: String
+            let name: String
+            let path: String
+            let kind: String
+            let line: Int?
+        }
+
+        let decoder = JSONDecoder()
+        if let rows = try? decoder.decode([Row].self, from: data), rows.isEmpty { return [] }
+        guard let table = try? decoder.decode(Table.self, from: data) else {
+            throw CodeGraphError.invalidResponse
+        }
+        // GitNexus serializes a projected Cypher map as JSON in one Markdown cell.
+        // Strip the outer delimiters without splitting on pipes inside a name or path.
+        let lines = table.markdown.split(separator: "\n").dropFirst(2)
+        guard lines.count == table.row_count else { throw CodeGraphError.invalidResponse }
+        return try lines.map { line in
+            guard line.hasPrefix("| "), line.hasSuffix(" |"),
+                  let row = try? decoder.decode(Row.self, from: Data(line.dropFirst(2).dropLast(2).utf8)) else {
+                throw CodeGraphError.invalidResponse
+            }
+            return CodeGraphSymbol(
+                id: row.id, name: row.name, path: row.path, kind: row.kind,
+                line: row.line.flatMap { (0..<Int.max).contains($0) ? $0 + 1 : nil }
+            )
+        }
+    }
+}

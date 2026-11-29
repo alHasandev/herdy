@@ -479,6 +479,12 @@ private struct SiteDetailView: View {
             } label: {
                 Label("Config Site…", systemImage: "slider.horizontal.3")
             }
+            Button {
+                openWindow(id: "code-graph", value: site.id)
+                NSApp.activate()
+            } label: {
+                Label("Code Graph…", systemImage: "point.3.connected.trianglepath.dotted")
+            }
             if !scripts.isEmpty {
                 Menu {
                     ForEach(ProjectScript.Source.allCases, id: \.self) { source in

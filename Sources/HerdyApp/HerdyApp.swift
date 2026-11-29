@@ -1,4 +1,5 @@
 import AppKit
+import HerdyCore
 import SwiftUI
 
 final class HerdyAppDelegate: NSObject, NSApplicationDelegate {
@@ -16,6 +17,7 @@ struct HerdyDesktopApp: App {
     @NSApplicationDelegateAdaptor(HerdyAppDelegate.self) private var appDelegate
     @StateObject private var viewModel: AppViewModel
     @StateObject private var dbViewModel: HerdyDBViewModel
+    private let codeGraphIndex = CodeGraphIndex()
 
     init() {
         let appVM = AppViewModel()
@@ -42,6 +44,19 @@ struct HerdyDesktopApp: App {
             }
         }
         .defaultSize(width: 670, height: 680)
+        .commandsRemoved()
+
+        WindowGroup("Code Graph", id: "code-graph", for: String.self) { $siteID in
+            if let site = viewModel.sites.first(where: { $0.id == siteID }) {
+                CodeGraphWindowView(site: site, index: codeGraphIndex)
+                    .id(site.path)
+                    .navigationTitle("\(site.name) — Code Graph")
+                    .frame(minWidth: 900, minHeight: 560)
+            } else {
+                ContentUnavailableView("Site Unavailable", systemImage: "folder.badge.questionmark")
+            }
+        }
+        .defaultSize(width: 1180, height: 720)
         .commandsRemoved()
 
         Window("Herdy DB", id: "herdy-db") {
