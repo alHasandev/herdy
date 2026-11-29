@@ -79,6 +79,63 @@ final class HerdyCoreTests: XCTestCase {
             XCTAssertEqual(observer.state(for: site.id), .failed(error.localizedDescription))
         }
         XCTAssertFalse(starter.ownsProcess(for: site.id))
+
+        let apiSite = DetectedSite(
+            id: "occupied-api", name: "occupied-api", domain: "occupied-api.test", path: tempRoot.path,
+            runtime: .bun, documentRoot: ".", command: "exec /bin/sleep 60", apiPort: port
+        )
+        XCTAssertThrowsError(try starter.start(site: apiSite)) { error in
+            XCTAssertTrue(error.localizedDescription.contains("127.0.0.1:\(port)"))
+            XCTAssertEqual(observer.state(for: apiSite.id), .failed(error.localizedDescription))
+        }
+        XCTAssertFalse(starter.ownsProcess(for: apiSite.id))
+    }
+
+    func testBunMonorepoDetectsAndOverridesItsLocalAPIPort() throws {
+        try createFiles(in: tempRoot, files: [
+            "bun.lock": "",
+            "package.json": #"""
+            {
+              "workspaces": ["apps/*"],
+              "scripts": {
+                "dev": "bun run --parallel dev:api dev:web",
+                "dev:api": "bun --env-file=../../.env --cwd apps/api dev",
+                "dev:web": "bun --cwd apps/web dev",
+                "dev:web:herdy": "node --env-file=.env apps/web/build/index.js"
+              }
+            }
+            """#,
+            "apps/web/package.json": #"{"scripts":{"dev":"vite dev"},"devDependencies":{"@sveltejs/kit":"2","@sveltejs/adapter-node":"5"}}"#,
+            "apps/web/vite.config.ts": "export default { server: { port: Number(process.env.PORT ?? 5173) } }",
+            "apps/api/package.json": #"{"dependencies":{"elysia":"1"}}"#,
+            ".env": "APP_PORT=3000\nAPI_BASE_URL='http://localhost:3000/base' # SSR endpoint\nDATABASE_URL=example\n"
+        ])
+        var config = HerdyConfig()
+        func detect() -> DetectedSite {
+            ProjectDetector.detectProject(
+                name: "monorepo", path: tempRoot.path, config: config, installedPHPs: [], assignedPort: 4100
+            )
+        }
+
+        XCTAssertEqual(detect().apiPort, 3000)
+        try createFiles(in: tempRoot, files: [
+            "herdy.toml": #"command = "bun --cwd apps/web build && bun run --parallel dev:api dev:web:herdy""#
+        ])
+        let base = detect()
+        XCTAssertEqual(base.port, 4100)
+        XCTAssertEqual(base.apiPort, 3000)
+        XCTAssertTrue(base.env.isEmpty)
+
+        config.siteOverrides["monorepo"] = SiteOverride(port: 4200, apiPort: 3100)
+        config = try JSONDecoder().decode(HerdyConfig.self, from: JSONEncoder().encode(config))
+        let updated = detect()
+        XCTAssertEqual(updated.port, 4200)
+        XCTAssertEqual(updated.apiPort, 3100)
+        XCTAssertEqual(updated.env, ["APP_PORT": "3100", "API_BASE_URL": "http://localhost:3100/base"])
+
+        config.siteOverrides["monorepo"]?.env = ["API_BASE_URL": "https://remote.example:3000"]
+        XCTAssertNil(detect().apiPort)
+        XCTAssertEqual(detect().env, ["API_BASE_URL": "https://remote.example:3000"])
     }
 
     func testSiteExitFailureIsPublishedToOtherSupervisors() throws {

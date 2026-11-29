@@ -403,7 +403,8 @@ struct CLI {
                 target = "static"
             }
             let url = site.urlString(httpPort: config.httpPort, httpsPort: config.httpsPort)
-            print(pad(site.name, 20) + pad(site.runtime.displayName, 16) + pad(target, 16) + url)
+            let api = site.apiPort.map { "  API 127.0.0.1:\($0)" } ?? ""
+            print(pad(site.name, 20) + pad(site.runtime.displayName, 16) + pad(target, 16) + url + api)
         }
     }
 

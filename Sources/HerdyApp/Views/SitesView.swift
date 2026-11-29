@@ -187,6 +187,7 @@ private struct SiteDetailView: View {
 
     @State private var editedCommand: String = ""
     @State private var editedPort: String = ""
+    @State private var editedAPIPort: String = ""
     @State private var loadedSiteID: String = ""
     @State private var quickConfigPlan: ViteQuickConfig.Plan?
     @State private var showQuickConfigConfirmation = false
@@ -340,13 +341,28 @@ private struct SiteDetailView: View {
                             }
 
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Upstream Port (127.0.0.1)")
+                                Text(site.apiPort == nil ? "Upstream Port (127.0.0.1)" : "Web Port (127.0.0.1)")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                                 TextField("Upstream Port", text: $editedPort, prompt: Text("4100"))
                                     .textFieldStyle(.roundedBorder)
                                     .font(.callout.monospaced())
                                     .frame(width: 88)
+                            }
+
+                            if site.apiPort != nil {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text("API Port (APP_PORT)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                    TextField("API Port", text: $editedAPIPort, prompt: Text("Auto-detect"))
+                                        .textFieldStyle(.roundedBorder)
+                                        .font(.callout.monospaced())
+                                        .frame(width: 88)
+                                    Text("Restart the site to apply port changes.")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
 
                             ViewThatFits(in: .horizontal) {
@@ -395,6 +411,7 @@ private struct SiteDetailView: View {
         }
         .onAppear { syncFields() }
         .onChange(of: site.id) { _, _ in syncFields() }
+        .onChange(of: site.apiPort) { _, port in editedAPIPort = port.map(String.init) ?? "" }
         .onChange(of: site.path, initial: true) { _, _ in viewModel.reloadSiteScripts() }
         .alert("Apply Quick Config?", isPresented: $showQuickConfigConfirmation, presenting: quickConfigPlan) { plan in
             Button("Apply") { applyQuickConfig(plan) }
@@ -420,9 +437,22 @@ private struct SiteDetailView: View {
     }
 
     private var saveCommandButton: some View {
-        Button("Save Command & Port") {
-            let parsedPort = Int(editedPort.trimmingCharacters(in: .whitespacesAndNewlines))
-            viewModel.saveSiteCommand(site.id, command: editedCommand, port: parsedPort)
+        Button(site.apiPort == nil ? "Save Command & Port" : "Save Command & Ports") {
+            let web = editedPort.trimmingCharacters(in: .whitespacesAndNewlines)
+            let api = editedAPIPort.trimmingCharacters(in: .whitespacesAndNewlines)
+            let webPort = Int(web)
+            let apiPort = Int(api)
+            guard (web.isEmpty || webPort.map({ (1...65535).contains($0) }) == true),
+                  (site.apiPort == nil || api.isEmpty || apiPort.map({ (1...65535).contains($0) }) == true)
+            else {
+                viewModel.lastError = "Enter a port between 1 and 65535, or leave it blank for automatic configuration."
+                return
+            }
+            if let apiPort = apiPort ?? site.apiPort, apiPort == webPort {
+                viewModel.lastError = "Web and API ports must be different."
+                return
+            }
+            viewModel.saveSiteCommand(site.id, command: editedCommand, port: webPort, apiPort: apiPort)
         }
         .buttonStyle(.borderedProminent)
         .fixedSize(horizontal: true, vertical: false)
@@ -500,6 +530,7 @@ private struct SiteDetailView: View {
             loadedSiteID = site.id
             editedCommand = site.command ?? ""
             editedPort = site.port.map(String.init) ?? ""
+            editedAPIPort = site.apiPort.map(String.init) ?? ""
             quickConfigStatus = nil
         }
     }

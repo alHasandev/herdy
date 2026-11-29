@@ -650,13 +650,17 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
-    public func saveSiteCommand(_ siteId: String, command: String?, port: Int?) {
+    public func saveSiteCommand(_ siteId: String, command: String?, port: Int?, apiPort: Int?) {
         lastError = nil
         do {
             let trimmed = command?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let detectedAPIPort = sites.first(where: { $0.id == siteId })?.apiPort
             try engine.updateSiteOverride(siteName: siteId) {
                 $0.command = (trimmed?.isEmpty == false) ? trimmed : nil
                 $0.port = port
+                if detectedAPIPort != nil, apiPort != detectedAPIPort {
+                    $0.apiPort = apiPort
+                }
             }
             syncFromEngine()
         } catch {

@@ -20,6 +20,8 @@ Setelah memarkir proyek, buka detail site lalu pilih **Quick Config…** untuk m
 
 Quick Config mengenali skrip Vite langsung (`vite`, `vite dev`, atau `vite serve`) serta satu paket Vite yang diteruskan melalui `bun --cwd <path> dev` dari skrip `bun run --parallel`. Untuk toolchain lain, Herdy menggunakan opsi port yang sudah didukung detektor atau **Command** dan **Upstream Port** di detail site.
 
+Untuk monorepo Bun yang menjalankan SvelteKit dan Elysia dengan `bun run --parallel`, Herdy menampilkan **Web Port** dan **API Port** ketika `APP_PORT` dan `API_BASE_URL` menunjuk ke port lokal yang sama. Port web menjadi tujuan domain `.test`. Saat port API diubah di Herdy, kedua variabel diteruskan ke proses saat site direstart. Kosongkan field **API Port** untuk kembali ke nilai yang terdeteksi. Untuk skrip kustom, gunakan **Command** dan pengaturan `[env]` di `herdy.toml`.
+
 ## Quick Install (Idempotent — Skips Already Installed Tools)
 
 Jalankan installer berikut untuk memeriksa `caddy` dan `php-fpm` (hanya menginstall yang belum terpasang via Homebrew, lalu memasang `Herdy.app` dan CLI `herdy`):

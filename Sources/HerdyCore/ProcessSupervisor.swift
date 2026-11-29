@@ -78,14 +78,24 @@ public final class ProcessSupervisor {
             throw NSError(domain: "HerdySupervisor", code: 1, userInfo: [NSLocalizedDescriptionKey: msg])
         }
 
-        if site.runtime.usesReverseProxy, let port = site.port, (1...65535).contains(port),
-           let conflict = Diagnostics.checkPortConflict(port: port, ipv4Address: "127.0.0.1") {
-            let owner = conflict.pid.map { "\(conflict.processName) (PID \($0))" } ?? conflict.processName
-            let message = "127.0.0.1:\(port) is already in use by \(owner). "
-                + "Stop that process before starting this site. For an older Herdy CLI session, press Ctrl+C in its terminal."
-            try finish(record, lease: lease, state: .failed(message))
-            onLog?(LogEntry(source: site.id, stream: .system, message: message))
-            throw NSError(domain: "HerdySupervisor", code: 3, userInfo: [NSLocalizedDescriptionKey: message])
+        if site.runtime.usesReverseProxy {
+            var portError: String?
+            if let apiPort = site.apiPort, apiPort == site.port {
+                portError = "Web and API ports must be different. Both are set to \(apiPort)."
+            } else {
+                for port in [site.port, site.apiPort].compactMap({ $0 }) where (1...65535).contains(port) {
+                    guard let conflict = Diagnostics.checkPortConflict(port: port, ipv4Address: "127.0.0.1") else { continue }
+                    let owner = conflict.pid.map { "\(conflict.processName) (PID \($0))" } ?? conflict.processName
+                    portError = "127.0.0.1:\(port) is already in use by \(owner). "
+                        + "Stop that process before starting this site. For an older Herdy CLI session, press Ctrl+C in its terminal."
+                    break
+                }
+            }
+            if let message = portError {
+                try finish(record, lease: lease, state: .failed(message))
+                onLog?(LogEntry(source: site.id, stream: .system, message: message))
+                throw NSError(domain: "HerdySupervisor", code: 3, userInfo: [NSLocalizedDescriptionKey: message])
+            }
         }
 
         let proc = Process()

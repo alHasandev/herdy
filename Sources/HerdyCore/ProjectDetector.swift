@@ -128,7 +128,17 @@ public enum ProjectDetector {
             : nil
 
         let autoStart = mergedOverride.autoStart ?? false
-        let env = mergedOverride.env ?? [:]
+        var env = mergedOverride.env ?? [:]
+        let api = runtime.usesReverseProxy ? BunWebAPIPort.detect(
+            in: URL(fileURLWithPath: path, isDirectory: true), command: command, webPort: effectivePort, environment: env
+        ) : nil
+        let apiPort = api.map { mergedOverride.apiPort ?? $0.port }
+        if let api, let apiPort, apiPort != api.port {
+            var url = api.url
+            url.port = apiPort
+            env["APP_PORT"] = String(apiPort)
+            env["API_BASE_URL"] = url.string
+        }
         let logFiles = mergedOverride.logFiles ?? []
 
         return DetectedSite(
@@ -146,7 +156,8 @@ public enum ProjectDetector {
             hasHerdyToml: tomlOverride != nil,
             autoStart: autoStart,
             env: env,
-            logFiles: logFiles
+            logFiles: logFiles,
+            apiPort: apiPort
         )
     }
 
@@ -166,7 +177,8 @@ public enum ProjectDetector {
             documentRoot: top?.documentRoot ?? base?.documentRoot,
             autoStart: top?.autoStart ?? base?.autoStart,
             env: env.isEmpty ? nil : env,
-            logFiles: top?.logFiles ?? base?.logFiles
+            logFiles: top?.logFiles ?? base?.logFiles,
+            apiPort: top?.apiPort ?? base?.apiPort
         )
     }
 

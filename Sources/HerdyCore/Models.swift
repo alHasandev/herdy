@@ -117,6 +117,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
     public var phpVersion: String?
     public var command: String?
     public var port: Int?
+    public var apiPort: Int?
     public var documentRoot: String?
     public var autoStart: Bool?
     public var env: [String: String]?
@@ -131,13 +132,15 @@ public struct SiteOverride: Codable, Equatable, Sendable {
         documentRoot: String? = nil,
         autoStart: Bool? = nil,
         env: [String: String]? = nil,
-        logFiles: [String]? = nil
+        logFiles: [String]? = nil,
+        apiPort: Int? = nil
     ) {
         self.domain = domain
         self.https = https
         self.phpVersion = phpVersion
         self.command = command
         self.port = port
+        self.apiPort = apiPort
         self.documentRoot = documentRoot
         self.autoStart = autoStart
         self.env = env
@@ -150,6 +153,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
             phpVersion == nil &&
             command == nil &&
             port == nil &&
+            apiPort == nil &&
             documentRoot == nil &&
             autoStart == nil &&
             (env == nil || env?.isEmpty == true) &&
@@ -427,6 +431,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
     public let documentRoot: String
     public let command: String?
     public let port: Int?
+    public let apiPort: Int?
     public let phpVersion: String?
     public let https: Bool
     public let isLinked: Bool
@@ -450,7 +455,8 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
         hasHerdyToml: Bool = false,
         autoStart: Bool = false,
         env: [String: String] = [:],
-        logFiles: [String] = []
+        logFiles: [String] = [],
+        apiPort: Int? = nil
     ) {
         self.id = id
         self.name = name
@@ -460,6 +466,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
         self.documentRoot = documentRoot
         self.command = command
         self.port = port
+        self.apiPort = apiPort
         self.phpVersion = phpVersion
         self.https = https
         self.isLinked = isLinked
