@@ -53,6 +53,8 @@ public enum CodeGraphError: LocalizedError {
 }
 
 public actor CodeGraphIndex {
+    private static let symbolLimit = 50
+
     private struct IndexMetadata: Decodable {
         let indexedAt: String?
         let lastCommit: String?
@@ -131,14 +133,28 @@ public actor CodeGraphIndex {
         try await job.value
     }
 
+    public func browseSymbols(in root: URL) async throws -> CodeGraphResults {
+        let limit = Self.symbolLimit
+        let rows = try await query("""
+            MATCH (n) WHERE \(CodeGraphQuery.callable())
+            OPTIONAL MATCH (n)-[r:CodeRelation]->(callee)
+            WHERE r.type = "CALLS" AND \(CodeGraphQuery.callable("callee"))
+            WITH n, count(callee) AS outgoing
+            \(CodeGraphQuery.projection)
+            ORDER BY CASE WHEN outgoing > 0 THEN 0 ELSE 1 END, n.name, n.filePath, n.id
+            LIMIT \(limit + 1)
+            """, in: root)
+        return CodeGraphResults(rows, limit: limit)
+    }
+
     public func search(_ term: String, in root: URL) async throws -> CodeGraphResults {
         let term = String(term.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
-        let limit = 50
+        let limit = Self.symbolLimit
         guard !term.isEmpty else { return CodeGraphResults([], limit: limit) }
         let value = try CodeGraphQuery.literal(term.lowercased())
         let rows = try await query("""
             MATCH (n)
-            WHERE \(CodeGraphQuery.callable) AND (lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value))
+            WHERE \(CodeGraphQuery.callable()) AND (lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value))
             \(CodeGraphQuery.projection)
             ORDER BY CASE WHEN lower(n.name) = \(value) THEN 0 ELSE 1 END, n.name, n.filePath, n.id
             LIMIT \(limit + 1)
@@ -150,7 +166,7 @@ public actor CodeGraphIndex {
         let value = try CodeGraphQuery.literal(id)
         let limit = 20
         async let focus = query("""
-            MATCH (n) WHERE n.id = \(value) AND \(CodeGraphQuery.callable)
+            MATCH (n) WHERE n.id = \(value) AND \(CodeGraphQuery.callable())
             \(CodeGraphQuery.projection) LIMIT 1
             """, in: root)
         async let callers = neighbors(pattern: "(n)-[r:CodeRelation]->(focus)", focus: value, limit: limit, in: root)
@@ -174,7 +190,7 @@ public actor CodeGraphIndex {
     private func neighbors(pattern: String, focus: String, limit: Int, in root: URL) async throws -> CodeGraphResults {
         let rows = try await query("""
             MATCH \(pattern)
-            WHERE focus.id = \(focus) AND r.type = "CALLS" AND \(CodeGraphQuery.callable)
+            WHERE focus.id = \(focus) AND r.type = "CALLS" AND \(CodeGraphQuery.callable())
             WITH DISTINCT n
             \(CodeGraphQuery.projection)
             ORDER BY n.name, n.filePath, n.id LIMIT \(limit + 1)
@@ -265,8 +281,11 @@ public actor CodeGraphIndex {
 }
 
 enum CodeGraphQuery {
-    static let callable = #"labels(n) IN ["Function", "Method", "Constructor"]"#
     static let projection = "RETURN {id: n.id, name: n.name, path: n.filePath, kind: labels(n), line: n.startLine} AS symbol"
+
+    static func callable(_ node: String = "n") -> String {
+        #"labels(\#(node)) IN ["Function", "Method", "Constructor"]"#
+    }
 
     static func literal(_ value: String) throws -> String {
         // Cypher accepts JSON-style escapes in a double-quoted string literal.

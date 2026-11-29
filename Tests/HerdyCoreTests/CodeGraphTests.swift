@@ -105,6 +105,14 @@ final class CodeGraphTests: XCTestCase {
         XCTAssertFalse(fresh.headDiffers)
         XCTAssertEqual(fresh.hasLocalChanges, false)
 
+        let initialSymbols = try await index.browseSymbols(in: root)
+        XCTAssertEqual(initialSymbols.symbols.count, 50)
+        XCTAssertTrue(initialSymbols.isTruncated)
+        let initialFocus = try XCTUnwrap(initialSymbols.symbols.first)
+        XCTAssertEqual(initialFocus.name, "overflowRoot")
+        let initialGraph = try await index.calls(for: initialFocus.id, in: root)
+        XCTAssertFalse(initialGraph.callees.symbols.isEmpty)
+
         let php = try await index.search("SHOW", in: root)
         XCTAssertEqual(php.symbols.map(\.name), ["show", "show"])
         XCTAssertEqual(Set(php.symbols.map(\.id)).count, 2)

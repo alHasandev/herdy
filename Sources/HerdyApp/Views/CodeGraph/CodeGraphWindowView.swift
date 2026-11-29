@@ -172,7 +172,7 @@ struct CodeGraphWindowView: View {
                 .padding(12)
             } else if let results = model.results {
                 if results.symbols.isEmpty {
-                    Text("No matching symbols.")
+                    Text(model.searchRequest.isBrowsing ? "No symbols in this index." : "No matching symbols.")
                         .foregroundStyle(.secondary)
                         .padding(12)
                     Spacer()
@@ -199,7 +199,7 @@ struct CodeGraphWindowView: View {
                     }
                     .listStyle(.sidebar)
                     if results.isTruncated {
-                        Text("Showing the first 50 matches.")
+                        Text(model.searchRequest.isBrowsing ? "Showing the first 50 symbols." : "Showing the first 50 matches.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .padding(10)
@@ -263,8 +263,15 @@ struct CodeGraphWindowView: View {
                         .foregroundStyle(.secondary)
                         .padding(8)
                 }
+            } else if model.isSearching || model.isLoadingGraph {
+                Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView("Select a Symbol", systemImage: "point.3.connected.trianglepath.dotted")
+                ContentUnavailableView(
+                    model.searchRequest.isBrowsing && model.results?.symbols.isEmpty == true
+                        ? "No Callable Symbols" : "Select a Symbol",
+                    systemImage: "point.3.connected.trianglepath.dotted"
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
     }
@@ -324,6 +331,8 @@ private final class CodeGraphWindowModel: ObservableObject {
         let term: String
         let revision: Int
         let available: Bool
+
+        var isBrowsing: Bool { term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     }
 
     @Published private(set) var root: URL?
@@ -402,21 +411,28 @@ private final class CodeGraphWindowModel: ObservableObject {
         results = nil
         searchError = nil
         isSearching = false
-        guard let root, request.available, !request.term.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return
-        }
+        guard let root, request.available else { return }
         isSearching = true
         defer {
             if request == searchRequest && !Task.isCancelled { isSearching = false }
         }
         do {
-            try await Task.sleep(for: .milliseconds(220))
-            let result = try await index.search(request.term, in: root)
-            if request == searchRequest { results = result }
+            let result: CodeGraphResults
+            if request.isBrowsing {
+                result = try await index.browseSymbols(in: root)
+            } else {
+                try await Task.sleep(for: .milliseconds(220))
+                result = try await index.search(request.term, in: root)
+            }
+            guard request == searchRequest, !Task.isCancelled else { return }
+            results = result
+            if request.isBrowsing, graph == nil, !isLoadingGraph, let first = result.symbols.first {
+                focus(first)
+            }
         } catch is CancellationError {
             return
         } catch {
-            if request == searchRequest { searchError = error.localizedDescription }
+            if request == searchRequest && !Task.isCancelled { searchError = error.localizedDescription }
         }
     }
 
