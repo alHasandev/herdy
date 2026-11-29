@@ -170,7 +170,7 @@ private struct SiteListRow: View {
                         Circle()
                             .fill(state.isRunning ? Color.green : Color.secondary.opacity(0.4))
                             .frame(width: 7, height: 7)
-                        Text(":\(site.port ?? 0)")
+                        Text(verbatim: ":\(site.port ?? 0)")
                             .font(.caption2.monospaced())
                             .foregroundStyle(.secondary)
                     }

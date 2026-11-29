@@ -68,7 +68,7 @@ struct DBExportSheetView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Export Database")
                         .font(.title3.bold())
-                    Text("\(connection.name) · \(connection.engine.displayName) (\(connection.host):\(connection.port))")
+                    Text("\(connection.name) · \(connection.engine.displayName) (\(connection.host):\(String(connection.port)))")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }
@@ -430,7 +430,7 @@ struct DBImportSheetView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Import Database")
                         .font(.title3.bold())
-                    Text("\(connection.name) · \(connection.engine.displayName) (\(connection.host):\(connection.port))")
+                    Text("\(connection.name) · \(connection.engine.displayName) (\(connection.host):\(String(connection.port)))")
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                 }

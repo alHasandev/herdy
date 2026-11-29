@@ -285,7 +285,7 @@ private struct DetectedLocalDatabasesSection: View {
                             HStack(spacing: 6) {
                                 Text("\(svc.engine.displayName) · \(svc.source)")
                                     .font(.callout.weight(.semibold))
-                                Text("\(svc.host):\(svc.port)")
+                                Text(verbatim: "\(svc.host):\(svc.port)")
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
                                 Text("PID \(svc.pid)")
@@ -390,7 +390,7 @@ private struct ClientOnlyDatabaseCard: View {
                                     .foregroundStyle(.secondary)
                             }
 
-                            Text("\(connection.host):\(connection.port)")
+                            Text(verbatim: "\(connection.host):\(connection.port)")
                                 .font(.caption.monospaced())
                                 .foregroundStyle(.secondary)
 
@@ -591,12 +591,12 @@ private struct ManagedServiceCard: View {
                                         .foregroundStyle(.secondary)
                                 }
 
-                                Text("127.0.0.1:\(instance.port)")
+                                Text(verbatim: "127.0.0.1:\(instance.port)")
                                     .font(.caption.monospaced())
                                     .foregroundStyle(.secondary)
 
                                 if let cPort = instance.consolePort {
-                                    Text("Console :\(cPort)")
+                                    Text("Console :\(String(cPort))")
                                         .font(.caption.monospaced())
                                         .foregroundStyle(.secondary)
                                 }
@@ -615,7 +615,7 @@ private struct ManagedServiceCard: View {
                                 HStack(spacing: 4) {
                                     Image(systemName: "exclamationmark.triangle.fill")
                                         .font(.caption2)
-                                    Text("Port \(conflict.port) in use by \(conflict.source) \(conflict.processName) (PID \(conflict.pid))")
+                                    Text("Port \(String(conflict.port)) in use by \(conflict.source) \(conflict.processName) (PID \(conflict.pid))")
                                         .font(.caption2)
                                 }
                                 .foregroundStyle(.orange)

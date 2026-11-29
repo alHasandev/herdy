@@ -266,7 +266,7 @@ struct AddServiceSheetView: View {
                                 HStack(spacing: 6) {
                                     Image(systemName: "exclamationmark.triangle.fill")
                                         .foregroundStyle(.orange)
-                                    Text("Port \(conflict.port) is currently used by \(conflict.source) \(conflict.processName) (PID \(conflict.pid)). Choose another port or stop it before starting.")
+                                    Text("Port \(String(conflict.port)) is currently used by \(conflict.source) \(conflict.processName) (PID \(conflict.pid)). Choose another port or stop it before starting.")
                                         .font(.caption2)
                                         .foregroundStyle(.orange)
                                 }

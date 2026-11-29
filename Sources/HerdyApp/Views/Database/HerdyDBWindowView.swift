@@ -46,7 +46,7 @@ struct HerdyDBWindowView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "pause.circle.fill")
                         .foregroundStyle(.orange)
-                    Text("\(stoppedSvc.name) (127.0.0.1:\(stoppedSvc.port)) is currently stopped.")
+                    Text("\(stoppedSvc.name) (127.0.0.1:\(String(stoppedSvc.port))) is currently stopped.")
                         .font(.callout)
                     Spacer()
                     Button("Start & Connect") {
@@ -322,7 +322,7 @@ struct HerdyDBWindowView: View {
                                                 .fill(isRunning ? Color.green : Color.secondary.opacity(0.4))
                                                 .frame(width: 8, height: 8)
                                         }
-                                        Text("\(conn.engine.displayName) · \(conn.host):\(conn.port)")
+                                        Text("\(conn.engine.displayName) · \(conn.host):\(String(conn.port))")
                                             .font(.caption.monospaced())
                                             .foregroundStyle(.secondary)
                                         HStack {
@@ -383,7 +383,7 @@ struct HerdyDBWindowView: View {
                                                 .fill(Color.mint)
                                                 .frame(width: 8, height: 8)
                                         }
-                                        Text("\(det.host):\(det.port) · PID \(det.pid)")
+                                        Text("\(det.host):\(String(det.port)) · PID \(det.pid)")
                                             .font(.caption.monospaced())
                                             .foregroundStyle(.secondary)
                                         if let dir = det.dataDirectory {
@@ -446,7 +446,7 @@ struct HerdyDBWindowView: View {
                     Text(conn.name)
                         .font(.caption.weight(.medium))
                         .lineLimit(1)
-                    Text("\(conn.host):\(conn.port)")
+                    Text("\(conn.host):\(String(conn.port))")
                         .font(.caption2.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
