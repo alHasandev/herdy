@@ -182,6 +182,7 @@ private struct SiteListRow: View {
 }
 
 private struct SiteDetailView: View {
+    @Environment(\.openWindow) private var openWindow
     @ObservedObject var viewModel: AppViewModel
     let site: DetectedSite
 
@@ -286,6 +287,12 @@ private struct SiteDetailView: View {
         }
         .onAppear { syncFields() }
         .onChange(of: site.id) { _, _ in syncFields() }
+        .onChange(of: site.command) { old, new in
+            if editedCommand == (old ?? "") { editedCommand = new ?? "" }
+        }
+        .onChange(of: site.port) { old, new in
+            if editedPort == (old.map(String.init) ?? "") { editedPort = new.map(String.init) ?? "" }
+        }
         .onChange(of: site.apiPort) { _, port in editedAPIPort = port.map(String.init) ?? "" }
         .onChange(of: site.path, initial: true) { _, _ in viewModel.reloadSiteScripts() }
         .alert("Apply Quick Config?", isPresented: $showQuickConfigConfirmation, presenting: quickConfigPlan) { plan in
@@ -466,6 +473,12 @@ private struct SiteDetailView: View {
     private var siteActionsMenu: some View {
         let scripts = viewModel.scripts(for: site)
         return Menu {
+            Button {
+                openWindow(id: "site-config", value: site.id)
+                NSApp.activate()
+            } label: {
+                Label("Config Site…", systemImage: "slider.horizontal.3")
+            }
             if !scripts.isEmpty {
                 Menu {
                     ForEach(ProjectScript.Source.allCases, id: \.self) { source in

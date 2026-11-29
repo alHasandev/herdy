@@ -158,3 +158,5 @@ log_files = ["logs/app.log", "storage/logs/worker.log"]
 [env]
 NODE_ENV = "development"
 ```
+
+Open **Sites → Site Actions → Config Site…** to edit or create the project's `herdy.toml`. The editor shows effective values wherever the site has a local override. For a detected API port, it updates `APP_PORT` and `API_BASE_URL` together in `[env]`. Restart the site after changing its command, ports, or environment.

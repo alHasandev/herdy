@@ -630,6 +630,11 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    func reloadSiteConfiguration() throws {
+        defer { syncFromEngine() }
+        try engine.reloadProxyAndPHP()
+    }
+
     public func setSiteHTTPS(_ siteId: String, enabled: Bool) {
         lastError = nil
         do {

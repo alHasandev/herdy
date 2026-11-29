@@ -33,6 +33,17 @@ struct HerdyDesktopApp: App {
         }
         .defaultSize(width: 1060, height: 700)
 
+        WindowGroup("Config Site", id: "site-config", for: String.self) { $siteID in
+            if let site = viewModel.sites.first(where: { $0.id == siteID }) {
+                SiteConfigView(viewModel: viewModel, site: site)
+                    .id(site.path)
+            } else {
+                ContentUnavailableView("Site Unavailable", systemImage: "folder.badge.questionmark")
+            }
+        }
+        .defaultSize(width: 670, height: 680)
+        .commandsRemoved()
+
         Window("Herdy DB", id: "herdy-db") {
             HerdyDBWindowView(dbViewModel: dbViewModel, appViewModel: viewModel)
                 .frame(minWidth: 1000, minHeight: 640)
