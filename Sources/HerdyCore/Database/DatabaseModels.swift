@@ -211,6 +211,8 @@ public struct TableForeignKeySchema: Identifiable, Equatable, Hashable, Sendable
     public let name: String
     public let columns: [String]
     public let referencedTable: String
+    public let referencedSchema: String?
+    public let referencedTableName: String
     public let referencedColumns: [String]
     public let onDelete: String?
     public let onUpdate: String?
@@ -221,11 +223,15 @@ public struct TableForeignKeySchema: Identifiable, Equatable, Hashable, Sendable
         referencedTable: String,
         referencedColumns: [String],
         onDelete: String? = nil,
-        onUpdate: String? = nil
+        onUpdate: String? = nil,
+        referencedSchema: String? = nil,
+        referencedTableName: String? = nil
     ) {
         self.name = name
         self.columns = columns
         self.referencedTable = referencedTable
+        self.referencedSchema = referencedSchema
+        self.referencedTableName = referencedTableName ?? referencedTable
         self.referencedColumns = referencedColumns
         self.onDelete = onDelete
         self.onUpdate = onUpdate

@@ -193,6 +193,7 @@ struct DBObjectsBrowserView: View {
                 designTableButton(compact: false)
                 newTableButton(compact: false)
                 newQueryButton(compact: false)
+                relationshipDiagramButton(compact: false)
                 Divider().frame(height: 16)
                 exportDBButton(compact: false)
                 importDBButton(compact: false)
@@ -206,6 +207,7 @@ struct DBObjectsBrowserView: View {
                 designTableButton(compact: true)
                 newTableButton(compact: true)
                 newQueryButton(compact: true)
+                relationshipDiagramButton(compact: true)
                 Divider().frame(height: 16)
                 exportDBButton(compact: true)
                 importDBButton(compact: true)
@@ -220,6 +222,7 @@ struct DBObjectsBrowserView: View {
                     designTableButton(compact: true)
                     newTableButton(compact: true)
                     newQueryButton(compact: true)
+                    relationshipDiagramButton(compact: true)
                     Divider().frame(height: 16)
                     exportDBButton(compact: true)
                     importDBButton(compact: true)
@@ -233,6 +236,23 @@ struct DBObjectsBrowserView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func relationshipDiagramButton(compact: Bool) -> some View {
+        if connection.engine.isRelational {
+            let button = Button {
+                dbViewModel.openRelationshipDiagram(connection: connection, database: database, schema: schema)
+            } label: {
+                Label("ER Diagram", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+            .help("ER Diagram")
+            if compact {
+                button.labelStyle(.iconOnly)
+            } else {
+                button
+            }
+        }
     }
 
     @ViewBuilder

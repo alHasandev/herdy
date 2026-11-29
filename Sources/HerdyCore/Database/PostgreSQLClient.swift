@@ -163,17 +163,18 @@ public struct PostgreSQLClient: Sendable {
         let fkSQL = """
         SELECT
             con.conname AS constraint_name,
-            array_to_string(ARRAY(
+            array_to_json(ARRAY(
                 SELECT a.attname FROM unnest(con.conkey) WITH ORDINALITY AS k(attnum, ord)
                 JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = k.attnum
                 ORDER BY k.ord
-            ), ',') AS cols,
-            ref_ns.nspname || '.' || ref_cls.relname AS ref_table,
-            array_to_string(ARRAY(
+            ))::text AS cols,
+            ref_ns.nspname AS ref_schema,
+            ref_cls.relname AS ref_table,
+            array_to_json(ARRAY(
                 SELECT a.attname FROM unnest(con.confkey) WITH ORDINALITY AS k(attnum, ord)
                 JOIN pg_attribute a ON a.attrelid = con.confrelid AND a.attnum = k.attnum
                 ORDER BY k.ord
-            ), ',') AS ref_cols,
+            ))::text AS ref_cols,
             con.confdeltype::text AS del_type,
             con.confupdtype::text AS upd_type
         FROM pg_constraint con
@@ -236,17 +237,24 @@ public struct PostgreSQLClient: Sendable {
         }
 
         let foreignKeys: [TableForeignKeySchema] = fkRes.rows.compactMap { row in
-            guard row.count >= 6, let name = row[0].rawText else { return nil }
-            let cols = (row[1].rawText ?? "").split(separator: ",").map(String.init)
-            let refTable = row[2].rawText ?? ""
-            let refCols = (row[3].rawText ?? "").split(separator: ",").map(String.init)
+            guard row.count >= 7,
+                  let name = row[0].rawText,
+                  let columnsJSON = row[1].rawText,
+                  let refSchema = row[2].rawText,
+                  let refTable = row[3].rawText,
+                  let refColumnsJSON = row[4].rawText,
+                  let cols = try? JSONDecoder().decode([String].self, from: Data(columnsJSON.utf8)),
+                  let refCols = try? JSONDecoder().decode([String].self, from: Data(refColumnsJSON.utf8))
+            else { return nil }
             return TableForeignKeySchema(
                 name: name,
                 columns: cols,
-                referencedTable: refTable,
+                referencedTable: "\(refSchema).\(refTable)",
                 referencedColumns: refCols,
-                onDelete: decodeFKAction(row[4].rawText),
-                onUpdate: decodeFKAction(row[5].rawText)
+                onDelete: decodeFKAction(row[5].rawText),
+                onUpdate: decodeFKAction(row[6].rawText),
+                referencedSchema: refSchema,
+                referencedTableName: refTable
             )
         }
 

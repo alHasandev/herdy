@@ -235,6 +235,13 @@ struct HerdyDBWindowView: View {
             switch tab.kind {
             case .objects(_, let db, let schema):
                 DBObjectsBrowserView(dbViewModel: dbViewModel, connection: conn, database: db, schema: schema)
+            case .relationshipDiagram(_, let db, let schema):
+                if let state = dbViewModel.relationshipDiagramState(for: tab.id) {
+                    DBRelationshipDiagramView(state: state) {
+                        dbViewModel.loadRelationshipDiagram(tabID: tab.id, connection: conn, database: db, schema: schema)
+                    }
+                    .id(tab.id)
+                }
             case .tableData(_, let db, let schema, let table):
                 DBDataGridView(
                     dbViewModel: dbViewModel,

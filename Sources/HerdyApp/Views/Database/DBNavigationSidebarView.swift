@@ -426,6 +426,9 @@ private struct MySQLDatabaseNodeView: View {
                 Button("Open Objects") {
                     dbViewModel.openObjectsTab(connection: connection, database: database, schema: nil)
                 }
+                Button("ER Diagram") {
+                    dbViewModel.openRelationshipDiagram(connection: connection, database: database, schema: nil)
+                }
                 Button("New Query in \(database)") {
                     dbViewModel.openNewQuery(connection: connection, database: database)
                 }
@@ -586,6 +589,9 @@ private struct PostgresSchemaNodeView: View {
             .contextMenu {
                 Button("Open Objects") {
                     dbViewModel.openObjectsTab(connection: connection, database: database, schema: schema)
+                }
+                Button("ER Diagram") {
+                    dbViewModel.openRelationshipDiagram(connection: connection, database: database, schema: schema)
                 }
                 Button("New Query") {
                     dbViewModel.openNewQuery(connection: connection, database: database, schema: schema)

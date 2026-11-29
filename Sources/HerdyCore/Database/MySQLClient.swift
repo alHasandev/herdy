@@ -79,7 +79,8 @@ public struct MySQLClient: Sendable {
         """
         let fkSQL = """
         SELECT kcu.CONSTRAINT_NAME, kcu.COLUMN_NAME, kcu.REFERENCED_TABLE_NAME, kcu.REFERENCED_COLUMN_NAME,
-               COALESCE(rc.DELETE_RULE, '') AS DELETE_RULE, COALESCE(rc.UPDATE_RULE, '') AS UPDATE_RULE
+               COALESCE(rc.DELETE_RULE, '') AS DELETE_RULE, COALESCE(rc.UPDATE_RULE, '') AS UPDATE_RULE,
+               kcu.REFERENCED_TABLE_SCHEMA
         FROM information_schema.KEY_COLUMN_USAGE kcu
         LEFT JOIN information_schema.REFERENTIAL_CONSTRAINTS rc
           ON rc.CONSTRAINT_SCHEMA = kcu.TABLE_SCHEMA AND rc.CONSTRAINT_NAME = kcu.CONSTRAINT_NAME AND rc.TABLE_NAME = kcu.TABLE_NAME
@@ -144,9 +145,9 @@ public struct MySQLClient: Sendable {
 
         var foreignKeys: [TableForeignKeySchema] = []
         if results.indices.contains(2) {
-            var grouped: [String: (cols: [String], refTable: String, refCols: [String], onDelete: String?, onUpdate: String?)] = [:]
+            var grouped: [String: (cols: [String], refTable: String, refCols: [String], onDelete: String?, onUpdate: String?, refSchema: String?)] = [:]
             var order: [String] = []
-            for row in results[2].rows where row.count >= 6 {
+            for row in results[2].rows where row.count >= 7 {
                 guard let fkName = row[0].rawText,
                       let col = row[1].rawText,
                       let refTable = row[2].rawText,
@@ -155,7 +156,7 @@ public struct MySQLClient: Sendable {
                 let updRule = row[5].rawText
                 if grouped[fkName] == nil {
                     order.append(fkName)
-                    grouped[fkName] = ([col], refTable, [refCol], delRule, updRule)
+                    grouped[fkName] = ([col], refTable, [refCol], delRule, updRule, row[6].rawText)
                 } else {
                     grouped[fkName]?.cols.append(col)
                     grouped[fkName]?.refCols.append(refCol)
@@ -169,7 +170,8 @@ public struct MySQLClient: Sendable {
                         referencedTable: entry.refTable,
                         referencedColumns: entry.refCols,
                         onDelete: (entry.onDelete?.isEmpty == false) ? entry.onDelete : nil,
-                        onUpdate: (entry.onUpdate?.isEmpty == false) ? entry.onUpdate : nil
+                        onUpdate: (entry.onUpdate?.isEmpty == false) ? entry.onUpdate : nil,
+                        referencedSchema: entry.refSchema
                     ))
                 }
             }

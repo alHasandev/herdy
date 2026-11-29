@@ -22,6 +22,7 @@ public enum QueryResultLayout: String, CaseIterable, Identifiable {
 
 public enum HerdyDBTabKind: Hashable {
     case objects(connectionID: String, database: String, schema: String?)
+    case relationshipDiagram(connectionID: String, database: String, schema: String?)
     case tableData(connectionID: String, database: String, schema: String?, table: String)
     case tableDesign(connectionID: String, database: String, schema: String?, table: String?)
     case sqlQuery(connectionID: String, database: String?, schema: String?)
@@ -53,6 +54,7 @@ public struct HerdyDBTab: Identifiable, Equatable {
     public var connectionID: String {
         switch kind {
         case .objects(let cid, _, _),
+             .relationshipDiagram(let cid, _, _),
              .tableData(let cid, _, _, _),
              .tableDesign(let cid, _, _, _),
              .sqlQuery(let cid, _, _),
@@ -65,6 +67,7 @@ public struct HerdyDBTab: Identifiable, Equatable {
     public var symbolName: String {
         switch kind {
         case .objects: return "square.grid.2x2"
+        case .relationshipDiagram: return "point.3.connected.trianglepath.dotted"
         case .tableData: return "tablecells"
         case .tableDesign: return "slider.horizontal.3"
         case .sqlQuery: return "doc.text.magnifyingglass"
@@ -315,6 +318,7 @@ public final class HerdyDBViewModel: ObservableObject {
 
     // Per-tab state storage
     private var tableDataStates: [UUID: TableDataTabState] = [:]
+    private var relationshipDiagramStates: [UUID: DBRelationshipDiagramState] = [:]
     private var tableDesignStates: [UUID: TableDesignTabState] = [:]
     private var sqlQueryStates: [UUID: SQLQueryTabState] = [:]
     private var redisWorkspaceStates: [UUID: RedisWorkspaceTabState] = [:]
@@ -697,6 +701,77 @@ public final class HerdyDBViewModel: ObservableObject {
         }
     }
 
+    func openRelationshipDiagram(connection: DatabaseConnectionConfig, database: String, schema: String?) {
+        guard connection.engine.isRelational else { return }
+        let scope = connection.engine == .postgresql ? (schema ?? "public") : nil
+        let kind = HerdyDBTabKind.relationshipDiagram(connectionID: connection.id, database: database, schema: scope)
+        if let existing = tabs.first(where: { $0.kind == kind }) {
+            activeTabID = existing.id
+            return
+        }
+        let tab = HerdyDBTab(
+            title: "ER Diagram · \(scope ?? database)",
+            subtitle: scope.map { "\(connection.name) · \(database).\($0)" } ?? "\(connection.name) · \(database)",
+            engine: connection.engine,
+            kind: kind
+        )
+        relationshipDiagramStates[tab.id] = DBRelationshipDiagramState()
+        tabs.append(tab)
+        activeTabID = tab.id
+        loadRelationshipDiagram(tabID: tab.id, connection: connection, database: database, schema: scope)
+    }
+
+    func relationshipDiagramState(for tabID: UUID) -> DBRelationshipDiagramState? {
+        relationshipDiagramStates[tabID]
+    }
+
+    func loadRelationshipDiagram(tabID: UUID, connection: DatabaseConnectionConfig, database: String, schema: String?) {
+        guard let state = relationshipDiagramStates[tabID], state.loadTask == nil else { return }
+        state.isLoading = true
+        state.error = nil
+        state.loadTask = Task {
+            defer {
+                state.isLoading = false
+                state.loadTask = nil
+            }
+            do {
+                let scope = schema ?? database
+                let objects: [DatabaseObjectSummary]
+                switch connection.engine {
+                case .mysql:
+                    objects = try await dbManager.mysql.listObjects(connection, database: database)
+                case .postgresql:
+                    objects = try await dbManager.postgresql.listObjects(connection, database: database, schema: scope)
+                case .redis:
+                    return
+                }
+
+                var tables: [TableStructure] = []
+                for object in objects where object.kind == .table {
+                    try Task.checkCancellation()
+                    let table: TableStructure
+                    if connection.engine == .mysql {
+                        table = try await dbManager.mysql.inspectTableStructure(connection, database: database, table: object.name)
+                    } else {
+                        table = try await dbManager.postgresql.inspectTableStructure(
+                            connection, database: database, schema: scope, table: object.name
+                        )
+                    }
+                    tables.append(table)
+                }
+                try Task.checkCancellation()
+                state.diagram = DatabaseRelationshipDiagram(scope: scope, tables: tables)
+                if let selected = state.selectedTable, !tables.contains(where: { $0.tableName == selected }) {
+                    state.selectedTable = nil
+                }
+            } catch {
+                if !Task.isCancelled {
+                    state.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
     public func openTableData(connection: DatabaseConnectionConfig, database: String, schema: String?, table: String) {
         let kind = HerdyDBTabKind.tableData(connectionID: connection.id, database: database, schema: schema, table: table)
         if let existing = tabs.first(where: { $0.kind == kind }) {
@@ -928,6 +1003,7 @@ public final class HerdyDBViewModel: ObservableObject {
         if db == nil, let active = activeTab, active.connectionID == conn.id {
             switch active.kind {
             case .objects(_, let tabDB, let tabSchema),
+                 .relationshipDiagram(_, let tabDB, let tabSchema),
                  .tableData(_, let tabDB, let tabSchema, _),
                  .tableDesign(_, let tabDB, let tabSchema, _):
                 db = tabDB
@@ -976,6 +1052,7 @@ public final class HerdyDBViewModel: ObservableObject {
     public func closeTab(_ id: UUID) {
         guard let idx = tabs.firstIndex(where: { $0.id == id }) else { return }
         tabs.remove(at: idx)
+        relationshipDiagramStates.removeValue(forKey: id)?.loadTask?.cancel()
         tableDataStates.removeValue(forKey: id)
         tableDesignStates.removeValue(forKey: id)
         sqlQueryStates.removeValue(forKey: id)
@@ -1439,6 +1516,8 @@ public final class HerdyDBViewModel: ObservableObject {
             switch tab.kind {
             case .objects(_, let db, let sc):
                 try? await loadObjects(connection: conn, database: db, schema: sc)
+            case .relationshipDiagram(_, let db, let sc):
+                loadRelationshipDiagram(tabID: tab.id, connection: conn, database: db, schema: sc)
             case .tableData(_, let db, let sc, let tbl):
                 await loadTableData(tabID: tab.id, connection: conn, database: db, schema: sc, table: tbl)
             case .tableDesign(_, let db, let sc, let tbl):
