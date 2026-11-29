@@ -19,7 +19,7 @@ struct DBInspectorPaneView: View {
                 .frame(width: 110)
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .frame(height: DBPaneLayout.headerHeight)
             .background(Color(nsColor: .controlBackgroundColor))
 
             Divider()

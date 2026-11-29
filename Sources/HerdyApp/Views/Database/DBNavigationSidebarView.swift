@@ -40,7 +40,7 @@ struct DBNavigationSidebarView: View {
                 .help("Collapse All")
             }
             .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .frame(height: DBPaneLayout.headerHeight)
 
             Divider()
 

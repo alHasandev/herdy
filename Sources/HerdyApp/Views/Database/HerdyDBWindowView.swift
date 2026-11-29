@@ -1,6 +1,10 @@
 import HerdyCore
 import SwiftUI
 
+enum DBPaneLayout {
+    static let headerHeight: CGFloat = 44
+}
+
 struct HerdyDBWindowView: View {
     @ObservedObject var dbViewModel: HerdyDBViewModel
     @ObservedObject var appViewModel: AppViewModel
@@ -200,7 +204,7 @@ struct HerdyDBWindowView: View {
 
     private var centerWorkspace: some View {
         VStack(spacing: 0) {
-            if !dbViewModel.tabs.isEmpty {
+            if !dbViewModel.tabs.isEmpty || dbViewModel.showNavigationPane || dbViewModel.showInspectorPane {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 4) {
                         ForEach(dbViewModel.tabs) { tab in
@@ -213,8 +217,9 @@ struct HerdyDBWindowView: View {
                         }
                     }
                     .padding(.horizontal, 10)
-                    .padding(.vertical, 6)
+                    .frame(height: DBPaneLayout.headerHeight)
                 }
+                .frame(height: DBPaneLayout.headerHeight)
                 .background(Color(nsColor: .controlBackgroundColor))
                 Divider()
             }
