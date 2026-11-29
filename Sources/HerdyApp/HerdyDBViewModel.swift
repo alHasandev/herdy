@@ -269,6 +269,13 @@ public final class ConsoleTabState: ObservableObject {
 
 @MainActor
 public final class HerdyDBViewModel: ObservableObject {
+    struct SidebarObject: Equatable {
+        let connectionID: String
+        let database: String
+        let schema: String?
+        let name: String
+    }
+
     public weak var appViewModel: AppViewModel?
 
     @Published public var managedConnections: [DatabaseConnectionConfig] = []
@@ -291,12 +298,28 @@ public final class HerdyDBViewModel: ObservableObject {
     @Published public var engineFilter: DatabaseEngine? = nil
     @Published public var selectedConnectionID: String?
     @Published public var expandedNodeIDs: Set<String> = []
+    @Published var clickedSidebarObject: SidebarObject?
+
+    var highlightedSidebarObject: SidebarObject? {
+        if let clickedSidebarObject { return clickedSidebarObject }
+        switch activeTab?.kind {
+        case let .tableData(connectionID, database, schema, table),
+             let .tableDesign(connectionID, database, schema, table?):
+            return SidebarObject(connectionID: connectionID, database: database, schema: schema, name: table)
+        default:
+            return nil
+        }
+    }
 
     // 4-Zone Window Controls
     @Published public var showNavigationPane: Bool = true
     @Published public var showInspectorPane: Bool = true
     @Published public var tabs: [HerdyDBTab] = []
-    @Published public var activeTabID: UUID?
+    @Published public var activeTabID: UUID? {
+        didSet {
+            if clickedSidebarObject != nil { clickedSidebarObject = nil }
+        }
+    }
 
     // Inspector & Global Feedback
     @Published public var inspectorTarget: DBInspectorTarget?

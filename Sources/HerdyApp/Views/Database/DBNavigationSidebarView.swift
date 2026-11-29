@@ -219,6 +219,7 @@ private struct ConnectionTreeNodeView: View {
             .onTapGesture(count: 1) {
                 dbViewModel.selectedConnectionID = connection.id
                 dbViewModel.inspectorTarget = .connection(connection.id)
+                dbViewModel.clickedSidebarObject = nil
             }
             .contextMenu {
                 connectionContextMenu
@@ -633,7 +634,13 @@ private struct ObjectListSubtreeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
+            let highlightedObject = dbViewModel.highlightedSidebarObject
             ForEach(objects) { obj in
+                let selection = HerdyDBViewModel.SidebarObject(
+                    connectionID: connection.id, database: database, schema: schema, name: obj.name
+                )
+                let canOpen = obj.kind == .table || obj.kind == .view
+                let isHighlighted = canOpen && highlightedObject == selection
                 HStack(spacing: 6) {
                     Image(systemName: obj.kind.symbolName)
                         .font(.caption2)
@@ -645,19 +652,26 @@ private struct ObjectListSubtreeView: View {
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
+                .background(
+                    isHighlighted ? Color.accentColor.opacity(0.22) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 5)
+                )
                 .contentShape(Rectangle())
+                .accessibilityAddTraits(isHighlighted ? .isSelected : [])
                 .onTapGesture(count: 2) {
-                    if obj.kind == .table || obj.kind == .view {
+                    if canOpen {
                         dbViewModel.openTableData(connection: connection, database: database, schema: schema, table: obj.name)
                     }
                 }
                 .onTapGesture(count: 1) {
+                    guard canOpen else { return }
+                    dbViewModel.clickedSidebarObject = selection
                     if obj.kind == .table {
                         dbViewModel.inspectTable(connection: connection, database: database, schema: schema, table: obj.name)
                     }
                 }
                 .contextMenu {
-                    if obj.kind == .table || obj.kind == .view {
+                    if canOpen {
                         Button("Open Table") {
                             dbViewModel.openTableData(connection: connection, database: database, schema: schema, table: obj.name)
                         }
