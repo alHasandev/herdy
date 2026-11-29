@@ -277,134 +277,9 @@ private struct SiteDetailView: View {
                     .padding(6)
                 }
 
-                // Polyglot Process Runner
                 if site.runtime.usesReverseProxy {
-                    let procState = viewModel.siteStates[site.id] ?? .stopped
-
-                    GroupBox("Dev Server Process (Reverse Proxy)") {
-                        VStack(alignment: .leading, spacing: 14) {
-                            HStack(spacing: 8) {
-                                Circle()
-                                    .fill(procState.isRunning ? Color.green : Color.secondary.opacity(0.4))
-                                    .frame(width: 9, height: 9)
-                                    .accessibilityHidden(true)
-                                Text(procState.label)
-                                    .font(.callout.weight(.medium))
-
-                                Spacer(minLength: 8)
-
-                                HStack(spacing: 8) {
-                                    if procState.isRunning {
-                                        Button("Restart") {
-                                            viewModel.restartSite(site.id)
-                                        }
-                                        Button("Stop", role: .destructive) {
-                                            viewModel.stopSite(site.id)
-                                        }
-                                    } else {
-                                        Button("Start Server") {
-                                            viewModel.startSite(site.id)
-                                        }
-                                        .buttonStyle(.borderedProminent)
-                                    }
-                                }
-                                .buttonStyle(.bordered)
-                                .fixedSize(horizontal: true, vertical: false)
-                            }
-
-                            Divider()
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text("Command")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    if site.runtime.category == .javascript {
-                                        Button("Quick Config…") {
-                                            previewQuickConfig()
-                                        }
-                                        .buttonStyle(.bordered)
-                                        .controlSize(.small)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                        .help("Set up the detected Vite dev script to use Herdy's upstream port.")
-                                    }
-                                }
-                                TextField("Command", text: $editedCommand, prompt: Text("e.g. bun run dev -- --port $PORT"))
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.callout.monospaced())
-                                if let quickConfigStatus {
-                                    Text(quickConfigStatus)
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(site.apiPort == nil ? "Upstream Port (127.0.0.1)" : "Web Port (127.0.0.1)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                TextField("Upstream Port", text: $editedPort, prompt: Text("4100"))
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.callout.monospaced())
-                                    .frame(width: 88)
-                            }
-
-                            if site.apiPort != nil {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text("API Port (APP_PORT)")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                    TextField("API Port", text: $editedAPIPort, prompt: Text("Auto-detect"))
-                                        .textFieldStyle(.roundedBorder)
-                                        .font(.callout.monospaced())
-                                        .frame(width: 88)
-                                    Text("Restart the site to apply port changes.")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-
-                            ViewThatFits(in: .horizontal) {
-                                HStack(spacing: 12) {
-                                    autoStartToggle.fixedSize(horizontal: true, vertical: false)
-                                    Spacer(minLength: 0)
-                                    saveCommandButton
-                                }
-                                VStack(alignment: .leading, spacing: 10) {
-                                    autoStartToggle
-                                    saveCommandButton.frame(maxWidth: .infinity, alignment: .trailing)
-                                }
-                            }
-                        }
-                        .padding(6)
-                    }
-
-                    // Live Site Log Tail
-                    let siteLogs = viewModel.logs.filter { $0.source == site.id }.suffix(40)
-                    GroupBox("Site Output Logs") {
-                        if siteLogs.isEmpty {
-                            Text("No process output yet. Start the dev server to view live logs.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(8)
-                        } else {
-                            ScrollView {
-                                LazyVStack(alignment: .leading, spacing: 2) {
-                                    ForEach(Array(siteLogs)) { entry in
-                                        Text(entry.message)
-                                            .font(.caption.monospaced())
-                                            .foregroundStyle(entry.stream == .stderr ? .orange : .primary)
-                                            .textSelection(.enabled)
-                                    }
-                                }
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(6)
-                            }
-                            .frame(height: 170)
-                        }
-                    }
+                    devServerControls
+                    siteOutputLogs
                 }
             }
             .padding(20)
@@ -423,6 +298,136 @@ private struct SiteDetailView: View {
 
             Create \(plan.wrapperPath) to use Herdy's domain and upstream port when launched by Herdy.
             """)
+        }
+    }
+
+    private var devServerControls: some View {
+        let procState = viewModel.siteStates[site.id] ?? .stopped
+
+        return GroupBox("Dev Server Process (Reverse Proxy)") {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(spacing: 8) {
+                    Circle()
+                        .fill(procState.isRunning ? Color.green : Color.secondary.opacity(0.4))
+                        .frame(width: 9, height: 9)
+                        .accessibilityHidden(true)
+                    Text(procState.label)
+                        .font(.callout.weight(.medium))
+
+                    Spacer(minLength: 8)
+
+                    HStack(spacing: 8) {
+                        if procState.isRunning {
+                            Button("Restart") {
+                                viewModel.restartSite(site.id)
+                            }
+                            Button("Stop", role: .destructive) {
+                                viewModel.stopSite(site.id)
+                            }
+                        } else {
+                            Button("Start Server") {
+                                viewModel.startSite(site.id)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .fixedSize(horizontal: true, vertical: false)
+                }
+
+                Divider()
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Command")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if site.runtime.category == .javascript {
+                            Button("Quick Config…") {
+                                previewQuickConfig()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .fixedSize(horizontal: true, vertical: false)
+                            .help("Set up the detected Vite dev script to use Herdy's upstream port.")
+                        }
+                    }
+                    TextField("Command", text: $editedCommand, prompt: Text("e.g. bun run dev -- --port $PORT"))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                    if let quickConfigStatus {
+                        Text(quickConfigStatus)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(site.apiPort == nil ? "Upstream Port (127.0.0.1)" : "Web Port (127.0.0.1)")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    TextField(site.apiPort == nil ? "Upstream Port" : "Web Port", text: $editedPort, prompt: Text("4100"))
+                        .textFieldStyle(.roundedBorder)
+                        .font(.callout.monospaced())
+                        .frame(width: 88)
+                }
+
+                if site.apiPort != nil {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("API Port (APP_PORT)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        TextField("API Port", text: $editedAPIPort, prompt: Text("Auto-detect"))
+                            .textFieldStyle(.roundedBorder)
+                            .font(.callout.monospaced())
+                            .frame(width: 88)
+                        Text("Restart the site to apply port changes.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        autoStartToggle.fixedSize(horizontal: true, vertical: false)
+                        Spacer(minLength: 0)
+                        saveCommandButton
+                    }
+                    VStack(alignment: .leading, spacing: 10) {
+                        autoStartToggle
+                        saveCommandButton.frame(maxWidth: .infinity, alignment: .trailing)
+                    }
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private var siteOutputLogs: some View {
+        let siteLogs = viewModel.logs.filter { $0.source == site.id }.suffix(40)
+        return GroupBox("Site Output Logs") {
+            if siteLogs.isEmpty {
+                Text("No process output yet. Start the dev server to view live logs.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            } else {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(siteLogs)) { entry in
+                            Text(entry.message)
+                                .font(.caption.monospaced())
+                                .foregroundStyle(entry.stream == .stderr ? .orange : .primary)
+                                .textSelection(.enabled)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(6)
+                }
+                .frame(height: 170)
+            }
         }
     }
 
