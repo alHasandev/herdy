@@ -107,9 +107,13 @@ public final class HerdyEngine {
         phpInstallations = phpManager.discoverInstallations()
         runtimeInstallations[.php] = runtimeManager.phpInstallationsAsRuntimes(phpInstallations)
         sites = ProjectDetector.scanAllSites(config: config, installedPHPs: phpInstallations)
-        discoveredLogFiles = LogFileWatcher.discoverLogFiles(sites: sites, paths: paths)
+        refreshLogFiles()
         rebuildDirectoryWatchers()
         onSitesChanged?(sites)
+    }
+
+    public func refreshLogFiles() {
+        discoveredLogFiles = LogFileWatcher.discoverLogFiles(sites: sites, paths: paths)
     }
 
     public func refreshRuntimes() {

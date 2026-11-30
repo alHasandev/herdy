@@ -12,6 +12,7 @@ struct LogsView: View {
     @State private var searchQuery: String = ""
     @State private var severityFilter: LogSeverity? = nil
     @State private var autoScroll: Bool = true
+    @State private var showClearLogFilesConfirmation = false
 
     private var processSources: [String] {
         let unique = Set(viewModel.logs.map(\.source)).sorted()
@@ -63,7 +64,26 @@ struct LogsView: View {
                     }
                 }
 
-                Section("Application & PHP Log Files") {
+                Section {
+                    HStack {
+                        Text("Application & PHP Log Files")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 8)
+                        Button {
+                            showClearLogFilesConfirmation = true
+                        } label: {
+                            Label("Clear All Log Files", systemImage: "trash")
+                                .labelStyle(.iconOnly)
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Clear All Log Files")
+                        .disabled(viewModel.discoveredLogFiles.isEmpty)
+                    }
+                    .selectionDisabled()
+
                     if viewModel.discoveredLogFiles.isEmpty {
                         Text("No log files discovered")
                             .font(.caption)
@@ -142,6 +162,14 @@ struct LogsView: View {
                     fileLogListView
                 }
             }
+        }
+        .alert("Clear all log files?", isPresented: $showClearLogFilesConfirmation) {
+            Button("Cancel", role: .cancel) {}
+            Button("Clear All Log Files", role: .destructive) {
+                viewModel.clearAllLogFiles()
+            }
+        } message: {
+            Text("This permanently clears the contents of all listed application and PHP log files.")
         }
         .onChange(of: selection) { _, newSel in
             switch newSel {

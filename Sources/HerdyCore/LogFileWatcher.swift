@@ -161,10 +161,7 @@ public final class LogFileWatcher {
     }
 
     public static func truncateFile(at path: String) throws {
-        let handle = try FileHandle(forWritingAtPath: path) ?? {
-            FileManager.default.createFile(atPath: path, contents: Data())
-            return try FileHandle(forWritingTo: URL(fileURLWithPath: path))
-        }()
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
         defer { try? handle.close() }
         try handle.truncate(atOffset: 0)
     }

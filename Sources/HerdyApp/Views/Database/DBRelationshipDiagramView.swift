@@ -1,3 +1,4 @@
+import AppKit
 import HerdyCore
 import SwiftUI
 
@@ -31,6 +32,8 @@ struct DiagramViewport {
 struct DBRelationshipDiagramView: View {
     @ObservedObject var state: DBRelationshipDiagramState
     let refresh: () -> Void
+    @Environment(\.colorScheme) private var colorScheme
+    @State private var exportError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -66,6 +69,14 @@ struct DBRelationshipDiagramView: View {
                 ContentUnavailableView("No Tables", systemImage: "tablecells", description: Text("There are no tables in this scope."))
             }
         }
+        .alert("Couldn’t Export Diagram", isPresented: Binding(
+            get: { exportError != nil },
+            set: { if !$0 { exportError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(exportError ?? "")
+        }
     }
 
     private var toolbar: some View {
@@ -82,6 +93,14 @@ struct DBRelationshipDiagramView: View {
                     Label("Refresh", systemImage: "arrow.clockwise")
                 }
                 .disabled(state.isLoading)
+                Menu {
+                    ForEach(DiagramExportFormat.allCases) { format in
+                        Button(format.title) { export(format) }
+                    }
+                } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+                .disabled(state.diagram?.tables.isEmpty != false || state.isLoading)
                 if state.isLoading {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading schema")
                 }
@@ -91,6 +110,41 @@ struct DBRelationshipDiagramView: View {
         }
         .font(.caption)
         .controlSize(.small)
+    }
+
+    @MainActor
+    private func export(_ format: DiagramExportFormat) {
+        guard let diagram = state.diagram, !diagram.tables.isEmpty else { return }
+        let showsInferred = state.showsInferred
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [format.contentType]
+        panel.nameFieldStringValue = "ER Diagram.\(format.rawValue)"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try Self.exportData(for: diagram, as: format, showsInferred: showsInferred, colorScheme: colorScheme)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            exportError = error.localizedDescription
+        }
+    }
+
+    @MainActor
+    static func exportData(
+        for diagram: DatabaseRelationshipDiagram,
+        as format: DiagramExportFormat,
+        showsInferred: Bool,
+        colorScheme: ColorScheme
+    ) throws -> Data {
+        if format == .markdown {
+            return Data(diagram.mermaidMarkdown(showsInferred: showsInferred).utf8)
+        }
+        let layout = DiagramLayout(diagram: diagram)
+        let content = DiagramContent(layout: layout, showsInferred: showsInferred)
+            .background(Color(nsColor: .underPageBackgroundColor))
+            .environment(\.colorScheme, colorScheme)
+        return try DiagramExport.render(content, as: format, size: layout.size)
     }
 
     private func legend(_ title: String, dashed: Bool) -> some View {
@@ -124,18 +178,9 @@ private struct DiagramCanvas: View {
                 Rectangle()
                     .fill(Color(nsColor: .underPageBackgroundColor))
                     .onTapGesture { state.selectedTable = nil }
-                ZStack(alignment: .topLeading) {
-                    Canvas { context, _ in
-                        drawLinks(in: context, layout: layout)
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    ForEach(layout.cards) { card in
-                        tableCard(card)
-                            .position(x: card.frame.midX, y: card.frame.midY)
-                    }
+                DiagramContent(layout: layout, showsInferred: state.showsInferred, selectedTable: state.selectedTable) {
+                    state.selectedTable = state.selectedTable == $0 ? nil : $0
                 }
-                .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
                 .scaleEffect(viewport.scale, anchor: .topLeading)
                 .offset(x: viewport.offset.x + drag.width, y: viewport.offset.y + drag.height)
             }
@@ -187,90 +232,6 @@ private struct DiagramCanvas: View {
         }
     }
 
-    private func tableCard(_ card: DiagramLayout.Card) -> some View {
-        let isSelected = state.selectedTable == card.id
-        return Button {
-            state.selectedTable = isSelected ? nil : card.id
-        } label: {
-            VStack(alignment: .leading, spacing: 0) {
-                Label(card.id, systemImage: "tablecells")
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                    .help(card.id)
-                    .padding(.horizontal, 10)
-                    .frame(height: DiagramLayout.headerHeight)
-                ForEach(card.table.columns) { column in
-                    let keys = [
-                        column.isPrimaryKey ? "PK" : nil,
-                        card.foreignKeyColumns.contains(column.name) ? "FK" : nil
-                    ].compactMap { $0 }.joined(separator: " ")
-                    HStack(spacing: 6) {
-                        if !keys.isEmpty {
-                            Text(keys)
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(Color.accentColor)
-                        }
-                        Text(column.name).lineLimit(1).layoutPriority(1)
-                        Spacer(minLength: 4)
-                        Text(column.dataType)
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    .font(.system(size: 11, design: .monospaced))
-                    .padding(.horizontal, 10)
-                    .frame(height: DiagramLayout.rowHeight)
-                    .help("\(column.name) · \(column.dataType)")
-                }
-                ForEach(Array(card.externalLinks.enumerated()), id: \.offset) { _, link in
-                    let label = externalLabel(link)
-                    Label(label, systemImage: "arrow.up.right")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .padding(.horizontal, 10)
-                        .frame(height: DiagramLayout.rowHeight)
-                        .help(label)
-                }
-            }
-            .padding(.bottom, DiagramLayout.bottomPadding)
-            .frame(width: card.frame.width, alignment: .leading)
-            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
-            .overlay {
-                RoundedRectangle(cornerRadius: 8)
-                    .strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.4), lineWidth: isSelected ? 2 : 1)
-            }
-            .contentShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private func externalLabel(_ link: DatabaseRelationshipDiagram.Relationship) -> String {
-        let columns = link.columns.map(\.target).joined(separator: ", ")
-        let source = link.columns.map(\.source).joined(separator: ", ")
-        return "\(source) → \(link.targetScope).\(link.targetTable)(\(columns))"
-    }
-
-    private func drawLinks(in context: GraphicsContext, layout: DiagramLayout) {
-        let visibleLinks = layout.links.filter { state.showsInferred || !$0.inferred }
-        for link in visibleLinks where state.selectedTable == nil || !link.touches(state.selectedTable) {
-            stroke(link, in: context, highlighted: false)
-        }
-        for link in visibleLinks where link.touches(state.selectedTable) {
-            stroke(link, in: context, highlighted: true)
-        }
-    }
-
-    private func stroke(_ link: DiagramLayout.Link, in context: GraphicsContext, highlighted: Bool) {
-        let color = highlighted ? Color.accentColor : Color.secondary.opacity(state.selectedTable == nil ? 0.75 : 0.26)
-        context.stroke(
-            link.path,
-            with: .color(color),
-            style: StrokeStyle(lineWidth: highlighted ? 2 : 1.25, lineJoin: .round, dash: link.inferred ? [5, 4] : [])
-        )
-        context.stroke(link.arrow, with: .color(color), lineWidth: highlighted ? 2 : 1.25)
-    }
-
     private func fitted(_ content: CGSize, in size: CGSize) -> DiagramViewport {
         let scale = min(1, max(1, size.width - 32) / content.width, max(1, size.height - 48) / content.height)
         return DiagramViewport(
@@ -289,6 +250,121 @@ private struct DiagramCanvas: View {
             to: min(2, max(minimumScale, viewport.scale * multiplier)),
             around: CGPoint(x: size.width * anchor.x, y: size.height * anchor.y)
         )
+    }
+}
+
+private struct DiagramContent: View {
+    let layout: DiagramLayout
+    let showsInferred: Bool
+    var selectedTable: String? = nil
+    var selectTable: ((String) -> Void)? = nil
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Canvas { context, _ in
+                drawLinks(in: context)
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            ForEach(layout.cards) { card in
+                tableCard(card)
+                    .position(x: card.frame.midX, y: card.frame.midY)
+            }
+        }
+        .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private func tableCard(_ card: DiagramLayout.Card) -> some View {
+        let isSelected = selectedTable == card.id
+        if let selectTable {
+            Button {
+                selectTable(card.id)
+            } label: {
+                cardContent(card, isSelected: isSelected)
+            }
+            .buttonStyle(.plain)
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+        } else {
+            cardContent(card, isSelected: isSelected)
+        }
+    }
+
+    private func cardContent(_ card: DiagramLayout.Card, isSelected: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Label(card.id, systemImage: "tablecells")
+                .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
+                .help(card.id)
+                .padding(.horizontal, 10)
+                .frame(height: DiagramLayout.headerHeight)
+            ForEach(card.table.columns) { column in
+                let keys = [
+                    column.isPrimaryKey ? "PK" : nil,
+                    card.foreignKeyColumns.contains(column.name) ? "FK" : nil
+                ].compactMap { $0 }.joined(separator: " ")
+                HStack(spacing: 6) {
+                    if !keys.isEmpty {
+                        Text(keys)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Color.accentColor)
+                    }
+                    Text(column.name).lineLimit(1).layoutPriority(1)
+                    Spacer(minLength: 4)
+                    Text(column.dataType)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                .font(.system(size: 11, design: .monospaced))
+                .padding(.horizontal, 10)
+                .frame(height: DiagramLayout.rowHeight)
+                .help("\(column.name) · \(column.dataType)")
+            }
+            ForEach(Array(card.externalLinks.enumerated()), id: \.offset) { _, link in
+                let label = externalLabel(link)
+                Label(label, systemImage: "arrow.up.right")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .frame(height: DiagramLayout.rowHeight)
+                    .help(label)
+            }
+        }
+        .padding(.bottom, DiagramLayout.bottomPadding)
+        .frame(width: card.frame.width, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8)
+                .strokeBorder(isSelected ? Color.accentColor : Color.secondary.opacity(0.4), lineWidth: isSelected ? 2 : 1)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 8))
+    }
+
+    private func externalLabel(_ link: DatabaseRelationshipDiagram.Relationship) -> String {
+        let columns = link.columns.map(\.target).joined(separator: ", ")
+        let source = link.columns.map(\.source).joined(separator: ", ")
+        return "\(source) → \(link.targetScope).\(link.targetTable)(\(columns))"
+    }
+
+    private func drawLinks(in context: GraphicsContext) {
+        let visibleLinks = layout.links.filter { showsInferred || !$0.inferred }
+        for link in visibleLinks where selectedTable == nil || !link.touches(selectedTable) {
+            stroke(link, in: context, highlighted: false)
+        }
+        for link in visibleLinks where link.touches(selectedTable) {
+            stroke(link, in: context, highlighted: true)
+        }
+    }
+
+    private func stroke(_ link: DiagramLayout.Link, in context: GraphicsContext, highlighted: Bool) {
+        let color = highlighted ? Color.accentColor : Color.secondary.opacity(selectedTable == nil ? 0.75 : 0.26)
+        context.stroke(
+            link.path,
+            with: .color(color),
+            style: StrokeStyle(lineWidth: highlighted ? 2 : 1.25, lineJoin: .round, dash: link.inferred ? [5, 4] : [])
+        )
+        context.stroke(link.arrow, with: .color(color), lineWidth: highlighted ? 2 : 1.25)
     }
 }
 

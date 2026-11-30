@@ -72,4 +72,37 @@ final class DatabaseRelationshipDiagramTests: XCTestCase {
         XCTAssertEqual(inferred.first?.columns.first?.source, "user_id")
         XCTAssertEqual(inferred.first?.columns.first?.target, "id")
     }
+
+    func testMermaidExportPreservesExternalReferencesAndEscapesDiagramSyntax() {
+        let id = TableColumnSchema(name: "id", dataType: "integer", isPrimaryKey: true)
+        let diagram = DatabaseRelationshipDiagram(scope: "public", tables: [
+            TableStructure(tableName: "isolated direction TB"),
+            TableStructure(tableName: "users", columns: [id]),
+            TableStructure(tableName: "posts", columns: [
+                id,
+                .init(name: "user_id", dataType: "integer"),
+                .init(name: "archive id", dataType: "double precision", nullable: false)
+            ], foreignKeys: [
+                .init(
+                    name: "archive \"users\"", columns: ["archive id"], referencedTable: "users",
+                    referencedColumns: ["id"], referencedSchema: "archive"
+                )
+            ])
+        ])
+
+        let markdown = diagram.mermaidMarkdown()
+        XCTAssertTrue(markdown.hasPrefix("```mermaid\nerDiagram\n"))
+        XCTAssertTrue(markdown.hasSuffix("\n```\n"))
+        XCTAssertTrue(markdown.contains("table_1[\"isolated direction#32;TB\"]"))
+        XCTAssertTrue(markdown.contains("integer id PK"))
+        XCTAssertTrue(markdown.contains("sql_type column_3 FK \"Column: archive id · SQL type: double precision\""))
+        XCTAssertTrue(markdown.contains("external_1[\"archive.users\"]"))
+        XCTAssertTrue(markdown.contains("external_1 ||..o{ table_2 : \"archive #34;users#34; (archive id → id)\""))
+        XCTAssertTrue(markdown.contains("table_3 |o..o{ table_2 : \"Inferred: user_id (user_id → id)\""))
+
+        let declaredOnly = diagram.mermaidMarkdown(showsInferred: false)
+        XCTAssertFalse(declaredOnly.contains("Inferred:"))
+        XCTAssertTrue(declaredOnly.contains("external_1 ||..o{ table_2"))
+        XCTAssertTrue(declaredOnly.contains("integer user_id"))
+    }
 }

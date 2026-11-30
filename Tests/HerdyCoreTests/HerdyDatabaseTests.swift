@@ -488,6 +488,17 @@ final class HerdyDatabaseTests: XCTestCase {
         XCTAssertFalse(cfg.isManagedByHerdy)
     }
 
+    func testMySQLDumpRecognizesInvalidViewsForTheExportedDatabase() {
+        let invalidView = "View 'app.dev.geo.stats' references invalid table(s) or column(s) or function(s) or definer/invoker of view lack rights to use them"
+        let fieldError = "mysqldump: Couldn't execute 'SHOW FIELDS FROM `geo.stats`': \(invalidView) (1356)"
+        let lockError = "mysqldump: Got error: 1356: \(invalidView) when using LOCK TABLES"
+
+        XCTAssertEqual(DatabaseDumpManager.invalidMySQLDumpView(in: "Warning: example\n\(fieldError)", database: "app.dev"), "geo.stats")
+        XCTAssertEqual(DatabaseDumpManager.invalidMySQLDumpView(in: lockError, database: "app.dev"), "geo.stats")
+        XCTAssertNil(DatabaseDumpManager.invalidMySQLDumpView(in: fieldError, database: "appXdev"))
+        XCTAssertNil(DatabaseDumpManager.invalidMySQLDumpView(in: fieldError.replacingOccurrences(of: "(1356)", with: "(1142)"), database: "app.dev"))
+    }
+
     func testDatabaseDumpArgumentBuildersAndFormatDetection() throws {
         let mysqlConfig = DatabaseConnectionConfig(
             name: "Local MySQL",
@@ -515,6 +526,7 @@ final class HerdyDatabaseTests: XCTestCase {
             "-u", "root",
             "--default-character-set=utf8mb4",
             "--hex-blob",
+            "--set-gtid-purged=OFF",
             "--no-data",
             "--add-drop-table",
             "--routines",
@@ -542,6 +554,7 @@ final class HerdyDatabaseTests: XCTestCase {
         XCTAssertTrue(mysqlDumpSock.contains("/tmp/mysql.sock"))
         XCTAssertTrue(mysqlDumpSock.contains("--single-transaction"))
         XCTAssertTrue(mysqlDumpSock.contains("--no-create-info"))
+        XCTAssertTrue(mysqlDumpSock.contains("--set-gtid-purged=OFF"))
         XCTAssertFalse(mysqlDumpSock.contains("--add-drop-table"))
         XCTAssertFalse(mysqlDumpSock.contains("--routines"))
 

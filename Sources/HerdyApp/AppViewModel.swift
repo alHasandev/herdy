@@ -1013,13 +1013,29 @@ public final class AppViewModel: ObservableObject {
 
     public func truncateSelectedLogFile() {
         guard let path = selectedLogFilePath else { return }
-        do {
-            try LogFileWatcher.truncateFile(at: path)
-            parsedFileLogs = []
-            refreshAll()
-        } catch {
-            lastError = error.localizedDescription
+        truncateLogFiles(at: [path])
+    }
+
+    public func clearAllLogFiles() {
+        truncateLogFiles(at: discoveredLogFiles.map(\.path))
+    }
+
+    private func truncateLogFiles(at paths: [String]) {
+        var failures: [String] = []
+        for path in paths {
+            do {
+                try LogFileWatcher.truncateFile(at: path)
+                if path == selectedLogFilePath {
+                    parsedFileLogs = []
+                }
+            } catch {
+                failures.append("\(URL(fileURLWithPath: path).lastPathComponent) — \(error.localizedDescription)")
+            }
         }
+
+        engine.refreshLogFiles()
+        discoveredLogFiles = engine.discoveredLogFiles
+        lastError = failures.isEmpty ? nil : "Could not clear \(failures.count) log file(s). \(failures.joined(separator: " "))"
     }
 
     public func clearLogs() {

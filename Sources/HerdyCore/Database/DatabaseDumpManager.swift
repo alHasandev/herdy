@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 public enum DatabaseExportMode: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
@@ -150,6 +151,7 @@ public struct DatabaseTransferResult: Equatable, Sendable {
 }
 
 public struct DatabaseDumpManager: Sendable {
+    private static let mysqlGTIDOption = "--set-gtid-purged=OFF"
     public let paths: HerdyPaths
 
     public init(paths: HerdyPaths = HerdyPaths()) {
@@ -244,7 +246,7 @@ public struct DatabaseDumpManager: Sendable {
             args = ["--protocol=tcp", "-h", host, "-P", String(config.port), "-u", user]
         }
 
-        args.append(contentsOf: ["--default-character-set=utf8mb4", "--hex-blob"])
+        args.append(contentsOf: ["--default-character-set=utf8mb4", "--hex-blob", mysqlGTIDOption])
 
         if options.singleTransaction && options.mode != .structureOnly {
             args.append("--single-transaction")
@@ -435,39 +437,69 @@ public struct DatabaseDumpManager: Sendable {
                 env["MYSQL_PWD"] = config.password
             }
 
-            let tcpArgs = Self.buildMySQLDumpArguments(config: config, options: options)
-            var result = try await runExportPipeline(
-                executable: dumpPath,
-                arguments: tcpArgs,
-                environment: env,
-                outputPath: outPath,
-                compressWithGzip: options.format == .sqlGzip
-            )
+            let temporaryURL = outURL.deletingLastPathComponent()
+                .appendingPathComponent(".herdy-export-\(UUID().uuidString).tmp")
+            defer { try? FileManager.default.removeItem(at: temporaryURL) }
 
-            if result.exitCode != 0,
-               MySQLClient.shouldFallbackToSocket(stderr: result.stderrText),
-               let sock = config.socketPath,
-               !sock.isEmpty,
-               FileManager.default.fileExists(atPath: sock),
-               (config.host == "127.0.0.1" || config.host == "localhost") {
-                let sockArgs = Self.buildMySQLDumpArguments(config: config, options: options, socketPath: sock)
-                result = try await runExportPipeline(
+            var dumpOptions = options
+            dumpOptions.database = dbName
+            var socketPath: String?
+            var supportsGTIDOption = true
+            var skippedViews: [String] = []
+
+            while true {
+                var args = Self.buildMySQLDumpArguments(config: config, options: dumpOptions, socketPath: socketPath)
+                if !supportsGTIDOption {
+                    args.removeAll { $0 == Self.mysqlGTIDOption }
+                }
+                if options.tables.isEmpty {
+                    args.insert(contentsOf: skippedViews.map { "--ignore-table=\(dbName).\($0)" }, at: 0)
+                }
+                let result = try await runExportPipeline(
                     executable: dumpPath,
-                    arguments: sockArgs,
+                    arguments: args,
                     environment: env,
-                    outputPath: outPath,
+                    outputPath: temporaryURL.path,
                     compressWithGzip: options.format == .sqlGzip
                 )
-            }
 
-            if result.exitCode != 0 {
-                cleanupFailedExportFile(at: outPath)
                 let cleaned = cleanMySQLWarnings(result.stderrText)
+                if result.exitCode == 0 {
+                    if !cleaned.isEmpty {
+                        warnings.append(cleaned)
+                    }
+                    break
+                }
+
+                if supportsGTIDOption,
+                   cleaned.contains("unknown variable 'set-gtid-purged=OFF'")
+                    || cleaned.contains("unknown option '--set-gtid-purged=OFF'") {
+                    supportsGTIDOption = false
+                    continue
+                }
+                if socketPath == nil,
+                   MySQLClient.shouldFallbackToSocket(stderr: cleaned),
+                   let socket = config.socketPath,
+                   !socket.isEmpty,
+                   FileManager.default.fileExists(atPath: socket),
+                   (config.host == "127.0.0.1" || config.host == "localhost") {
+                    socketPath = socket
+                    continue
+                }
+                if let view = Self.invalidMySQLDumpView(in: cleaned, database: dbName),
+                   !skippedViews.contains(view),
+                   (options.tables.isEmpty || (dumpOptions.tables.contains(view) && dumpOptions.tables.contains { $0 != view })) {
+                    skippedViews.append(view)
+                    dumpOptions.tables.removeAll { $0 == view }
+                    warnings.append("Skipped invalid or inaccessible view \(dbName).\(view) (MySQL error 1356).")
+                    continue
+                }
+
                 throw DatabaseClientError.queryFailed(cleaned.isEmpty ? "mysqldump failed (exit \(result.exitCode))." : cleaned)
             }
-            let warn = cleanMySQLWarnings(result.stderrText)
-            if !warn.isEmpty {
-                warnings.append(warn)
+
+            guard rename(temporaryURL.path, outPath) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
             }
 
         case .postgresql:
@@ -693,6 +725,20 @@ public struct DatabaseDumpManager: Sendable {
         case .redis:
             break
         }
+    }
+
+    static func invalidMySQLDumpView(in stderr: String, database: String) -> String? {
+        let escapedDatabase = NSRegularExpression.escapedPattern(for: database)
+        let pattern = #"(?:Couldn't execute '.+': |Got error: 1356: )View '\#(escapedDatabase)\.(.+)' references invalid table\(s\) .+(?: \(1356\)| when using LOCK TABLES)$"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return nil }
+
+        for line in stderr.components(separatedBy: .newlines) {
+            if let match = regex.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
+               let range = Range(match.range(at: 1), in: line) {
+                return String(line[range])
+            }
+        }
+        return nil
     }
 
     private func cleanMySQLWarnings(_ raw: String) -> String {
