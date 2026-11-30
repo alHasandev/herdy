@@ -64,6 +64,7 @@ struct HerdyDesktopApp: App {
                 .frame(minWidth: 1000, minHeight: 640)
         }
         .defaultSize(width: 1280, height: 820)
+        .asPrincipalWindow()
         .commands {
             CommandMenu("Database") {
                 Button("New SQL Query") {
@@ -122,5 +123,14 @@ struct HerdyDesktopApp: App {
             }
         }
         .menuBarExtraStyle(.window)
+    }
+}
+
+private extension Scene {
+    func asPrincipalWindow() -> some Scene {
+        if #available(macOS 15, *) {
+            return windowManagerRole(.principal)
+        }
+        return self
     }
 }
