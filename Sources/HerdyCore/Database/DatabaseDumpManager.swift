@@ -110,6 +110,7 @@ public struct DatabaseImportOptions: Equatable, Sendable {
     public var stopOnError: Bool
     public var cleanBeforeRestore: Bool
     public var disableForeignKeyChecks: Bool
+    public var convertMariaDBDump: Bool
 
     public init(
         database: String,
@@ -117,7 +118,8 @@ public struct DatabaseImportOptions: Equatable, Sendable {
         createDatabaseIfMissing: Bool = false,
         stopOnError: Bool = true,
         cleanBeforeRestore: Bool = false,
-        disableForeignKeyChecks: Bool = false
+        disableForeignKeyChecks: Bool = false,
+        convertMariaDBDump: Bool = false
     ) {
         self.database = database
         self.inputPath = inputPath
@@ -125,6 +127,7 @@ public struct DatabaseImportOptions: Equatable, Sendable {
         self.stopOnError = stopOnError
         self.cleanBeforeRestore = cleanBeforeRestore
         self.disableForeignKeyChecks = disableForeignKeyChecks
+        self.convertMariaDBDump = convertMariaDBDump
     }
 }
 
@@ -578,7 +581,8 @@ public struct DatabaseDumpManager: Sendable {
         let start = CFAbsoluteTimeGetCurrent()
         var warnings: [String] = []
 
-        if options.createDatabaseIfMissing {
+        let convertMariaDBDump = config.engine == .mysql && options.convertMariaDBDump
+        if options.createDatabaseIfMissing && !convertMariaDBDump {
             try await ensureDatabaseExists(config: config, database: dbName)
         }
 
@@ -596,13 +600,62 @@ public struct DatabaseDumpManager: Sendable {
                 env["MYSQL_PWD"] = config.password
             }
 
+            var importPath = inPath
+            var decompress = detectedFormat == .gzipSQL
+            var temporaryDirectory: URL?
+            defer {
+                if let temporaryDirectory {
+                    try? FileManager.default.removeItem(at: temporaryDirectory)
+                }
+            }
+
+            if convertMariaDBDump {
+                let version = try await MySQLClient(paths: paths).testConnection(config)
+                if !version.localizedCaseInsensitiveContains("MariaDB") {
+                    let reconciler = try MariaDBDumpReconciler(mysqlVersion: version)
+                    let directory = FileManager.default.temporaryDirectory
+                        .appendingPathComponent("herdy-import-\(UUID().uuidString)", isDirectory: true)
+                    try FileManager.default.createDirectory(
+                        at: directory,
+                        withIntermediateDirectories: false,
+                        attributes: [.posixPermissions: 0o700]
+                    )
+                    temporaryDirectory = directory
+
+                    var sourcePath = inPath
+                    if decompress {
+                        sourcePath = directory.appendingPathComponent("source.sql").path
+                        let gzip = try await runExportPipeline(
+                            executable: "/usr/bin/gzip",
+                            arguments: ["-dc", "--", inPath],
+                            environment: [:],
+                            outputPath: sourcePath,
+                            compressWithGzip: false
+                        )
+                        guard gzip.exitCode == 0 else {
+                            throw DatabaseClientError.queryFailed(gzip.stderrText.isEmpty
+                                ? "Could not decompress the MariaDB dump (exit \(gzip.exitCode))."
+                                : gzip.stderrText)
+                        }
+                    }
+                    importPath = directory.appendingPathComponent("mysql.sql").path
+                    warnings += try await Task.detached(priority: .userInitiated) { [sourcePath, importPath] in
+                        try reconciler.reconcile(inputPath: sourcePath, outputPath: importPath)
+                    }.value
+                    decompress = false
+                }
+                if options.createDatabaseIfMissing {
+                    try await ensureDatabaseExists(config: config, database: dbName)
+                }
+            }
+
             let tcpArgs = Self.buildMySQLImportArguments(config: config, options: options)
             var result = try await runImportPipeline(
                 executable: mysqlPath,
                 arguments: tcpArgs,
                 environment: env,
-                inputPath: inPath,
-                decompressWithGzip: detectedFormat == .gzipSQL
+                inputPath: importPath,
+                decompressWithGzip: decompress
             )
 
             if result.exitCode != 0,
@@ -616,8 +669,8 @@ public struct DatabaseDumpManager: Sendable {
                     executable: mysqlPath,
                     arguments: sockArgs,
                     environment: env,
-                    inputPath: inPath,
-                    decompressWithGzip: detectedFormat == .gzipSQL
+                    inputPath: importPath,
+                    decompressWithGzip: decompress
                 )
             }
 

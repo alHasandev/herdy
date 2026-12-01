@@ -390,6 +390,7 @@ struct DBImportSheetView: View {
     @State private var stopOnError: Bool = true
     @State private var cleanBeforeRestore: Bool = false
     @State private var disableForeignKeyChecks: Bool = false
+    @State private var convertMariaDBDump: Bool = false
 
     @State private var isImporting: Bool = false
     @State private var errorMessage: String?
@@ -460,7 +461,7 @@ struct DBImportSheetView: View {
 
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
-                        TextField("Source .sql, .sql.gz, or .dump file", text: $inputPath)
+                        TextField("Source SQL or dump file", text: $inputPath)
                             .font(.caption.monospaced())
                             .onChange(of: inputPath) { _, newPath in
                                 updateFileInspection(path: newPath)
@@ -496,6 +497,8 @@ struct DBImportSheetView: View {
                 Toggle("Stop on first error", isOn: $stopOnError)
 
                 if connection.engine == .mysql {
+                    Toggle("Convert MariaDB dump for MySQL", isOn: $convertMariaDBDump)
+                        .help("Adjust MariaDB-specific SQL to match the destination MySQL version before importing.")
                     Toggle("Disable foreign key checks during import", isOn: $disableForeignKeyChecks)
                 }
 
@@ -585,7 +588,7 @@ struct DBImportSheetView: View {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         var types: [UTType] = []
-        for ext in ["sql", "gz", "dump", "backup"] {
+        for ext in ["sql", "gz", "dump", "dmp", "backup"] {
             if let ut = UTType(filenameExtension: ext) {
                 types.append(ut)
             }
@@ -626,7 +629,8 @@ struct DBImportSheetView: View {
             createDatabaseIfMissing: createNewDatabase,
             stopOnError: stopOnError,
             cleanBeforeRestore: cleanBeforeRestore,
-            disableForeignKeyChecks: disableForeignKeyChecks
+            disableForeignKeyChecks: disableForeignKeyChecks,
+            convertMariaDBDump: convertMariaDBDump
         )
 
         Task {

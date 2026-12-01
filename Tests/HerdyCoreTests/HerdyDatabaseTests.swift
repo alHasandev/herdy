@@ -3,6 +3,57 @@ import XCTest
 @testable import HerdyCore
 
 final class HerdyDatabaseTests: XCTestCase {
+    func testMariaDBDumpReconciliationPreservesInsertedData() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("mariadb.sql")
+        let output = directory.appendingPathComponent("mysql.sql")
+        let dump = #"""
+        /*M!999999\- enable the sandbox mode */
+        CREATE TABLE `uuid` (
+          `id` uuid NOT NULL,
+          `previous` UUID DEFAULT NULL,
+          `data` longtext COLLATE utf8mb4_uca1400_ai_ci NOT NULL DEFAULT 'it''s valid',
+          `meta` json DEFAULT '[]',
+          `notes` text NULL DEFAULT NULL COMMENT 'COLLATE utf8mb4_uca1400_ai_ci'
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_uca1400_ai_ci;
+        INSERT INTO `uuid` VALUES ('x',NULL,'uuid NOT NULL','[]','COLLATE utf8mb4_uca1400_ai_ci');
+        /*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */
+        DELIMITER ;;
+        CREATE PROCEDURE `example`()
+        BEGIN
+        SET @example = 'COLLATE utf8mb4_uca1400_ai_ci';
+        END ;;
+        DELIMITER ;
+        """#
+        try dump.write(to: source, atomically: true, encoding: .utf8)
+
+        let modern = try MariaDBDumpReconciler(mysqlVersion: "8.4.6-commercial")
+        XCTAssertEqual(try modern.reconcile(inputPath: source.path, outputPath: output.path), [])
+        let converted = try String(contentsOf: output, encoding: .utf8)
+        XCTAssertFalse(converted.contains("enable the sandbox mode"))
+        XCTAssertTrue(converted.contains("char(36) NOT NULL"))
+        XCTAssertTrue(converted.contains("char(36) DEFAULT NULL"))
+        XCTAssertTrue(converted.contains("longtext COLLATE utf8mb4_0900_ai_ci NOT NULL DEFAULT ('it''s valid')"))
+        XCTAssertTrue(converted.contains("json DEFAULT ('[]')"))
+        XCTAssertTrue(converted.contains("text NULL COMMENT 'COLLATE utf8mb4_uca1400_ai_ci'"))
+        XCTAssertTrue(converted.contains("DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci"))
+        XCTAssertTrue(converted.contains("/*!50013 SQL SECURITY DEFINER */"))
+        for line in dump.split(separator: "\n") where line.hasPrefix("INSERT") || line.hasPrefix("SET @example") {
+            XCTAssertTrue(converted.contains(line))
+        }
+        XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), dump)
+
+        let legacy = try MariaDBDumpReconciler(mysqlVersion: "5.7.44")
+        let legacyOutput = directory.appendingPathComponent("legacy.sql")
+        let warnings = try legacy.reconcile(inputPath: source.path, outputPath: legacyOutput.path)
+        let legacySQL = try String(contentsOf: legacyOutput, encoding: .utf8)
+        XCTAssertTrue(legacySQL.contains("longtext COLLATE utf8mb4_unicode_520_ci NOT NULL,"))
+        XCTAssertTrue(legacySQL.contains("json,"))
+        XCTAssertTrue(warnings.first?.contains("Removed 2 literal column defaults") == true)
+    }
+
     func testSQLDialectQuotingAndSelectBuilder() {
         XCTAssertEqual(SQLDialectHelper.quoteIdentifier("users", engine: .mysql), "`users`")
         XCTAssertEqual(SQLDialectHelper.quoteIdentifier("we`ird", engine: .mysql), "`we``ird`")
