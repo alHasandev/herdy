@@ -80,6 +80,63 @@ final class CodeGraphTests: XCTestCase {
         XCTAssertEqual(CodeGraphDatabase.tables(in: script, path: "queries.ts").map(\.name), ["activity", "reporting.daily"])
     }
 
+    func testResolvesEloquentTablesFromIndexedPHPMethod() throws {
+        let root = try temporaryFolder()
+        defer { try? FileManager.default.removeItem(at: root) }
+        try write(#"{"autoload":{"psr-4":{"App\\":["src/","app/"]}}}"#, to: root.appendingPathComponent("composer.json"))
+        try write(#"""
+        <?php
+        namespace App\Models;
+        use Illuminate\Database\Eloquent\Model;
+        class RbActionPlan extends Model {}
+        """#, to: root.appendingPathComponent("app/Models/RbActionPlan.php"))
+        try write(#"""
+        <?php
+        namespace App\Models;
+        class ArchivedReport extends \Illuminate\Database\Eloquent\Model {
+            protected $table = 'history.archived_reports';
+            protected $connection = 'reporting';
+        }
+        """#, to: root.appendingPathComponent("app/Models/ArchivedReport.php"))
+        try write(#"""
+        <?php
+        namespace App\Services;
+        class ReportService {}
+        """#, to: root.appendingPathComponent("app/Services/ReportService.php"))
+
+        let path = "tests/Feature/AnalyzeActionPlanTest.php"
+        let header = #"""
+        <?php
+        namespace Tests\Feature;
+        use App\Models\RbActionPlan;
+        use App\Models\ArchivedReport as Archive;
+        use App\Services\ReportService;
+        class AnalyzeActionPlanTest {
+        """#
+        let method = """
+            private function createActionPlanWithoutRecommendation(): RbActionPlan
+            {
+                // Archive::find(0);
+                $example = 'Archive::find(0)';
+                Archive::query()->first();
+                ReportService::create([]);
+                return RbActionPlan::create([]);
+            }
+        """
+        try write(header + "\n" + method + "\n}\n", to: root.appendingPathComponent(path))
+        let start = header.components(separatedBy: "\n").count + 1
+        let symbol = CodeGraphSymbol(id: "action-plan", name: "createActionPlanWithoutRecommendation",
+                                     path: path, kind: "Method", line: start)
+        let row = CodeGraphQuery.IndexedSymbol(
+            symbol: symbol, content: method.replacingOccurrences(of: "\n", with: " "),
+            endLine: start + method.components(separatedBy: "\n").count - 1
+        )
+        XCTAssertEqual(CodeGraphDatabase.references(in: [row], root: root), [
+            CodeGraphTableReference(symbolID: symbol.id, table: CodeGraphTable(name: "history.archived_reports", connection: "reporting")),
+            CodeGraphTableReference(symbolID: symbol.id, table: CodeGraphTable(name: "rb_action_plans", connection: nil))
+        ])
+    }
+
     func testGitNexusCallGraphAcrossStacksAndCheckouts() async throws {
         guard ProcessInfo.processInfo.environment["HERDY_TEST_GITNEXUS"] == "1" else {
             throw XCTSkip("Enable with HERDY_TEST_GITNEXUS=1 and GitNexus installed.")

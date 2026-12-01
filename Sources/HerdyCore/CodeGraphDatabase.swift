@@ -13,15 +13,16 @@ public struct CodeGraphTableReference: Equatable, Sendable {
 
 enum CodeGraphDatabase {
     private static let identifier = #"[a-zA-Z_][a-zA-Z_0-9$]*"#
-    private static let literal = #"(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')"#
+    static let literal = #"(?:"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*')"#
     private static let sourceComments = #"//[^\r\n]*|/\*[\s\S]*?(?:\*/|\z)"#
+    static let phpTrivia = sourceComments + #"|#(?!\[)[^\r\n]*|"# + literal + #"|\x60(?:\\[\s\S]|[^\x60\\])*\x60"#
     private static let methods = "table|select|selectOne|selectFromWriteConnection|selectResultSets|scalar|cursor|insert|update|delete|statement|affectingStatement|unprepared"
 
     private static let phpCalls = try! NSRegularExpression(pattern:
         #"\bDB\s*::\s*(?:connection\s*\(\s*("# + literal + #")?\s*\)\s*->\s*)?"#
         + "(" + methods + #")\s*\(\s*("# + literal + #")\s*(?=[,)])"#
         + #"|->\s*(query|exec|prepare|execute)\s*\(\s*("# + literal + #")\s*(?=[,)])"#
-        + "|" + sourceComments + #"|#(?!\[)[^\r\n]*|"# + literal + #"|\x60(?:\\[\s\S]|[^\x60\\])*\x60"#,
+        + "|" + phpTrivia,
         options: .caseInsensitive
     )
 
@@ -44,12 +45,13 @@ enum CodeGraphDatabase {
 
     static func references(in rows: [CodeGraphQuery.IndexedSymbol], root: URL) -> [CodeGraphTableReference] {
         var files: [String: [String]] = [:]
+        var eloquent = CodeGraphEloquent(root: root)
         return rows.flatMap { row -> [CodeGraphTableReference] in
             let symbol = row.symbol
             guard let start = symbol.line, let end = row.endLine, start <= end,
                   let content = row.content, !content.isEmpty else { return [] }
             if files[symbol.path] == nil {
-                files[symbol.path] = sourceLines(for: symbol.path, root: root)
+                files[symbol.path] = sourceText(for: symbol.path, root: root)?.components(separatedBy: "\n") ?? []
             }
             guard let lines = files[symbol.path], end <= lines.count else { return [] }
             let source = lines[(start - 1)..<end].joined(separator: "\n")
@@ -62,20 +64,24 @@ enum CodeGraphDatabase {
                 ? normalized.hasPrefix(content.dropLast(truncated.count))
                 : normalized == content
             guard matchesIndex else { return [] }
-            return tables(in: source, path: symbol.path).map {
+            var tables = tables(in: source, path: symbol.path)
+            if symbol.path.lowercased().hasSuffix(".php") {
+                tables += eloquent.tables(in: source, path: symbol.path, lines: lines)
+            }
+            var seen: Set<CodeGraphTable> = []
+            return tables.filter { seen.insert($0).inserted }.map {
                 CodeGraphTableReference(symbolID: symbol.id, table: $0)
             }
         }
     }
 
-    private static func sourceLines(for path: String, root: URL) -> [String] {
+    static func sourceText(for path: String, root: URL) -> String? {
         let limit = 4 * 1024 * 1024
         guard let url = CodeGraphIndex.sourceURL(for: path, in: root),
-              let handle = try? FileHandle(forReadingFrom: url) else { return [] }
+              let handle = try? FileHandle(forReadingFrom: url) else { return nil }
         defer { try? handle.close() }
-        guard let data = try? handle.read(upToCount: limit + 1), data.count <= limit,
-              let source = String(data: data, encoding: .utf8) else { return [] }
-        return source.components(separatedBy: "\n")
+        guard let data = try? handle.read(upToCount: limit + 1), data.count <= limit else { return nil }
+        return String(data: data, encoding: .utf8)
     }
 
     static func tables(in source: String, path: String) -> [CodeGraphTable] {
@@ -112,7 +118,7 @@ enum CodeGraphDatabase {
         }
     }
 
-    private static func literalValue(_ literal: String, isPHP: Bool) -> String? {
+    static func literalValue(_ literal: String, isPHP: Bool) -> String? {
         let value = String(literal.dropFirst().dropLast())
         // Require a literal value. SQL bindings such as ? and $1 are allowed.
         let quote = literal.first
@@ -175,7 +181,7 @@ enum CodeGraphDatabase {
         return token.range(of: "^" + identifier + "$", options: .regularExpression) != nil ? token : nil
     }
 
-    private static func capture(_ group: Int, in match: NSTextCheckingResult, source: String) -> String? {
+    static func capture(_ group: Int, in match: NSTextCheckingResult, source: String) -> String? {
         Range(match.range(at: group), in: source).map { String(source[$0]) }
     }
 }
