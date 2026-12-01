@@ -150,9 +150,10 @@ struct CodeGraphWindowView: View {
 
     private var searchPane: some View {
         VStack(alignment: .leading, spacing: 0) {
-            TextField("Search by symbol or path", text: $model.searchTerm)
+            TextField("Search features or code", text: $model.searchTerm)
                 .textFieldStyle(.roundedBorder)
-                .accessibilityLabel("Search by symbol or path")
+                .accessibilityLabel("Search by feature, symbol, or path")
+                .help("Enter a feature description, symbol name, or file path.")
                 .onSubmit {
                     if let first = model.results?.symbols.first {
                         model.focus(first)

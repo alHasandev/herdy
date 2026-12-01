@@ -151,14 +151,7 @@ public actor CodeGraphIndex {
         let term = String(term.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
         let limit = Self.symbolLimit
         guard !term.isEmpty else { return CodeGraphResults([], limit: limit) }
-        let value = try CodeGraphQuery.literal(term.lowercased())
-        let rows = try await query("""
-            MATCH (n)
-            WHERE \(CodeGraphQuery.callable()) AND (lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value))
-            \(CodeGraphQuery.projection)
-            ORDER BY CASE WHEN lower(n.name) = \(value) THEN 0 ELSE 1 END, n.name, n.filePath, n.id
-            LIMIT \(limit + 1)
-            """, in: root)
+        let rows = try await query(CodeGraphQuery.search(term, limit: limit + 1), in: root)
         return CodeGraphResults(rows, limit: limit)
     }
 
@@ -282,6 +275,94 @@ public actor CodeGraphIndex {
 
 enum CodeGraphQuery {
     static let projection = "RETURN {id: n.id, name: n.name, path: n.filePath, kind: labels(n), line: n.startLine} AS symbol"
+
+    private static let ignoredSearchWords: Set<String> = [
+        "cara", "dan", "dengan", "di", "fitur", "untuk", "yang",
+        "and", "feature", "for", "how", "the", "to", "with"
+    ]
+
+    private static let searchAliases: [String: [String]] = [
+        "ai": ["artificial intelligence", "artificialintelligence", "kecerdasan buatan"],
+        "aksi": ["action"],
+        "akun": ["account"],
+        "analisa": ["analis", "analy"],
+        "analisis": ["analis", "analy"],
+        "analysis": ["analis", "analy"],
+        "analyze": ["analis", "analy"],
+        "laporan": ["report"],
+        "masuk": ["login", "signin", "sign_in"],
+        "menganalisis": ["analis", "analy"],
+        "notifikasi": ["notification", "notify"],
+        "pembayaran": ["payment"],
+        "pengaturan": ["setting"],
+        "pengguna": ["user"],
+        "pencarian": ["search"],
+        "persetujuan": ["approv"],
+        "rencana": ["plan"],
+        "unduh": ["download"],
+        "unggah": ["upload"]
+    ]
+
+    static func search(_ term: String, limit: Int) throws -> String {
+        let term = term.lowercased()
+        let value = try literal(term)
+        let directRank = """
+            CASE WHEN lower(n.name) = \(value) THEN 0
+                 WHEN lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value) THEN 1
+                 ELSE 2 END
+            """
+
+        var seen: Set<String> = []
+        let keywords = term.split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { word in
+            (word.count >= 3 || word == "ai") && !ignoredSearchWords.contains(word) && seen.insert(word).inserted
+        }
+        let isPath = term.contains("/") || term.contains("\\")
+        let isFeatureQuery = term.contains(where: \.isWhitespace) || searchAliases[term] != nil
+        guard !isPath, isFeatureQuery, !keywords.isEmpty else {
+            return """
+                MATCH (n)
+                WHERE \(callable()) AND (lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value))
+                \(projection)
+                ORDER BY CASE WHEN lower(n.name) = \(value) THEN 0 ELSE 1 END, n.name, n.filePath, n.id
+                LIMIT \(limit)
+                """
+        }
+
+        // Matching more terms takes priority over where they occur.
+        let scorePerMatch = 100
+        // Recognize a standalone acronym or a camel-case segment such as analyzeAIActionPlan.
+        let aiAcronym = try literal("(^|[^A-Za-z0-9])[Aa][Ii]($|[^A-Za-z0-9])|(AI|Ai)($|[^A-Za-z0-9]|[A-Z][a-z])")
+        let scores = try keywords.prefix(8).map { word in
+            let spellings = (word == "ai" ? [] : [word]) + (searchAliases[word] ?? [])
+            let variants = try spellings.map(literal)
+            func matches(_ field: String, caseSensitive original: String) -> String {
+                var predicates = variants.map { "\(field) CONTAINS \($0)" }
+                if word == "ai" {
+                    predicates.append("regexp_matches(\(original), \(aiAcronym))")
+                }
+                return predicates.joined(separator: " OR ")
+            }
+            return """
+                CASE WHEN \(matches("symbolName", caseSensitive: "n.name")) THEN \(scorePerMatch + 3)
+                     WHEN \(matches("filePath", caseSensitive: "n.filePath")) THEN \(scorePerMatch + 2)
+                     WHEN \(matches("description", caseSensitive: "n.description"))
+                          OR \(matches("content", caseSensitive: "n.content")) THEN \(scorePerMatch + 1)
+                     ELSE 0 END
+                """
+        }
+        let minimumScore = scorePerMatch * min(keywords.count, 2)
+        return """
+            MATCH (n) WHERE \(callable())
+            WITH n, \(directRank) AS directRank,
+                 lower(n.name) AS symbolName, lower(n.filePath) AS filePath,
+                 lower(n.description) AS description, lower(n.content) AS content
+            WITH n, directRank, CASE WHEN directRank < 2 THEN 0 ELSE \(scores.joined(separator: " + ")) END AS featureScore
+            WHERE directRank < 2 OR featureScore >= \(minimumScore)
+            \(projection)
+            ORDER BY directRank, featureScore DESC, n.name, n.filePath, n.id
+            LIMIT \(limit)
+            """
+    }
 
     static func callable(_ node: String = "n") -> String {
         #"labels(\#(node)) IN ["Function", "Method", "Constructor"]"#

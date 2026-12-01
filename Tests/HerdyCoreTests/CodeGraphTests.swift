@@ -83,6 +83,12 @@ final class CodeGraphTests: XCTestCase {
         export function renderWidget() { return widgetText(); }
         function widgetText() { return 'widget'; }
         """, to: nested.appendingPathComponent("widget.js"))
+        try write("""
+        export function analyzeAIActionPlan() { return 1; }
+        export function adjustActionPlan() { return 2; }
+        /** Alur persetujuan pembayaran untuk pengguna. */
+        export function approve() { return 3; }
+        """, to: nested.appendingPathComponent("planning.ts"))
         try write("export function show() { return 1; }", to: nested.appendingPathComponent("a | \"b\".ts"))
 
         let declarations = (0..<55).map { "function overflowPart\($0)() { return \($0); }" }
@@ -130,6 +136,22 @@ final class CodeGraphTests: XCTestCase {
         XCTAssertEqual(jsGraph.callees.symbols.map(\.name), ["widgetText"])
         let quotedFile = try await index.search(#"a | "b".ts"#, in: root)
         XCTAssertEqual(quotedFile.symbols.map(\.name), ["show"])
+
+        let feature = try await index.search("Fitur analisa AI Rencana Aksi", in: root)
+        let featureSymbol = try XCTUnwrap(feature.symbols.first)
+        XCTAssertEqual(featureSymbol.name, "analyzeAIActionPlan")
+        let featureGraph = try await index.calls(for: featureSymbol.id, in: root)
+        XCTAssertEqual(featureGraph.focus, featureSymbol)
+        let englishFeature = try await index.search("analyze action plan", in: root)
+        XCTAssertEqual(englishFeature.symbols.first?.id, featureSymbol.id)
+        let aiFeature = try await index.search("AI rencana aksi", in: root)
+        XCTAssertEqual(aiFeature.symbols.map(\.name), ["analyzeAIActionPlan", "adjustActionPlan"])
+        let documentation = try await index.search("alur persetujuan pembayaran", in: root)
+        XCTAssertEqual(documentation.symbols.first?.name, "approve")
+        let singleKeyword = try await index.search("Fitur alur", in: root)
+        XCTAssertEqual(singleKeyword.symbols.first?.name, "approve")
+        let unknownFeature = try await index.search("Fitur kalibrasi satelit", in: root)
+        XCTAssertTrue(unknownFeature.symbols.isEmpty)
 
         let broadSearch = try await index.search("overflowPart", in: root)
         XCTAssertEqual(broadSearch.symbols.count, 50)
