@@ -19,10 +19,17 @@ public struct CodeGraphResults: Equatable, Sendable {
 }
 
 public struct CodeCallGraph: Equatable, Sendable {
+    public static let diagramTableLimit = 20
+
     public let focus: CodeGraphSymbol
     public let callers: CodeGraphResults
     public let callees: CodeGraphResults
     public let tableReferences: [CodeGraphTableReference]
+
+    public var diagramTables: [CodeGraphTable] {
+        var seen: Set<CodeGraphTable> = []
+        return tableReferences.map(\.table).filter { seen.insert($0).inserted }
+    }
 }
 
 public struct CodeGraphIndexStatus: Equatable, Sendable {

@@ -7,8 +7,11 @@ struct CodeGraphWindowView: View {
     let site: DetectedSite
 
     @StateObject private var model: CodeGraphWindowModel
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.controlActiveState) private var windowState
     @State private var confirmsBuild = false
+    @State private var exportError: String?
+    private let exportFormats: [DiagramExportFormat] = [.png, .jpg, .webp, .markdown]
 
     init(site: DetectedSite, index: CodeGraphIndex) {
         self.site = site
@@ -80,6 +83,14 @@ struct CodeGraphWindowView: View {
             Button("Build Index") { Task { await model.buildIndex() } }
         } message: {
             Text("GitNexus writes index data to \(model.status?.storage.path ?? ".gitnexus/") and updates its local registry. It may add an ignore rule to .git/info/exclude.")
+        }
+        .alert("Couldn’t Export Code Graph", isPresented: Binding(
+            get: { exportError != nil },
+            set: { if !$0 { exportError = nil } }
+        )) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(exportError ?? "")
         }
     }
 
@@ -238,6 +249,17 @@ struct CodeGraphWindowView: View {
                         .controlSize(.small)
                         .accessibilityLabel("Loading Call Graph")
                 }
+                if let graph = model.graph {
+                    Menu {
+                        ForEach(exportFormats) { format in
+                            Button(format.title) { export(graph, as: format) }
+                        }
+                    } label: {
+                        Label("Export", systemImage: "square.and.arrow.up")
+                    }
+                    .fixedSize()
+                    .disabled(model.isLoadingGraph)
+                }
             }
             .padding(8)
             Divider()
@@ -274,6 +296,21 @@ struct CodeGraphWindowView: View {
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+        }
+    }
+
+    private func export(_ graph: CodeCallGraph, as format: DiagramExportFormat) {
+        let panel = NSSavePanel()
+        panel.allowedContentTypes = [format.contentType]
+        panel.nameFieldStringValue = "Code Graph.\(format.rawValue)"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        do {
+            let data = try CodeGraphCanvas.exportData(for: graph, as: format, colorScheme: colorScheme)
+            try data.write(to: url, options: .atomic)
+        } catch {
+            exportError = error.localizedDescription
         }
     }
 

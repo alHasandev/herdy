@@ -10,7 +10,7 @@ extension DatabaseRelationshipDiagram {
 
         for table in tables {
             guard let entity = entities[table.tableName] else { continue }
-            let declaration = "    \(entity)[\(Self.mermaidLabel(table.tableName))]"
+            let declaration = "    \(entity)[\(MermaidLabel.quoted(table.tableName))]"
             guard !table.columns.isEmpty else {
                 lines.append(declaration)
                 continue
@@ -38,7 +38,7 @@ extension DatabaseRelationshipDiagram {
 
                 var attribute = "        \(type) \(name)"
                 if !keys.isEmpty { attribute += " " + keys.joined(separator: ", ") }
-                if !details.isEmpty { attribute += " " + Self.mermaidLabel(details.joined(separator: " · ")) }
+                if !details.isEmpty { attribute += " " + MermaidLabel.quoted(details.joined(separator: " · ")) }
                 lines.append(attribute)
             }
             lines.append("    }")
@@ -59,7 +59,7 @@ extension DatabaseRelationshipDiagram {
                 } else {
                     target = "external_\(externalEntities.count + 1)"
                     externalEntities[key] = target
-                    let label = Self.mermaidLabel(key.joined(separator: "."))
+                    let label = MermaidLabel.quoted(key.joined(separator: "."))
                     lines.append("    \(target)[\(label)]")
                 }
             }
@@ -75,7 +75,7 @@ extension DatabaseRelationshipDiagram {
             let connector = identifying ? "--" : ".."
             let pairs = relationship.columns.map { "\($0.source) → \($0.target)" }.joined(separator: ", ")
             let name = relationship.kind == .inferred ? "Inferred: \(relationship.name)" : relationship.name
-            let label = Self.mermaidLabel(pairs.isEmpty ? name : "\(name) (\(pairs))")
+            let label = MermaidLabel.quoted(pairs.isEmpty ? name : "\(name) (\(pairs))")
             lines.append("    \(target) \(targetCardinality)\(connector)\(sourceCardinality) \(source) : \(label)")
         }
 
@@ -86,24 +86,5 @@ extension DatabaseRelationshipDiagram {
     private static func mermaidAttribute(_ value: String) -> Bool {
         value.range(of: #"\A[A-Za-z_][A-Za-z0-9_\-\[\]().,]*\z"#, options: .regularExpression) != nil
             && value.range(of: #"\b(PK|FK|UK)\b"#, options: [.regularExpression, .caseInsensitive]) == nil
-    }
-
-    private static func mermaidLabel(_ value: String) -> String {
-        let escaped = value.unicodeScalars.map { scalar -> String in
-            if CharacterSet.controlCharacters.contains(scalar) || CharacterSet.newlines.contains(scalar) {
-                return " "
-            }
-            if "\"\\%`<>&#".unicodeScalars.contains(scalar) {
-                return "#\(scalar.value);"
-            }
-            return String(scalar)
-        }.joined()
-        // Mermaid can recognize a direction directive inside a quoted label.
-        let label = escaped.replacingOccurrences(
-            of: #"(direction)\s+(TB|BT|RL|LR)"#,
-            with: "$1#32;$2",
-            options: [.regularExpression, .caseInsensitive]
-        )
-        return "\"\(label.isEmpty ? " " : label)\""
     }
 }

@@ -3,6 +3,40 @@ import XCTest
 @testable import HerdyCore
 
 final class CodeGraphTests: XCTestCase {
+    func testExportsMermaidWithTableReferencesAndRecursiveCalls() {
+        let focus = CodeGraphSymbol(id: "focus", name: "save\"", path: "src/a.php", kind: "Method", line: 42)
+        let neighbor = CodeGraphSymbol(id: "neighbor", name: "save", path: "src/b.php", kind: "Method", line: nil)
+        let reporting = CodeGraphTable(name: "public.orders", connection: "reporting")
+        let primary = CodeGraphTable(name: "public.orders", connection: nil)
+        let graph = CodeCallGraph(
+            focus: focus,
+            callers: CodeGraphResults([neighbor, focus], limit: 2),
+            callees: CodeGraphResults([neighbor, focus], limit: 2),
+            tableReferences: [
+                CodeGraphTableReference(symbolID: focus.id, table: reporting),
+                CodeGraphTableReference(symbolID: neighbor.id, table: reporting),
+                CodeGraphTableReference(symbolID: neighbor.id, table: primary)
+            ]
+        )
+
+        XCTAssertEqual(graph.mermaidMarkdown(), """
+        ```mermaid
+        flowchart LR
+            symbol_1["save · src/b.php"]
+            symbol_2["save#34; · src/a.php:42"]:::focus
+            classDef focus stroke-width:3px
+            table_1[("public.orders · Connection: reporting")]
+            table_2[("public.orders")]
+            symbol_1 --> symbol_2
+            symbol_2 --> symbol_2
+            symbol_2 --> symbol_1
+            symbol_2 -.-> table_1
+            symbol_1 -.-> table_1
+            symbol_1 -.-> table_2
+        ```
+        """ + "\n")
+    }
+
     func testDecodesGitNexusRowsWithPipesAndOneBasedLines() throws {
         let markdown = """
         | symbol |

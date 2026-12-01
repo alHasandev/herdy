@@ -21,29 +21,9 @@ struct CodeGraphCanvas: View {
 
             ZStack(alignment: .topLeading) {
                 Color(nsColor: .underPageBackgroundColor)
-                ZStack(alignment: .topLeading) {
-                    Canvas { context, _ in
-                        for edge in layout.edges {
-                            drawArrow(edge, in: context)
-                        }
-                        if layout.isRecursive {
-                            drawRecursion(above: layout.center, in: context)
-                        }
-                    }
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-                    ForEach(layout.cards) { card in
-                        node(card)
-                            .position(card.position)
-                    }
-                    ForEach(layout.tables) { card in
-                        tableNode(card)
-                            .position(card.position)
-                    }
-                }
-                .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
-                .scaleEffect(current.scale, anchor: .topLeading)
-                .offset(x: current.offset.x + drag.width, y: current.offset.y + drag.height)
+                diagram(layout)
+                    .scaleEffect(current.scale, anchor: .topLeading)
+                    .offset(x: current.offset.x + drag.width, y: current.offset.y + drag.height)
             }
             .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             .clipped()
@@ -76,7 +56,8 @@ struct CodeGraphCanvas: View {
                         Text("· Recursive call")
                     }
                     if !layout.tables.isEmpty {
-                        Label(layout.tablesAreTruncated ? "First 20 tables" : "Detected tables", systemImage: "tablecells")
+                        Label(layout.tablesAreTruncated
+                              ? "First \(CodeCallGraph.diagramTableLimit) tables" : "Detected tables", systemImage: "tablecells")
                     }
                 }
                 .font(.caption)
@@ -90,6 +71,51 @@ struct CodeGraphCanvas: View {
                 controls(base: base, current: current, fitted: fitted, size: geometry.size)
             }
         }
+    }
+
+    @MainActor
+    static func exportData(for graph: CodeCallGraph, as format: DiagramExportFormat, colorScheme: ColorScheme) throws -> Data {
+        if format == .markdown {
+            return Data(graph.mermaidMarkdown().utf8)
+        }
+        let layout = CallLayout(graph)
+        let canvas = CodeGraphCanvas(graph: graph, selection: .constant(graph.focus), focus: { _ in })
+        let margin: CGFloat = 16
+        let titleHeight: CGFloat = 32
+        let size = CGSize(width: layout.size.width + margin * 2, height: layout.size.height + titleHeight + margin * 2)
+        let content = VStack(alignment: .leading, spacing: 0) {
+            Text(graph.focus.name)
+                .font(.headline)
+                .lineLimit(1)
+                .frame(width: layout.size.width, height: titleHeight, alignment: .topLeading)
+            canvas.diagram(layout)
+        }
+        .padding(margin)
+        .background(Color(nsColor: .underPageBackgroundColor))
+        .environment(\.colorScheme, colorScheme)
+        return try DiagramExport.render(content, as: format, size: size)
+    }
+
+    private func diagram(_ layout: CallLayout) -> some View {
+        ZStack(alignment: .topLeading) {
+            Canvas { context, _ in
+                for edge in layout.edges {
+                    drawArrow(edge, in: context)
+                }
+                if layout.isRecursive {
+                    drawRecursion(above: layout.center, in: context)
+                }
+            }
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+            ForEach(layout.cards) { card in
+                node(card).position(card.position)
+            }
+            ForEach(layout.tables) { card in
+                tableNode(card).position(card.position)
+            }
+        }
+        .frame(width: layout.size.width, height: layout.size.height, alignment: .topLeading)
     }
 
     private func tableNode(_ card: CallLayout.TableCard) -> some View {
@@ -281,9 +307,8 @@ private struct CallLayout {
         let isRecursive = callers.count != graph.callers.symbols.count || callees.count != graph.callees.symbols.count
         let rowSpacing: CGFloat = 54
         let callWidth: CGFloat = 750
-        var seen: Set<CodeGraphTable> = []
-        let tableNames = graph.tableReferences.map(\.table).filter { seen.insert($0).inserted }
-        let visibleTables = tableNames.prefix(20)
+        let tables = graph.diagramTables
+        let visibleTables = tables.prefix(CodeCallGraph.diagramTableLimit)
         let references = Dictionary(grouping: graph.tableReferences, by: \.table)
         let height = max(144, CGFloat(max(callers.count, callees.count, visibleTables.count)) * rowSpacing)
         let center = CGPoint(x: callWidth / 2, y: height / 2 + (isRecursive ? 8 : 0))
@@ -333,6 +358,6 @@ private struct CallLayout {
         self.cards = left + [focus] + right
         self.edges = left.map { edge($0.position, center) } + right.map { edge(center, $0.position) } + tableEdges
         self.tables = tableCards
-        self.tablesAreTruncated = tableNames.count > visibleTables.count
+        self.tablesAreTruncated = tables.count > visibleTables.count
     }
 }
