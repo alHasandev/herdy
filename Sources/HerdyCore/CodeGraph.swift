@@ -22,6 +22,7 @@ public struct CodeCallGraph: Equatable, Sendable {
     public let focus: CodeGraphSymbol
     public let callers: CodeGraphResults
     public let callees: CodeGraphResults
+    public let tableReferences: [CodeGraphTableReference]
 }
 
 public struct CodeGraphIndexStatus: Equatable, Sendable {
@@ -140,7 +141,7 @@ public actor CodeGraphIndex {
             OPTIONAL MATCH (n)-[r:CodeRelation]->(callee)
             WHERE r.type = "CALLS" AND \(CodeGraphQuery.callable("callee"))
             WITH n, count(callee) AS outgoing
-            \(CodeGraphQuery.projection)
+            \(CodeGraphQuery.projection())
             ORDER BY CASE WHEN outgoing > 0 THEN 0 ELSE 1 END, n.name, n.filePath, n.id
             LIMIT \(limit + 1)
             """, in: root)
@@ -158,14 +159,24 @@ public actor CodeGraphIndex {
     public func calls(for id: String, in root: URL) async throws -> CodeCallGraph {
         let value = try CodeGraphQuery.literal(id)
         let limit = 20
-        async let focus = query("""
+        async let focus = indexedQuery("""
             MATCH (n) WHERE n.id = \(value) AND \(CodeGraphQuery.callable())
-            \(CodeGraphQuery.projection) LIMIT 1
+            \(CodeGraphQuery.projection(includeContent: true)) LIMIT 1
             """, in: root)
         async let callers = neighbors(pattern: "(n)-[r:CodeRelation]->(focus)", focus: value, limit: limit, in: root)
-        async let callees = neighbors(pattern: "(focus)-[r:CodeRelation]->(n)", focus: value, limit: limit, in: root)
-        guard let symbol = try await focus.first else { throw CodeGraphError.symbolNotFound }
-        return try await CodeCallGraph(focus: symbol, callers: callers, callees: callees)
+        async let callees = neighbors(
+            pattern: "(focus)-[r:CodeRelation]->(n)", focus: value, limit: limit, includeContent: true, in: root
+        )
+        guard let indexedFocus = try await focus.first else { throw CodeGraphError.symbolNotFound }
+        let (incoming, outgoing) = try await (callers, callees)
+        let visibleCallees = outgoing.prefix(limit).filter { $0.symbol.id != id }
+        let references = CodeGraphDatabase.references(in: [indexedFocus] + visibleCallees, root: root)
+        return CodeCallGraph(
+            focus: indexedFocus.symbol,
+            callers: CodeGraphResults(incoming.map(\.symbol), limit: limit),
+            callees: CodeGraphResults(outgoing.map(\.symbol), limit: limit),
+            tableReferences: references
+        )
     }
 
     public nonisolated static func sourceURL(for relativePath: String, in root: URL) -> URL? {
@@ -180,23 +191,28 @@ public actor CodeGraphIndex {
         return source
     }
 
-    private func neighbors(pattern: String, focus: String, limit: Int, in root: URL) async throws -> CodeGraphResults {
-        let rows = try await query("""
+    private func neighbors(
+        pattern: String, focus: String, limit: Int, includeContent: Bool = false, in root: URL
+    ) async throws -> [CodeGraphQuery.IndexedSymbol] {
+        try await indexedQuery("""
             MATCH \(pattern)
             WHERE focus.id = \(focus) AND r.type = "CALLS" AND \(CodeGraphQuery.callable())
             WITH DISTINCT n
-            \(CodeGraphQuery.projection)
+            \(CodeGraphQuery.projection(includeContent: includeContent))
             ORDER BY n.name, n.filePath, n.id LIMIT \(limit + 1)
             """, in: root)
-        return CodeGraphResults(rows, limit: limit)
     }
 
     private func query(_ statement: String, in root: URL) async throws -> [CodeGraphSymbol] {
+        try await indexedQuery(statement, in: root).map(\.symbol)
+    }
+
+    private func indexedQuery(_ statement: String, in root: URL) async throws -> [CodeGraphQuery.IndexedSymbol] {
         try await waitForRefresh(in: root)
         try Task.checkCancellation()
         let output = try await runGitNexus(["cypher", "--repo", root.path, statement], timeout: 30)
         try Task.checkCancellation()
-        return try CodeGraphQuery.decode(output)
+        return try CodeGraphQuery.decodeRows(output)
     }
 
     private func waitForRefresh(in root: URL) async throws {
@@ -274,7 +290,16 @@ public actor CodeGraphIndex {
 }
 
 enum CodeGraphQuery {
-    static let projection = "RETURN {id: n.id, name: n.name, path: n.filePath, kind: labels(n), line: n.startLine} AS symbol"
+    struct IndexedSymbol {
+        let symbol: CodeGraphSymbol
+        let content: String?
+        let endLine: Int?
+    }
+
+    static func projection(includeContent: Bool = false) -> String {
+        let content = includeContent ? ", content: n.content, endLine: n.endLine" : ""
+        return "RETURN {id: n.id, name: n.name, path: n.filePath, kind: labels(n), line: n.startLine\(content)} AS symbol"
+    }
 
     private static let ignoredSearchWords: Set<String> = [
         "cara", "dan", "dengan", "di", "fitur", "untuk", "yang",
@@ -322,7 +347,7 @@ enum CodeGraphQuery {
             return """
                 MATCH (n)
                 WHERE \(callable()) AND (lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value))
-                \(projection)
+                \(projection())
                 ORDER BY CASE WHEN lower(n.name) = \(value) THEN 0 ELSE 1 END, n.name, n.filePath, n.id
                 LIMIT \(limit)
                 """
@@ -358,7 +383,7 @@ enum CodeGraphQuery {
                  lower(n.description) AS description, lower(n.content) AS content
             WITH n, directRank, CASE WHEN directRank < 2 THEN 0 ELSE \(scores.joined(separator: " + ")) END AS featureScore
             WHERE directRank < 2 OR featureScore >= \(minimumScore)
-            \(projection)
+            \(projection())
             ORDER BY directRank, featureScore DESC, n.name, n.filePath, n.id
             LIMIT \(limit)
             """
@@ -375,7 +400,7 @@ enum CodeGraphQuery {
         return String(decoding: try encoder.encode(value), as: UTF8.self)
     }
 
-    static func decode(_ data: Data) throws -> [CodeGraphSymbol] {
+    static func decodeRows(_ data: Data) throws -> [IndexedSymbol] {
         struct Table: Decodable {
             let markdown: String
             let row_count: Int
@@ -386,6 +411,8 @@ enum CodeGraphQuery {
             let path: String
             let kind: String
             let line: Int?
+            let content: String?
+            let endLine: Int?
         }
 
         let decoder = JSONDecoder()
@@ -402,9 +429,13 @@ enum CodeGraphQuery {
                   let row = try? decoder.decode(Row.self, from: Data(line.dropFirst(2).dropLast(2).utf8)) else {
                 throw CodeGraphError.invalidResponse
             }
-            return CodeGraphSymbol(
-                id: row.id, name: row.name, path: row.path, kind: row.kind,
-                line: row.line.flatMap { (0..<Int.max).contains($0) ? $0 + 1 : nil }
+            return IndexedSymbol(
+                symbol: CodeGraphSymbol(
+                    id: row.id, name: row.name, path: row.path, kind: row.kind,
+                    line: row.line.flatMap { (0..<Int.max).contains($0) ? $0 + 1 : nil }
+                ),
+                content: row.content,
+                endLine: row.endLine.flatMap { (0..<Int.max).contains($0) ? $0 + 1 : nil }
             )
         }
     }

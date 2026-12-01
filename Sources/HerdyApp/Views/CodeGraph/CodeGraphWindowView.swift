@@ -258,7 +258,7 @@ struct CodeGraphWindowView: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(8)
-                } else if graph.callers.symbols.isEmpty && graph.callees.symbols.isEmpty {
+                } else if graph.callers.symbols.isEmpty && graph.callees.symbols.isEmpty && graph.tableReferences.isEmpty {
                     Text("No direct calls detected.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -278,6 +278,12 @@ struct CodeGraphWindowView: View {
     }
 
     private var inspector: some View {
+        ScrollView {
+            symbolDetails
+        }
+    }
+
+    private var symbolDetails: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Symbol Details").font(.headline)
             if let symbol = model.selected, let root = model.root {
@@ -309,8 +315,25 @@ struct CodeGraphWindowView: View {
                 if model.graph?.focus.id != symbol.id {
                     Button("Focus Symbol") { model.focus(symbol) }
                 }
+                if let graph = model.graph {
+                    let tables = graph.tableReferences.filter { $0.symbolID == symbol.id }.map(\.table)
+                    if !tables.isEmpty {
+                        Divider()
+                        Text("Detected Database Tables").font(.headline)
+                        ForEach(tables) { table in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Label(table.name, systemImage: "tablecells")
+                                    .textSelection(.enabled)
+                                if let connection = table.connection {
+                                    Text("Connection · \(connection)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
             }
-            Spacer()
         }
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .padding(12)

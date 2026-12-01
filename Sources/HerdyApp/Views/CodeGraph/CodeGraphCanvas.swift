@@ -24,7 +24,7 @@ struct CodeGraphCanvas: View {
                 ZStack(alignment: .topLeading) {
                     Canvas { context, _ in
                         for edge in layout.edges {
-                            drawArrow(from: edge.from, to: edge.to, in: context)
+                            drawArrow(edge, in: context)
                         }
                         if layout.isRecursive {
                             drawRecursion(above: layout.center, in: context)
@@ -34,6 +34,10 @@ struct CodeGraphCanvas: View {
                     .accessibilityHidden(true)
                     ForEach(layout.cards) { card in
                         node(card)
+                            .position(card.position)
+                    }
+                    ForEach(layout.tables) { card in
+                        tableNode(card)
                             .position(card.position)
                     }
                 }
@@ -71,6 +75,9 @@ struct CodeGraphCanvas: View {
                     if layout.isRecursive {
                         Text("· Recursive call")
                     }
+                    if !layout.tables.isEmpty {
+                        Label(layout.tablesAreTruncated ? "First 20 tables" : "Detected tables", systemImage: "tablecells")
+                    }
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
@@ -83,6 +90,27 @@ struct CodeGraphCanvas: View {
                 controls(base: base, current: current, fitted: fitted, size: geometry.size)
             }
         }
+    }
+
+    private func tableNode(_ card: CallLayout.TableCard) -> some View {
+        let table = card.table
+        let sources = card.sources.map(\.name).joined(separator: ", ")
+        return VStack(alignment: .leading, spacing: 3) {
+            Label(table.name, systemImage: "tablecells")
+                .font(.callout.weight(.semibold))
+                .lineLimit(1)
+            Text(table.connection.map { "Connection · \($0)" } ?? "Database Table")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .frame(width: CallLayout.cardWidth, height: CallLayout.cardHeight, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+        .overlay { RoundedRectangle(cornerRadius: 7).strokeBorder(Color.accentColor.opacity(0.6)) }
+        .accessibilityElement(children: .combine)
+        .accessibilityHint("Referenced by \(sources)")
+        .help([table.name, table.connection, sources].compactMap { $0 }.joined(separator: " · "))
     }
 
     private func node(_ card: CallLayout.Card) -> some View {
@@ -166,15 +194,30 @@ struct CodeGraphCanvas: View {
         )
     }
 
-    private func drawArrow(from start: CGPoint, to end: CGPoint, in context: GraphicsContext) {
-        let midpoint = (start.x + end.x) / 2
+    private func drawArrow(_ edge: CallLayout.Edge, in context: GraphicsContext) {
+        let start = edge.from
+        let end = edge.to
         var path = Path()
         path.move(to: start)
-        path.addCurve(to: end, control1: CGPoint(x: midpoint, y: start.y), control2: CGPoint(x: midpoint, y: end.y))
+        if let gutter = edge.gutter {
+            let entry = CGPoint(x: start.x + 18, y: gutter)
+            let exit = CGPoint(x: end.x - 24, y: gutter)
+            path.addCurve(to: entry, control1: CGPoint(x: entry.x, y: start.y), control2: CGPoint(x: start.x, y: gutter))
+            path.addLine(to: exit)
+            path.addCurve(to: end, control1: CGPoint(x: end.x, y: gutter), control2: CGPoint(x: exit.x, y: end.y))
+        } else {
+            let midpoint = (start.x + end.x) / 2
+            path.addCurve(to: end, control1: CGPoint(x: midpoint, y: start.y), control2: CGPoint(x: midpoint, y: end.y))
+        }
+        let color = edge.isTableReference ? Color.accentColor : .secondary
+        context.stroke(path, with: .color(color), style: StrokeStyle(
+            lineWidth: 1.4, lineCap: .round, lineJoin: .round, dash: edge.isTableReference ? [4, 3] : []
+        ))
+        path = Path()
         path.move(to: CGPoint(x: end.x - 8, y: end.y - 4))
         path.addLine(to: end)
         path.addLine(to: CGPoint(x: end.x - 8, y: end.y + 4))
-        context.stroke(path, with: .color(.secondary), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+        context.stroke(path, with: .color(color), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
     }
 
     private func drawRecursion(above center: CGPoint, in context: GraphicsContext) {
@@ -211,6 +254,15 @@ private struct CallLayout {
     struct Edge {
         let from: CGPoint
         let to: CGPoint
+        var isTableReference = false
+        var gutter: CGFloat?
+    }
+
+    struct TableCard: Identifiable {
+        let table: CodeGraphTable
+        let sources: [CodeGraphSymbol]
+        let position: CGPoint
+        var id: CodeGraphTable { table }
     }
 
     static let cardWidth: CGFloat = 194
@@ -220,15 +272,21 @@ private struct CallLayout {
     let isRecursive: Bool
     let cards: [Card]
     let edges: [Edge]
+    let tables: [TableCard]
+    let tablesAreTruncated: Bool
 
     init(_ graph: CodeCallGraph) {
         let callers = graph.callers.symbols.filter { $0.id != graph.focus.id }
         let callees = graph.callees.symbols.filter { $0.id != graph.focus.id }
         let isRecursive = callers.count != graph.callers.symbols.count || callees.count != graph.callees.symbols.count
         let rowSpacing: CGFloat = 54
-        let width: CGFloat = 750
-        let height = max(144, CGFloat(max(callers.count, callees.count)) * rowSpacing)
-        let center = CGPoint(x: width / 2, y: height / 2 + (isRecursive ? 8 : 0))
+        let callWidth: CGFloat = 750
+        var seen: Set<CodeGraphTable> = []
+        let tableNames = graph.tableReferences.map(\.table).filter { seen.insert($0).inserted }
+        let visibleTables = tableNames.prefix(20)
+        let references = Dictionary(grouping: graph.tableReferences, by: \.table)
+        let height = max(144, CGFloat(max(callers.count, callees.count, visibleTables.count)) * rowSpacing)
+        let center = CGPoint(x: callWidth / 2, y: height / 2 + (isRecursive ? 8 : 0))
 
         func lane(_ symbols: [CodeGraphSymbol], at x: CGFloat, role: Role) -> [Card] {
             let top = height / 2 - CGFloat(symbols.count - 1) * rowSpacing / 2
@@ -245,11 +303,36 @@ private struct CallLayout {
         }
 
         let left = lane(callers, at: 104, role: .caller)
-        let right = lane(callees, at: width - 104, role: .callee)
-        self.size = CGSize(width: width, height: height)
+        let right = lane(callees, at: callWidth - 104, role: .callee)
+        let focus = Card(symbol: graph.focus, role: .focus, position: center)
+        let sources = Dictionary(uniqueKeysWithValues: ([focus] + right).map { ($0.symbol.id, $0) })
+        let tableTop = height / 2 - CGFloat(visibleTables.count - 1) * rowSpacing / 2
+        let tableCards = visibleTables.enumerated().map { offset, table in
+            TableCard(
+                table: table,
+                sources: (references[table] ?? []).compactMap { sources[$0.symbolID]?.symbol },
+                position: CGPoint(x: callWidth + 145, y: tableTop + CGFloat(offset) * rowSpacing)
+            )
+        }
+        let needsGutter = !right.isEmpty && tableCards.contains { $0.sources.contains(graph.focus) }
+        let tableEdges = tableCards.flatMap { table in
+            table.sources.compactMap { symbol -> Edge? in
+                guard let source = sources[symbol.id] else { return nil }
+                var connection = edge(source.position, table.position)
+                connection.isTableReference = true
+                if source.role == .focus && needsGutter {
+                    connection.gutter = height + 8
+                }
+                return connection
+            }
+        }
+        self.size = CGSize(width: tableCards.isEmpty ? callWidth : callWidth + 249,
+                           height: needsGutter ? height + 22 : height)
         self.center = center
         self.isRecursive = isRecursive
-        self.cards = left + [Card(symbol: graph.focus, role: .focus, position: center)] + right
-        self.edges = left.map { edge($0.position, center) } + right.map { edge(center, $0.position) }
+        self.cards = left + [focus] + right
+        self.edges = left.map { edge($0.position, center) } + right.map { edge(center, $0.position) } + tableEdges
+        self.tables = tableCards
+        self.tablesAreTruncated = tableNames.count > visibleTables.count
     }
 }

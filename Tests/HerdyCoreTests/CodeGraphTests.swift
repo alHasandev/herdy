@@ -11,7 +11,7 @@ final class CodeGraphTests: XCTestCase {
         | {"id":"Method:b","name":"render","path":"src/other.php","kind":"Method","line":null} |
         """
         let payload = try JSONSerialization.data(withJSONObject: ["markdown": markdown, "row_count": 2])
-        let rows = try CodeGraphQuery.decode(payload)
+        let rows = try CodeGraphQuery.decodeRows(payload).map(\.symbol)
 
         XCTAssertEqual(rows.map(\.id), ["Function:a", "Method:b"])
         XCTAssertEqual(rows.first?.path, "src/a | b.ts")
@@ -22,10 +22,10 @@ final class CodeGraphTests: XCTestCase {
         XCTAssertEqual(limited.symbols.map(\.id), ["Function:a"])
         XCTAssertTrue(limited.isTruncated)
         XCTAssertFalse(CodeGraphResults(rows, limit: 2).isTruncated)
-        XCTAssertEqual(try CodeGraphQuery.decode(Data("[]".utf8)), [])
-        XCTAssertThrowsError(try CodeGraphQuery.decode(Data(#"{"error":"database unavailable"}"#.utf8)))
+        XCTAssertTrue(try CodeGraphQuery.decodeRows(Data("[]".utf8)).isEmpty)
+        XCTAssertThrowsError(try CodeGraphQuery.decodeRows(Data(#"{"error":"database unavailable"}"#.utf8)))
         let malformed = try JSONSerialization.data(withJSONObject: ["markdown": markdown, "row_count": 3])
-        XCTAssertThrowsError(try CodeGraphQuery.decode(malformed))
+        XCTAssertThrowsError(try CodeGraphQuery.decodeRows(malformed))
     }
 
     func testSourceFileMustRemainInsideTheWorktree() throws {
@@ -43,6 +43,41 @@ final class CodeGraphTests: XCTestCase {
         XCTAssertNil(CodeGraphIndex.sourceURL(for: other.path, in: root))
         XCTAssertNil(CodeGraphIndex.sourceURL(for: "../project-other/file.ts", in: root))
         XCTAssertNil(CodeGraphIndex.sourceURL(for: "escape.ts", in: root))
+    }
+
+    func testDetectsLiteralTablesAndSkipsDynamicOrCommentedReferences() {
+        let source = #"""
+        // DB::table('commented_out')->get();
+        /* DB::table('also_commented')->get(); */
+        $example = "DB::table('documentation')->get()";
+        DB::table('orders as o')->get();
+        DB::table('orders')->count();
+        DB::connection('reporting')->table('orders')->get();
+        DB::table($dynamic)->get();
+        DB::table('orders_' . $month)->get();
+        DB::connection($connection)->table('unknown_connection')->get();
+        DB::select("SELECT EXTRACT(YEAR FROM created_at), 'FROM not_a_table'
+            FROM public.orders JOIN `customers` ON customers.id = orders.customer_id");
+        DB::select("SELECT * FROM $tenant.orders");
+        DB::statement('INSERT INTO audit.events (name) VALUES (?)', [$name]);
+        DB::statement('UPDATE audit.events SET name = ?', [$name]);
+        DB::delete('DELETE FROM audit.events WHERE name = ?', [$name]);
+        """#
+        let tables = CodeGraphDatabase.tables(in: source, path: "app/Queries.php")
+        XCTAssertEqual(tables, [
+            CodeGraphTable(name: "orders", connection: nil),
+            CodeGraphTable(name: "orders", connection: "reporting"),
+            CodeGraphTable(name: "public.orders", connection: nil),
+            CodeGraphTable(name: "customers", connection: nil),
+            CodeGraphTable(name: "audit.events", connection: nil)
+        ])
+
+        let script = #"""
+        const activity = await supabase.from('activity').select('*');
+        const all = await pool.query("SELECT * FROM \"reporting\".\"daily\" WHERE day = $1", [day]);
+        const dynamic = await pool.query(`SELECT * FROM ${schema}.daily`);
+        """#
+        XCTAssertEqual(CodeGraphDatabase.tables(in: script, path: "queries.ts").map(\.name), ["activity", "reporting.daily"])
     }
 
     func testGitNexusCallGraphAcrossStacksAndCheckouts() async throws {
@@ -64,14 +99,23 @@ final class CodeGraphTests: XCTestCase {
         namespace App\Http\Controllers;
         use App\Services\InvoiceService;
         class InvoiceController {
-            public function show() { return InvoiceService::formatInvoice(); }
+            public function show() {
+                // A comment before the first access.
+                \DB::table('invoices')->first();
+                return InvoiceService::formatInvoice();
+            }
         }
         """#, to: root.appendingPathComponent("app/Http/Controllers/InvoiceController.php"))
         try write(#"""
         <?php
         namespace App\Services;
         class InvoiceService {
-            public static function formatInvoice() { return "invoice"; }
+            public static function formatInvoice() {
+                return \DB::connection('reporting')->select('SELECT * FROM sales.line_items');
+            }
+            public static function unrelated() {
+                return \DB::table('unrelated')->get();
+            }
         }
         """#, to: root.appendingPathComponent("app/Services/InvoiceService.php"))
         try write("export function quotedTotal() { return 42; }", to: root.appendingPathComponent("packages/shared/calc.ts"))
@@ -126,6 +170,13 @@ final class CodeGraphTests: XCTestCase {
         let controllerGraph = try await index.calls(for: controller.id, in: root)
         XCTAssertEqual(controllerGraph.callers.symbols.map(\.name), [])
         XCTAssertEqual(controllerGraph.callees.symbols.map(\.name), ["formatInvoice"])
+        XCTAssertEqual(controllerGraph.tableReferences, [
+            CodeGraphTableReference(symbolID: controller.id, table: CodeGraphTable(name: "invoices", connection: nil)),
+            CodeGraphTableReference(
+                symbolID: try XCTUnwrap(controllerGraph.callees.symbols.first?.id),
+                table: CodeGraphTable(name: "sales.line_items", connection: "reporting")
+            )
+        ])
 
         let typeScript = try await index.search("shared/calc", in: root)
         let crossPackageGraph = try await index.calls(for: XCTUnwrap(typeScript.symbols.first).id, in: root)
