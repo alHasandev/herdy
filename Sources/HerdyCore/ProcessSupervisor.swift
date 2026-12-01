@@ -10,7 +10,26 @@ public final class ProcessSupervisor {
         let record: SiteProcessRegistry.Record
     }
 
+    private struct Listener: Equatable {
+        let pid: Int32
+        let startedSeconds: UInt64
+        let startedMicroseconds: UInt64
+    }
+
+    private struct AttachedSite {
+        let projectPath: String
+        let listeners: [Int: Listener]
+        let lease: FileHandle
+        let record: SiteProcessRegistry.Record
+    }
+
+    private struct WorkspaceManifest: Decodable {
+        let workspaces: [String]
+    }
+
     private var managed: [String: ManagedProcess] = [:]
+    private var attached: [String: AttachedSite] = [:]
+    private var nextAttachmentCheck = DispatchTime.now()
     private var observedStates: [String: ProcessState] = [:]
     private let registry: SiteProcessRegistry
     private let lock = NSLock()
@@ -79,20 +98,28 @@ public final class ProcessSupervisor {
         }
 
         if site.runtime.usesReverseProxy {
-            var portError: String?
+            var portFailure: (String, ProcessState)?
             if let apiPort = site.apiPort, apiPort == site.port {
-                portError = "Web and API ports must be different. Both are set to \(apiPort)."
+                let message = "Web and API ports must be different. Both are set to \(apiPort)."
+                portFailure = (message, .failed(message))
             } else {
-                for port in [site.port, site.apiPort].compactMap({ $0 }) where (1...65535).contains(port) {
-                    guard let conflict = Diagnostics.checkPortConflict(port: port, ipv4Address: "127.0.0.1") else { continue }
+                let ports = upstreamPorts(for: site)
+                let conflictsByPort = upstreamConflicts(ports)
+                if let conflict = ports.compactMap({ conflictsByPort[$0]?.first }).first {
                     let owner = conflict.pid.map { "\(conflict.processName) (PID \($0))" } ?? conflict.processName
-                    portError = "127.0.0.1:\(port) is already in use by \(owner). "
-                        + "Stop that process before starting this site. For an older Herdy CLI session, press Ctrl+C in its terminal."
-                    break
+                    let reason = "127.0.0.1:\(conflict.port) is already in use by \(owner)."
+                    if attachmentPorts(for: site) != nil,
+                       projectListeners(conflictsByPort, projectPath: canonicalPath(site.path)) != nil {
+                        let message = "\(reason) This project's dev server is already running."
+                        portFailure = (message, .attachablePortConflict(message))
+                    } else {
+                        let message = "\(reason) Stop that process before starting this site. For an older Herdy CLI session, press Ctrl+C in its terminal."
+                        portFailure = (message, .failed(message))
+                    }
                 }
             }
-            if let message = portError {
-                try finish(record, lease: lease, state: .failed(message))
+            if let (message, state) = portFailure {
+                try finish(record, lease: lease, state: state)
                 onLog?(LogEntry(source: site.id, stream: .system, message: message))
                 throw NSError(domain: "HerdySupervisor", code: 3, userInfo: [NSLocalizedDescriptionKey: message])
             }
@@ -181,16 +208,41 @@ public final class ProcessSupervisor {
         return true
     }
 
+    public func attach(site: DetectedSite) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let projectPath = canonicalPath(site.path)
+        guard let ports = attachmentPorts(for: site), let port = site.port else {
+            throw attachmentError()
+        }
+        guard let listeners = projectListeners(upstreamConflicts(ports), projectPath: projectPath),
+              let upstream = listeners[port] else { throw attachmentError() }
+        try registry.withLock {
+            guard let lease = try registry.claim(site.id) else {
+                throw NSError(domain: "HerdySupervisor", code: 5, userInfo: [
+                    NSLocalizedDescriptionKey: "This site is already tracked by Herdy."
+                ])
+            }
+            let record = SiteProcessRegistry.Record(
+                siteID: site.id, generation: UUID(), state: .runningExternally(pid: upstream.pid)
+            )
+            try registry.write(record)
+            attached[site.id] = AttachedSite(projectPath: projectPath, listeners: listeners, lease: lease, record: record)
+        }
+        let pids = Set(listeners.values.map(\.pid)).sorted().map(String.init).joined(separator: ", ")
+        onLog?(LogEntry(source: site.id, stream: .system, message: "Attached to external dev server (PID: \(pids))"))
+    }
+
     public func stop(siteId: String) throws {
         if try stopIfOwned(siteId) { return }
         let generation = try registry.withLock { () -> UUID? in
             guard var record = try registry.read(siteId) else { return nil }
             switch try registry.state(for: record) {
-            case .starting, .running:
+            case .starting, .running, .runningExternally:
                 record.stopRequested = true
                 try registry.write(record)
                 return record.generation
-            case .failed:
+            case .failed, .attachablePortConflict:
                 record.state = .stopped
                 try registry.write(record)
             case .stopped:
@@ -218,6 +270,10 @@ public final class ProcessSupervisor {
     public func stopIfOwned(_ siteId: String) throws -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        if attached[siteId] != nil {
+            try detach(siteId)
+            return true
+        }
         guard managed[siteId] != nil else { return false }
         try stopOwned(siteId)
         return true
@@ -229,6 +285,80 @@ public final class ProcessSupervisor {
         for siteID in Array(managed.keys) {
             try? stopOwned(siteID)
         }
+        for siteID in Array(attached.keys) {
+            try? detach(siteID)
+        }
+    }
+
+    private func upstreamPorts(for site: DetectedSite) -> [Int] {
+        [site.port, site.apiPort].compactMap { $0 }.filter { (1...65535).contains($0) }
+    }
+
+    private func attachmentPorts(for site: DetectedSite) -> [Int]? {
+        let ports = upstreamPorts(for: site)
+        guard site.runtime.usesReverseProxy, let port = site.port, site.apiPort != port,
+              ports.count == (site.apiPort == nil ? 1 : 2) else { return nil }
+        return ports
+    }
+
+    private func upstreamConflicts(_ ports: [Int]) -> [Int: [PortConflict]] {
+        Dictionary(uniqueKeysWithValues: ports.map {
+            ($0, Diagnostics.portConflicts(port: $0, ipv4Address: "127.0.0.1"))
+        })
+    }
+
+    private func projectListeners(_ conflicts: [Int: [PortConflict]], projectPath: String) -> [Int: Listener]? {
+        var listeners: [Int: Listener] = [:]
+        for (port, owners) in conflicts {
+            guard owners.count == 1, let pid = owners.first?.pid,
+                  let listener = projectListener(pid: pid, projectPath: projectPath) else { return nil }
+            listeners[port] = listener
+        }
+        return listeners
+    }
+
+    private func projectListener(pid: Int32, projectPath: String) -> Listener? {
+        var pathInfo = proc_vnodepathinfo()
+        let pathSize = Int32(MemoryLayout.size(ofValue: pathInfo))
+        guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &pathInfo, pathSize) == pathSize else { return nil }
+        let cwd = withUnsafeBytes(of: &pathInfo.pvi_cdir.vip_path) { bytes in
+            String(bytes: bytes.prefix { $0 != 0 }, encoding: .utf8)
+        }
+        guard let cwd, !cwd.isEmpty, belongsToProject(canonicalPath(cwd), projectPath: projectPath) else { return nil }
+
+        var info = proc_bsdinfo()
+        let infoSize = Int32(MemoryLayout.size(ofValue: info))
+        guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, infoSize) == infoSize,
+              info.pbi_uid == geteuid() else { return nil }
+        return Listener(pid: pid, startedSeconds: info.pbi_start_tvsec, startedMicroseconds: info.pbi_start_tvusec)
+    }
+
+    private func belongsToProject(_ cwd: String, projectPath: String) -> Bool {
+        if cwd == projectPath { return true }
+        let prefix = projectPath == "/" ? "/" : projectPath + "/"
+        let root = URL(fileURLWithPath: projectPath, isDirectory: true)
+        guard cwd.hasPrefix(prefix),
+              FileManager.default.fileExists(atPath: cwd + "/package.json"),
+              let data = try? Data(contentsOf: root.appendingPathComponent("package.json")),
+              let manifest = try? JSONDecoder().decode(WorkspaceManifest.self, from: data) else { return false }
+        let relativePath = String(cwd.dropFirst(prefix.count))
+        return manifest.workspaces.contains { fnmatch($0, relativePath, FNM_PATHNAME) == 0 }
+    }
+
+    private func canonicalPath(_ path: String) -> String {
+        URL(fileURLWithPath: path, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private func attachmentError() -> NSError {
+        NSError(domain: "HerdySupervisor", code: 4, userInfo: [
+            NSLocalizedDescriptionKey: "Herdy could not verify that this project's dev server is listening on every configured upstream port."
+        ])
+    }
+
+    private func detach(_ siteID: String) throws {
+        guard let entry = attached.removeValue(forKey: siteID) else { return }
+        try finish(entry.record, lease: entry.lease, state: .stopped)
+        onLog?(LogEntry(source: siteID, stream: .system, message: "Detached from external dev server"))
     }
 
     private func stopOwned(_ siteID: String) throws {
@@ -308,10 +438,24 @@ public final class ProcessSupervisor {
     private func poll() {
         lock.lock()
         let requested = try? registry.withLock {
-            try managed.keys.filter { try registry.read($0)?.stopRequested == true }
+            try (Array(managed.keys) + attached.keys).filter { try registry.read($0)?.stopRequested == true }
         }
         for siteID in requested ?? [] {
-            try? stopOwned(siteID)
+            if attached[siteID] != nil {
+                try? detach(siteID)
+            } else {
+                try? stopOwned(siteID)
+            }
+        }
+        if !attached.isEmpty, DispatchTime.now() >= nextAttachmentCheck {
+            nextAttachmentCheck = .now() + .seconds(1)
+            let disconnected = attached.filter { _, entry in
+                let current = upstreamConflicts(Array(entry.listeners.keys))
+                return projectListeners(current, projectPath: entry.projectPath) != entry.listeners
+            }
+            for siteID in disconnected.keys {
+                try? detach(siteID)
+            }
         }
         let current = allStates()
         let previous = observedStates

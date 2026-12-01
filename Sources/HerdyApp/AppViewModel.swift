@@ -424,6 +424,7 @@ public final class AppViewModel: ObservableObject {
 
     public func startSite(_ siteId: String) {
         lastError = nil
+        defer { siteStates[siteId] = engine.supervisor.state(for: siteId) }
         do {
             try engine.startSite(siteId)
         } catch {
@@ -435,6 +436,16 @@ public final class AppViewModel: ObservableObject {
         lastError = nil
         do {
             try engine.stopSite(siteId)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func attachSite(_ siteId: String) {
+        lastError = nil
+        do {
+            try engine.attachSite(siteId)
+            siteStates[siteId] = engine.supervisor.state(for: siteId)
         } catch {
             lastError = error.localizedDescription
         }

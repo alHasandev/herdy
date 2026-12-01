@@ -91,6 +91,75 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertFalse(starter.ownsProcess(for: apiSite.id))
     }
 
+    func testSiteCanAttachToExternalProjectListeners() throws {
+        let workspace = tempRoot.appendingPathComponent("apps/api")
+        try createFiles(in: tempRoot, files: ["apps/api/package.json": "{}"])
+
+        func startListener(in directory: URL) throws -> (Process, FileHandle) {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
+            process.arguments = ["-rsocket", "-e", """
+                server = TCPServer.new('127.0.0.1', 0)
+                STDOUT.syswrite(server.addr[1].to_s)
+                sleep 30
+                """]
+            process.currentDirectoryURL = directory
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            try process.run()
+            addTeardownBlock {
+                if process.isRunning { process.terminate() }
+                process.waitUntilExit()
+            }
+            return (process, pipe.fileHandleForReading)
+        }
+
+        let (web, webOutput) = try startListener(in: tempRoot)
+        let (api, apiOutput) = try startListener(in: workspace)
+        func readPort(_ output: FileHandle) throws -> Int {
+            try XCTUnwrap(Int(String(decoding: output.availableData, as: UTF8.self)))
+        }
+        let site = DetectedSite(
+            id: "external", name: "external", domain: "external.test", path: tempRoot.path,
+            runtime: .bun, documentRoot: ".", command: "exit 17",
+            port: try readPort(webOutput), apiPort: try readPort(apiOutput)
+        )
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy"))
+        let supervisor = ProcessSupervisor(paths: paths)
+        let observer = ProcessSupervisor(paths: paths)
+
+        XCTAssertThrowsError(try supervisor.attach(site: site))
+        XCTAssertThrowsError(try supervisor.start(site: site)) { error in
+            XCTAssertEqual(observer.state(for: site.id), .failed(error.localizedDescription))
+        }
+
+        try createFiles(in: tempRoot, files: ["package.json": #"{"workspaces":["apps/*"]}"#])
+        XCTAssertThrowsError(try supervisor.start(site: site)) { error in
+            XCTAssertEqual(observer.state(for: site.id), .attachablePortConflict(error.localizedDescription))
+        }
+        try supervisor.attach(site: site)
+        let attached = ProcessState.runningExternally(pid: web.processIdentifier)
+        XCTAssertTrue(attached.isRunning)
+        XCTAssertEqual(observer.state(for: site.id), attached)
+        XCTAssertFalse(try observer.start(site: site))
+        try observer.stop(siteId: site.id)
+        XCTAssertEqual(observer.state(for: site.id), .stopped)
+        XCTAssertTrue(web.isRunning)
+        XCTAssertTrue(api.isRunning)
+
+        try supervisor.attach(site: site)
+        let stopped = expectation(description: "Attached site stops when its API listener exits")
+        observer.onStateChange = { id, state in
+            if id == site.id && state == .stopped { stopped.fulfill() }
+        }
+        api.terminate()
+        api.waitUntilExit()
+        wait(for: [stopped], timeout: 5)
+        XCTAssertEqual(observer.state(for: site.id), .stopped)
+        XCTAssertTrue(web.isRunning)
+        XCTAssertThrowsError(try supervisor.attach(site: site))
+    }
+
     func testBunMonorepoDetectsAndOverridesItsLocalAPIPort() throws {
         try createFiles(in: tempRoot, files: [
             "bun.lock": "",

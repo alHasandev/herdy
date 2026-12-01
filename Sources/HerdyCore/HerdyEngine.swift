@@ -319,7 +319,17 @@ public final class HerdyEngine {
         try supervisor.stop(siteId: siteId)
     }
 
+    public func attachSite(_ siteId: String) throws {
+        guard let site = sites.first(where: { $0.id == siteId }) else { return }
+        try supervisor.attach(site: site)
+    }
+
     public func restartSite(_ siteId: String) throws {
+        if case .runningExternally = supervisor.state(for: siteId) {
+            throw NSError(domain: "HerdyEngine", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Restart this dev server in the terminal where it was launched."
+            ])
+        }
         try stopSite(siteId)
         try startSite(siteId)
     }

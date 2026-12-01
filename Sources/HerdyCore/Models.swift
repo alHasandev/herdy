@@ -522,11 +522,15 @@ public enum ProcessState: Codable, Equatable, Sendable {
     case stopped
     case starting
     case running(pid: Int32)
+    case runningExternally(pid: Int32)
     case failed(String)
+    case attachablePortConflict(String)
 
     public var isRunning: Bool {
-        if case .running = self { return true }
-        return false
+        switch self {
+        case .running, .runningExternally: return true
+        default: return false
+        }
     }
 
     public var label: String {
@@ -534,7 +538,9 @@ public enum ProcessState: Codable, Equatable, Sendable {
         case .stopped: return "Stopped"
         case .starting: return "Starting"
         case .running(let pid): return "Running (PID \(pid))"
+        case .runningExternally(let pid): return "Running externally (PID \(pid))"
         case .failed(let message): return "Failed: \(message)"
+        case .attachablePortConflict(let message): return message
         }
     }
 }

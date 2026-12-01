@@ -50,12 +50,12 @@ struct SiteProcessRegistry {
 
     func state(for record: Record) throws -> ProcessState {
         switch record.state {
-        case .starting, .running:
+        case .starting, .running, .runningExternally:
             if let freeLease = try claim(record.siteID) {
                 try? freeLease.close()
                 return .stopped
             }
-        case .stopped, .failed:
+        case .stopped, .failed, .attachablePortConflict:
             break
         }
         return record.state

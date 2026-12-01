@@ -324,13 +324,27 @@ private struct SiteDetailView: View {
                     Spacer(minLength: 8)
 
                     HStack(spacing: 8) {
-                        if procState.isRunning {
+                        if case .runningExternally = procState {
+                            Button("Detach") {
+                                viewModel.stopSite(site.id)
+                            }
+                            .help("Stop tracking this dev server in Herdy. The server keeps running in its terminal.")
+                        } else if procState.isRunning {
                             Button("Restart") {
                                 viewModel.restartSite(site.id)
                             }
                             Button("Stop", role: .destructive) {
                                 viewModel.stopSite(site.id)
                             }
+                        } else if case .attachablePortConflict = procState {
+                            Button("Start Server") {
+                                viewModel.startSite(site.id)
+                            }
+                            Button("Take Over") {
+                                viewModel.attachSite(site.id)
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .help("Use the dev server already running for this project.")
                         } else {
                             Button("Start Server") {
                                 viewModel.startSite(site.id)

@@ -3,6 +3,10 @@ import Foundation
 
 public enum Diagnostics {
     public static func checkPortConflict(port: Int, ipv4Address: String? = nil) -> PortConflict? {
+        portConflicts(port: port, ipv4Address: ipv4Address).first
+    }
+
+    static func portConflicts(port: Int, ipv4Address: String?) -> [PortConflict] {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/sbin/lsof")
         proc.arguments = ["-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "pcn"]
@@ -10,15 +14,18 @@ public enum Diagnostics {
         proc.standardOutput = pipe
         proc.standardError = FileHandle.nullDevice
 
+        var conflicts: [PortConflict] = []
         do {
             try proc.run()
             let data = pipe.fileHandleForReading.readDataToEndOfFile()
             proc.waitUntilExit()
             guard let output = String(data: data, encoding: .utf8), !output.isEmpty else {
-                return nil
+                return []
             }
             var pid: Int32?
             var name: String?
+            var seen = Set<Int32>()
+            var wildcardMatches: Bool?
             for line in output.components(separatedBy: .newlines) {
                 if line.hasPrefix("p"), let parsed = Int32(line.dropFirst()) {
                     pid = parsed
@@ -26,17 +33,21 @@ public enum Diagnostics {
                 } else if line.hasPrefix("c") {
                     name = String(line.dropFirst())
                 }
-                guard let pid, let name else { continue }
+                guard let pid, let name, line.hasPrefix("n") else { continue }
                 if let ipv4Address, line != "n\(ipv4Address):\(port)" {
-                    guard line == "n*:\(port)", isIPv4PortInUse(port, at: ipv4Address) else { continue }
+                    guard line == "n*:\(port)" else { continue }
+                    if wildcardMatches == nil { wildcardMatches = isIPv4PortInUse(port, at: ipv4Address) }
+                    guard wildcardMatches == true else { continue }
                 }
-                return PortConflict(port: port, pid: pid, processName: name)
+                if seen.insert(pid).inserted {
+                    conflicts.append(PortConflict(port: port, pid: pid, processName: name))
+                }
             }
         } catch {
-            return nil
+            return []
         }
 
-        return nil
+        return conflicts
     }
 
     private static func isIPv4PortInUse(_ port: Int, at address: String) -> Bool {
