@@ -50,6 +50,10 @@ struct AssistantResponseDecoder {
     private var stopReason: String?
     private(set) var hasEnded = false
 
+    init(provider: AssistantProvider) {
+        self.provider = provider
+    }
+
     mutating func consumeJSON(_ data: Data) throws {
         let object = try Self.object(data)
         switch provider {
