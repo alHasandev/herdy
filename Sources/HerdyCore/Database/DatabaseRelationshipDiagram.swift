@@ -24,6 +24,58 @@ public struct DatabaseRelationshipDiagram: Sendable {
     public let tables: [TableStructure]
     public let relationships: [Relationship]
 
+    public func hidingTables(_ hiddenTables: Set<String>) -> Self {
+        guard !hiddenTables.isEmpty else { return self }
+        return Self(
+            tables: tables.filter { !hiddenTables.contains($0.tableName) },
+            relationships: relationships.filter { relationship in
+                !hiddenTables.contains(relationship.sourceTable)
+                    && (!relationship.isWithinScope || !hiddenTables.contains(relationship.targetTable))
+            }
+        )
+    }
+
+    public func keepingRelatedTables(showsInferred: Bool) -> Self {
+        keepingTables(hasRelationships: true, showsInferred: showsInferred)
+    }
+
+    public func keepingUnrelatedTables(showsInferred: Bool) -> Self {
+        keepingTables(hasRelationships: false, showsInferred: showsInferred)
+    }
+
+    private func keepingTables(hasRelationships: Bool, showsInferred: Bool) -> Self {
+        let visibleRelationships = relationships.filter { showsInferred || $0.kind == .foreignKey }
+        var relatedTables = Set<String>()
+        for relationship in visibleRelationships {
+            relatedTables.insert(relationship.sourceTable)
+            if relationship.isWithinScope {
+                relatedTables.insert(relationship.targetTable)
+            }
+        }
+        return Self(
+            tables: tables.filter { relatedTables.contains($0.tableName) == hasRelationships },
+            relationships: hasRelationships ? visibleRelationships : []
+        )
+    }
+
+    public func directlyRelatedTableNames(to table: String, showsInferred: Bool) -> Set<String> {
+        var neighbors = Set<String>()
+        for relationship in relationships where relationship.isWithinScope && (showsInferred || relationship.kind == .foreignKey) {
+            if relationship.sourceTable == table {
+                neighbors.insert(relationship.targetTable)
+            }
+            if relationship.targetTable == table {
+                neighbors.insert(relationship.sourceTable)
+            }
+        }
+        return neighbors
+    }
+
+    private init(tables: [TableStructure], relationships: [Relationship]) {
+        self.tables = tables
+        self.relationships = relationships
+    }
+
     public init(scope: String, tables: [TableStructure]) {
         self.tables = tables.sorted { $0.tableName < $1.tableName }
         let tablesByName = Dictionary(grouping: tables, by: \.tableName)

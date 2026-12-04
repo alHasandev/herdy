@@ -73,6 +73,51 @@ final class DatabaseRelationshipDiagramTests: XCTestCase {
         XCTAssertEqual(inferred.first?.columns.first?.target, "id")
     }
 
+    func testKeepingRelatedTablesFollowsVisibleRelationshipsAndTheirScopes() {
+        let id = TableColumnSchema(name: "id", dataType: "integer", isPrimaryKey: true)
+        let diagram = DatabaseRelationshipDiagram(scope: "public", tables: [
+            TableStructure(tableName: "posts", columns: [.init(name: "user_id", dataType: "integer")]),
+            TableStructure(tableName: "users", columns: [id]),
+            TableStructure(tableName: "audit", foreignKeys: [
+                .init(name: "audit_event", columns: ["event_id"], referencedTable: "events", referencedColumns: ["id"]),
+                .init(
+                    name: "audit_archive", columns: ["archive_id"], referencedTable: "archives",
+                    referencedColumns: ["id"], referencedSchema: "remote"
+                )
+            ]),
+            TableStructure(tableName: "events"),
+            TableStructure(tableName: "archives")
+        ])
+
+        let includingInferred = diagram.keepingRelatedTables(showsInferred: true)
+        XCTAssertEqual(includingInferred.tables.map(\.tableName), ["audit", "events", "posts", "users"])
+        XCTAssertEqual(includingInferred.relationships, diagram.relationships)
+
+        let declaredOnly = diagram.keepingRelatedTables(showsInferred: false)
+        XCTAssertEqual(declaredOnly.tables.map(\.tableName), ["audit", "events"])
+        XCTAssertEqual(declaredOnly.relationships.map(\.name), ["audit_event", "audit_archive"])
+
+        let unrelated = diagram.keepingUnrelatedTables(showsInferred: true)
+        XCTAssertEqual(unrelated.tables.map(\.tableName), ["archives"])
+        XCTAssertTrue(unrelated.relationships.isEmpty)
+        XCTAssertEqual(diagram.keepingUnrelatedTables(showsInferred: false).tables.map(\.tableName), ["archives", "posts", "users"])
+
+        let hiddenTargets = diagram.hidingTables(["archives", "events", "users"])
+        XCTAssertEqual(hiddenTargets.tables.map(\.tableName), ["audit", "posts"])
+        XCTAssertEqual(hiddenTargets.relationships.map(\.name), ["audit_archive"])
+        XCTAssertEqual(hiddenTargets.keepingRelatedTables(showsInferred: true).tables.map(\.tableName), ["audit"])
+        XCTAssertEqual(hiddenTargets.keepingUnrelatedTables(showsInferred: true).tables.map(\.tableName), ["posts"])
+        let markdown = hiddenTargets.mermaidMarkdown()
+        XCTAssertTrue(markdown.contains("remote.archives"))
+        XCTAssertFalse(markdown.contains("audit_event"))
+        XCTAssertFalse(markdown.contains("Inferred:"))
+
+        let hiddenSources = diagram.hidingTables(["audit", "posts"])
+        XCTAssertTrue(hiddenSources.relationships.isEmpty)
+        XCTAssertTrue(hiddenSources.keepingRelatedTables(showsInferred: true).tables.isEmpty)
+        XCTAssertEqual(hiddenSources.keepingUnrelatedTables(showsInferred: true).tables.map(\.tableName), ["archives", "events", "users"])
+    }
+
     func testMermaidExportPreservesExternalReferencesAndEscapesDiagramSyntax() {
         let id = TableColumnSchema(name: "id", dataType: "integer", isPrimaryKey: true)
         let diagram = DatabaseRelationshipDiagram(scope: "public", tables: [
@@ -104,5 +149,29 @@ final class DatabaseRelationshipDiagramTests: XCTestCase {
         XCTAssertFalse(declaredOnly.contains("Inferred:"))
         XCTAssertTrue(declaredOnly.contains("external_1 ||..o{ table_2"))
         XCTAssertTrue(declaredOnly.contains("integer user_id"))
+    }
+
+    func testDirectNeighborsRespectDirectionScopeInferenceAndHiddenTables() {
+        let id = TableColumnSchema(name: "id", dataType: "integer", isPrimaryKey: true)
+        let diagram = DatabaseRelationshipDiagram(scope: "public", tables: [
+            TableStructure(tableName: "orders", columns: [id, .init(name: "customer_id", dataType: "integer")], foreignKeys: [
+                .init(name: "warehouse", columns: ["warehouse_id"], referencedTable: "warehouses", referencedColumns: ["id"]),
+                .init(name: "external", columns: ["audit_id"], referencedTable: "audits", referencedColumns: ["id"], referencedSchema: "remote")
+            ]),
+            TableStructure(tableName: "items", foreignKeys: [
+                .init(name: "order", columns: ["order_id"], referencedTable: "orders", referencedColumns: ["id"])
+            ]),
+            TableStructure(tableName: "payments", foreignKeys: [
+                .init(name: "item", columns: ["item_id"], referencedTable: "items", referencedColumns: ["id"])
+            ]),
+            TableStructure(tableName: "customers", columns: [id]),
+            TableStructure(tableName: "warehouses", columns: [id]),
+            TableStructure(tableName: "audits", columns: [id])
+        ])
+
+        XCTAssertEqual(diagram.directlyRelatedTableNames(to: "orders", showsInferred: true), ["customers", "items", "warehouses"])
+        XCTAssertEqual(diagram.directlyRelatedTableNames(to: "orders", showsInferred: false), ["items", "warehouses"])
+        let unhidden = diagram.hidingTables(["warehouses", "items"])
+        XCTAssertEqual(unhidden.directlyRelatedTableNames(to: "orders", showsInferred: true), ["customers"])
     }
 }

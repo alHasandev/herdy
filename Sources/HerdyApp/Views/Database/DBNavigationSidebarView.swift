@@ -632,23 +632,65 @@ private struct ObjectListSubtreeView: View {
         return all.filter { $0.name.lowercased().contains(q) }
     }
 
+    private var activeDiagram: DBRelationshipDiagramState? {
+        guard let tab = dbViewModel.activeTab,
+              case .relationshipDiagram(let connectionID, let tabDatabase, let tabSchema) = tab.kind,
+              connectionID == connection.id, tabDatabase == database, tabSchema == schema else { return nil }
+        return dbViewModel.relationshipDiagramState(for: tab.id)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             let highlightedObject = dbViewModel.highlightedSidebarObject
+            let activeDiagram = activeDiagram
             ForEach(objects) { obj in
                 let selection = HerdyDBViewModel.SidebarObject(
                     connectionID: connection.id, database: database, schema: schema, name: obj.name
                 )
                 let canOpen = obj.kind == .table || obj.kind == .view
-                let isHighlighted = canOpen && highlightedObject == selection
+                let diagram = obj.kind == .table ? activeDiagram : nil
+                let isHighlighted = diagram.map { $0.selectedTable == obj.name } ?? (canOpen && highlightedObject == selection)
+                let openTable = {
+                    dbViewModel.openTableData(connection: connection, database: database, schema: schema, table: obj.name)
+                }
                 HStack(spacing: 6) {
-                    Image(systemName: obj.kind.symbolName)
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
-                    Text(obj.name)
-                        .font(.caption)
-                        .lineLimit(1)
-                    Spacer()
+                    if let diagram {
+                        let isHidden = diagram.hiddenTables.contains(obj.name)
+                        let visibilityLabel = isHidden ? "Show \(obj.name) in ER Diagram" : "Hide \(obj.name) in ER Diagram"
+                        Button {
+                            diagram.focusTable(obj.name)
+                        } label: {
+                            objectLabel(obj)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(isHidden ? .secondary : .primary)
+                        .simultaneousGesture(TapGesture(count: 2).onEnded { openTable() })
+
+                        Button {
+                            diagram.toggleTableVisibility(obj.name)
+                        } label: {
+                            Image(systemName: isHidden ? "eye.slash" : "eye")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .frame(width: 20, height: 16)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel(visibilityLabel)
+                        .help(visibilityLabel)
+                    } else {
+                        objectLabel(obj)
+                            .onTapGesture(count: 2) {
+                                if canOpen { openTable() }
+                            }
+                            .onTapGesture {
+                                guard canOpen else { return }
+                                dbViewModel.clickedSidebarObject = selection
+                                if obj.kind == .table {
+                                    dbViewModel.inspectTable(connection: connection, database: database, schema: schema, table: obj.name)
+                                }
+                            }
+                    }
                 }
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
@@ -658,23 +700,9 @@ private struct ObjectListSubtreeView: View {
                 )
                 .contentShape(Rectangle())
                 .accessibilityAddTraits(isHighlighted ? .isSelected : [])
-                .onTapGesture(count: 2) {
-                    if canOpen {
-                        dbViewModel.openTableData(connection: connection, database: database, schema: schema, table: obj.name)
-                    }
-                }
-                .onTapGesture(count: 1) {
-                    guard canOpen else { return }
-                    dbViewModel.clickedSidebarObject = selection
-                    if obj.kind == .table {
-                        dbViewModel.inspectTable(connection: connection, database: database, schema: schema, table: obj.name)
-                    }
-                }
                 .contextMenu {
                     if canOpen {
-                        Button("Open Table") {
-                            dbViewModel.openTableData(connection: connection, database: database, schema: schema, table: obj.name)
-                        }
+                        Button("Open Table", action: openTable)
                     }
                     if obj.kind == .table {
                         Button("Design Table") {
@@ -696,6 +724,19 @@ private struct ObjectListSubtreeView: View {
                 }
             }
         }
+    }
+
+    private func objectLabel(_ object: DatabaseObjectSummary) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: object.kind.symbolName)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(object.name)
+                .font(.caption)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
     }
 }
 

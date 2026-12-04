@@ -1,16 +1,92 @@
 import AppKit
 import HerdyCore
+import Observation
 import SwiftUI
 
+fileprivate enum DiagramRelationshipFilter {
+    case all
+    case related
+    case unrelated
+
+    var checkboxState: NSControl.StateValue {
+        switch self {
+        case .all: .mixed
+        case .related: .on
+        case .unrelated: .off
+        }
+    }
+
+    var next: Self {
+        switch self {
+        case .all: .related
+        case .related: .unrelated
+        case .unrelated: .all
+        }
+    }
+
+    func applying(to diagram: DatabaseRelationshipDiagram, showsInferred: Bool) -> DatabaseRelationshipDiagram {
+        switch self {
+        case .all: diagram
+        case .related: diagram.keepingRelatedTables(showsInferred: showsInferred)
+        case .unrelated: diagram.keepingUnrelatedTables(showsInferred: showsInferred)
+        }
+    }
+}
+
 @MainActor
-final class DBRelationshipDiagramState: ObservableObject {
-    @Published var diagram: DatabaseRelationshipDiagram?
-    @Published var isLoading = false
-    @Published var error: String?
-    @Published var showsInferred = true
-    @Published var selectedTable: String?
-    @Published var viewport: DiagramViewport?
+@Observable
+final class DBRelationshipDiagramState {
+    var diagram: DatabaseRelationshipDiagram?
+    var isLoading = false
+    var error: String?
+    var showsInferred = true
+    fileprivate var relationshipFilter: DiagramRelationshipFilter = .all
+    var hiddenTables: Set<String> = []
+    var selectedTable: String?
+    var viewport: DiagramViewport?
     var loadTask: Task<Void, Never>?
+    fileprivate var focusRequest: DiagramTableFocus?
+
+    fileprivate var allTablesVisibility: NSControl.StateValue? {
+        guard let tables = diagram?.tables, !tables.isEmpty else { return nil }
+        let hiddenCount = tables.lazy.filter { self.hiddenTables.contains($0.tableName) }.count
+        if hiddenCount == 0 { return .on }
+        return hiddenCount == tables.count ? .off : .mixed
+    }
+
+    func focusTable(_ table: String) {
+        focusRequest = DiagramTableFocus(table: table)
+    }
+
+    func toggleTableVisibility(_ table: String) {
+        if hiddenTables.contains(table) {
+            hiddenTables.remove(table)
+        } else {
+            hiddenTables.insert(table)
+        }
+    }
+
+    func setAllTablesVisible(_ isVisible: Bool) {
+        hiddenTables = isVisible ? [] : Set(diagram?.tables.map(\.tableName) ?? [])
+    }
+
+    func hideTables(around table: String, keepRelated: Bool) {
+        guard let diagram, !hiddenTables.contains(table),
+              diagram.tables.contains(where: { $0.tableName == table }) else { return }
+        let unhidden = diagram.hidingTables(hiddenTables)
+        var keptTables: Set<String> = [table]
+        if keepRelated {
+            keptTables.formUnion(unhidden.directlyRelatedTableNames(to: table, showsInferred: showsInferred))
+        }
+        hiddenTables.formUnion(unhidden.tables.lazy.map(\.tableName).filter { !keptTables.contains($0) })
+        if relationshipFilter != .all {
+            let filtered = relationshipFilter.applying(to: diagram.hidingTables(hiddenTables), showsInferred: showsInferred)
+            if !filtered.tables.contains(where: { $0.tableName == table }) {
+                relationshipFilter = .all
+            }
+        }
+        selectedTable = table
+    }
 }
 
 struct DiagramViewport {
@@ -30,14 +106,17 @@ struct DiagramViewport {
 }
 
 struct DBRelationshipDiagramView: View {
-    @ObservedObject var state: DBRelationshipDiagramState
+    @Bindable var state: DBRelationshipDiagramState
     let refresh: () -> Void
     @Environment(\.colorScheme) private var colorScheme
     @State private var exportError: String?
 
     var body: some View {
+        let unhiddenDiagram = state.diagram?.hidingTables(state.hiddenTables)
+        let diagram = unhiddenDiagram.map { state.relationshipFilter.applying(to: $0, showsInferred: state.showsInferred) }
+        let visibleTables = Set(diagram?.tables.map(\.tableName) ?? [])
         VStack(spacing: 0) {
-            toolbar
+            toolbar(diagram: diagram)
             Divider()
             if let error = state.error, state.diagram?.tables.isEmpty == false {
                 HStack {
@@ -52,21 +131,13 @@ struct DBRelationshipDiagramView: View {
                 Divider()
             }
 
-            if let diagram = state.diagram, !diagram.tables.isEmpty {
-                DiagramCanvas(layout: DiagramLayout(diagram: diagram), state: state)
-            } else if state.isLoading {
-                ProgressView("Loading schema…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = state.error {
-                ContentUnavailableView {
-                    Label("Couldn’t Load Diagram", systemImage: "exclamationmark.triangle")
-                } description: {
-                    Text(error)
-                } actions: {
-                    Button("Retry", action: refresh)
-                }
-            } else {
-                ContentUnavailableView("No Tables", systemImage: "tablecells", description: Text("There are no tables in this scope."))
+            diagramContent(diagram, allTablesHidden: unhiddenDiagram?.tables.isEmpty == true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .onChange(of: visibleTables) { _, tableNames in
+            state.viewport = nil
+            if let selected = state.selectedTable, !tableNames.contains(selected) {
+                state.selectedTable = nil
             }
         }
         .alert("Couldn’t Export Diagram", isPresented: Binding(
@@ -79,10 +150,63 @@ struct DBRelationshipDiagramView: View {
         }
     }
 
-    private var toolbar: some View {
+    @ViewBuilder
+    private func diagramContent(_ diagram: DatabaseRelationshipDiagram?, allTablesHidden: Bool) -> some View {
+        if let diagram, !diagram.tables.isEmpty {
+            DiagramCanvas(layout: DiagramLayout(diagram: diagram), state: state)
+        } else if state.diagram?.tables.isEmpty == false {
+            if allTablesHidden {
+                ContentUnavailableView(
+                    "All Tables Hidden",
+                    systemImage: "eye.slash",
+                    description: Text("Use Show All Tables or the eye icons in the database sidebar to show tables.")
+                )
+            } else if state.relationshipFilter == .unrelated {
+                ContentUnavailableView(
+                    "No Unrelated Tables",
+                    systemImage: "tablecells",
+                    description: Text("All visible tables have relationships that match the current filters.")
+                )
+            } else {
+                ContentUnavailableView(
+                    "No Related Tables",
+                    systemImage: "tablecells",
+                    description: Text("No tables have relationships that match the current filters.")
+                )
+            }
+        } else if state.isLoading {
+            ProgressView("Loading schema…")
+        } else if let error = state.error {
+            ContentUnavailableView {
+                Label("Couldn’t Load Diagram", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(error)
+            } actions: {
+                Button("Retry", action: refresh)
+            }
+        } else {
+            ContentUnavailableView("No Tables", systemImage: "tablecells", description: Text("There are no tables in this scope."))
+        }
+    }
+
+    private func toolbar(diagram: DatabaseRelationshipDiagram?) -> some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 12) {
+                let visibility = state.allTablesVisibility
+                DiagramCheckbox(title: "Show All Tables", state: visibility ?? .off, isEnabled: visibility != nil) { current in
+                    let next: NSControl.StateValue = current == .on ? .off : .on
+                    state.setAllTablesVisible(next == .on)
+                    return next
+                }
                 Toggle("Inferred Relationships", isOn: $state.showsInferred)
+                DiagramCheckbox(
+                    title: "Has Relationships",
+                    state: state.relationshipFilter.checkboxState,
+                    help: "Dash: all tables. Checked: tables with relationships. Unchecked: tables without relationships."
+                ) { _ in
+                    state.relationshipFilter = state.relationshipFilter.next
+                    return state.relationshipFilter.checkboxState
+                }
                 Divider().frame(height: 14)
                 legend("Foreign key", dashed: false)
                 if state.showsInferred {
@@ -95,12 +219,12 @@ struct DBRelationshipDiagramView: View {
                 .disabled(state.isLoading)
                 Menu {
                     ForEach(DiagramExportFormat.allCases) { format in
-                        Button(format.title) { export(format) }
+                        Button(format.title) { export(format, diagram: diagram) }
                     }
                 } label: {
                     Label("Export", systemImage: "square.and.arrow.up")
                 }
-                .disabled(state.diagram?.tables.isEmpty != false || state.isLoading)
+                .disabled(diagram?.tables.isEmpty != false || state.isLoading)
                 if state.isLoading {
                     ProgressView().controlSize(.small).accessibilityLabel("Loading schema")
                 }
@@ -113,8 +237,8 @@ struct DBRelationshipDiagramView: View {
     }
 
     @MainActor
-    private func export(_ format: DiagramExportFormat) {
-        guard let diagram = state.diagram, !diagram.tables.isEmpty else { return }
+    private func export(_ format: DiagramExportFormat, diagram: DatabaseRelationshipDiagram?) {
+        guard let diagram, !diagram.tables.isEmpty else { return }
         let showsInferred = state.showsInferred
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format.contentType]
@@ -161,32 +285,90 @@ struct DBRelationshipDiagramView: View {
     }
 }
 
+private struct DiagramCheckbox: NSViewRepresentable {
+    let title: String
+    let state: NSControl.StateValue
+    var isEnabled = true
+    var help: String? = nil
+    let onToggle: (NSControl.StateValue) -> NSControl.StateValue
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator()
+    }
+
+    func makeNSView(context: Context) -> NSButton {
+        let button = NSButton(
+            checkboxWithTitle: title,
+            target: context.coordinator,
+            action: #selector(Coordinator.toggle(_:))
+        )
+        button.allowsMixedState = true
+        button.controlSize = .small
+        button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        return button
+    }
+
+    func updateNSView(_ button: NSButton, context: Context) {
+        context.coordinator.state = state
+        context.coordinator.onToggle = onToggle
+        button.state = state
+        button.isEnabled = isEnabled
+        button.toolTip = help
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var state: NSControl.StateValue = .off
+        var onToggle: ((NSControl.StateValue) -> NSControl.StateValue)?
+
+        @objc func toggle(_ button: NSButton) {
+            state = onToggle?(state) ?? state
+            button.state = state
+        }
+    }
+}
+
+private struct DiagramTableFocus {
+    let table: String
+    let id = UUID()
+}
+
 private struct DiagramCanvas: View {
     let layout: DiagramLayout
-    @ObservedObject var state: DBRelationshipDiagramState
+    let state: DBRelationshipDiagramState
     @GestureState private var drag: CGSize = .zero
     @GestureState private var magnification: MagnifyGesture.Value?
 
     var body: some View {
         GeometryReader { geometry in
             let size = geometry.size
-            let base = state.viewport ?? fitted(layout.size, in: size)
-            let minimumScale = min(0.15, fitted(layout.size, in: size).scale)
+            let focusRequest = state.focusRequest
+            let fittedViewport = fitted(layout.size, in: size)
+            let base = state.viewport ?? fittedViewport
+            let minimumScale = min(0.15, fittedViewport.scale)
             let viewport = magnified(base, minimumScale: minimumScale, size: size)
 
             ZStack(alignment: .topLeading) {
                 Rectangle()
                     .fill(Color(nsColor: .underPageBackgroundColor))
                     .onTapGesture { state.selectedTable = nil }
-                DiagramContent(layout: layout, showsInferred: state.showsInferred, selectedTable: state.selectedTable) {
-                    state.selectedTable = state.selectedTable == $0 ? nil : $0
-                }
+                DiagramContent(layout: layout, showsInferred: state.showsInferred, state: state)
                 .scaleEffect(viewport.scale, anchor: .topLeading)
                 .offset(x: viewport.offset.x + drag.width, y: viewport.offset.y + drag.height)
             }
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .clipped()
             .contentShape(Rectangle())
+            .onChange(of: focusRequest?.id) {
+                guard let focusRequest, let card = layout.cards.first(where: { $0.id == focusRequest.table }) else { return }
+                state.selectedTable = card.id
+                let scale = max(base.scale, min(1, max(1, size.width - 32) / card.frame.width))
+                let cardTop = max(24, (size.height - card.frame.height * scale) / 2)
+                state.viewport = DiagramViewport(
+                    scale: scale,
+                    offset: CGPoint(x: size.width / 2 - card.frame.midX * scale, y: cardTop - card.frame.minY * scale)
+                )
+            }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 5)
                     .updating($drag) { value, drag, _ in drag = value.translation }
@@ -204,6 +386,17 @@ private struct DiagramCanvas: View {
                         state.viewport = zoom(base, by: value.magnification, anchor: value.startAnchor, minimumScale: minimumScale, size: size)
                     }
             )
+            .background {
+                DiagramScrollZoomView { delta, anchor in
+                    guard magnification == nil, drag == .zero else { return }
+                    let current = state.viewport ?? fittedViewport
+                    let next = zoom(current, by: exp(delta * 0.004), anchor: anchor, minimumScale: minimumScale)
+                    if next.scale != current.scale {
+                        state.viewport = next
+                    }
+                }
+                .accessibilityHidden(true)
+            }
             .overlay(alignment: .bottomTrailing) {
                 HStack(spacing: 6) {
                     Button {
@@ -246,18 +439,77 @@ private struct DiagramCanvas: View {
     }
 
     private func zoom(_ viewport: DiagramViewport, by multiplier: CGFloat, anchor: UnitPoint, minimumScale: CGFloat, size: CGSize) -> DiagramViewport {
+        zoom(
+            viewport, by: multiplier, anchor: CGPoint(x: size.width * anchor.x, y: size.height * anchor.y),
+            minimumScale: minimumScale
+        )
+    }
+
+    private func zoom(_ viewport: DiagramViewport, by multiplier: CGFloat, anchor: CGPoint, minimumScale: CGFloat) -> DiagramViewport {
         viewport.zoomed(
             to: min(2, max(minimumScale, viewport.scale * multiplier)),
-            around: CGPoint(x: size.width * anchor.x, y: size.height * anchor.y)
+            around: anchor
         )
+    }
+}
+
+private struct DiagramScrollZoomView: NSViewRepresentable {
+    let onScroll: (CGFloat, CGPoint) -> Void
+
+    func makeNSView(context: Context) -> ScrollView {
+        ScrollView()
+    }
+
+    func updateNSView(_ view: ScrollView, context: Context) {
+        view.onScroll = onScroll
+    }
+
+    static func dismantleNSView(_ view: ScrollView, coordinator: ()) {
+        view.removeMonitor()
+    }
+
+    final class ScrollView: NSView {
+        var onScroll: ((CGFloat, CGPoint) -> Void)?
+        private var monitor: Any?
+
+        override var isFlipped: Bool { true }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            removeMonitor()
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] event in
+                guard let self,
+                      let window = self.window, event.window === window,
+                      event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty else { return event }
+
+                let anchor = self.convert(event.locationInWindow, from: nil)
+                let delta = event.scrollingDeltaY
+                guard self.visibleRect.contains(anchor), delta != 0,
+                      abs(delta) >= abs(event.scrollingDeltaX),
+                      let onScroll = self.onScroll else { return event }
+                onScroll(delta, anchor)
+                return nil
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+        }
     }
 }
 
 private struct DiagramContent: View {
     let layout: DiagramLayout
     let showsInferred: Bool
-    var selectedTable: String? = nil
-    var selectTable: ((String) -> Void)? = nil
+    var state: DBRelationshipDiagramState? = nil
+
+    private var selectedTable: String? { state?.selectedTable }
 
     var body: some View {
         ZStack(alignment: .topLeading) {
@@ -277,14 +529,27 @@ private struct DiagramContent: View {
     @ViewBuilder
     private func tableCard(_ card: DiagramLayout.Card) -> some View {
         let isSelected = selectedTable == card.id
-        if let selectTable {
-            Button {
-                selectTable(card.id)
-            } label: {
+        if let state {
+            let toggleSelection = {
+                state.selectedTable = state.selectedTable == card.id ? nil : card.id
+            }
+            Button(action: toggleSelection) {
                 cardContent(card, isSelected: isSelected)
             }
             .buttonStyle(.plain)
+            .highPriorityGesture(
+                TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { click in
+                    switch click {
+                    case .first: state.focusTable(card.id)
+                    case .second: toggleSelection()
+                    }
+                }
+            )
             .accessibilityAddTraits(isSelected ? .isSelected : [])
+            .contextMenu {
+                Button("Hide others") { state.hideTables(around: card.id, keepRelated: false) }
+                Button("Hide unrelateds") { state.hideTables(around: card.id, keepRelated: true) }
+            }
         } else {
             cardContent(card, isSelected: isSelected)
         }
