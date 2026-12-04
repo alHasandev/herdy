@@ -63,6 +63,7 @@ public enum SiteHealthChecker {
     private static func probe(_ url: URL, using session: URLSession, explicitlyConfigured: Bool) async -> SiteHealthStatus {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
             // Only the HTTP response is needed; do not buffer a health endpoint's body.
             let (_, response) = try await session.bytes(for: request)

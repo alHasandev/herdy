@@ -13,8 +13,17 @@ final class SiteHealthCheckerTests: XCTestCase {
               client = server.accept
               begin
                 path = client.gets.split[1]
-                while (line = client.gets) && line != "\\r\\n"; end
-                status = path == '/' ? '204 No Content' : '404 Not Found'
+                headers = []
+                while (line = client.gets) && line != "\\r\\n"
+                  headers << line
+                end
+                status = if !headers.any? { |header| header.strip.match?(/\\AAccept:\\s*application\\/json\\z/i) }
+                  '406 Not Acceptable'
+                elsif path == '/'
+                  '204 No Content'
+                else
+                  '404 Not Found'
+                end
                 client.write("HTTP/1.1 #{status}\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n")
               ensure
                 client.close
