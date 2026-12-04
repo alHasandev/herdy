@@ -80,6 +80,12 @@ final class AssistantViewModel: ObservableObject {
 
     var profile: AssistantProfile { settings[settings.activeProvider] }
 
+    func configuredClient() throws -> AssistantClient {
+        let provider = settings.activeProvider
+        let endpoint = try AssistantEndpoint(profile.baseURL)
+        return try AssistantClient(provider: provider, profile: profile, apiKey: store.key(for: provider, endpoint: endpoint))
+    }
+
     var session: Session {
         let baseURL = (try? AssistantEndpoint(profile.baseURL).baseURL.absoluteString) ?? profile.baseURL
         return Session(site: site, provider: settings.activeProvider, baseURL: baseURL, model: profile.model)
@@ -172,9 +178,7 @@ final class AssistantViewModel: ObservableObject {
 
         let client: AssistantClient
         do {
-            let provider = settings.activeProvider
-            let endpoint = try AssistantEndpoint(profile.baseURL)
-            client = try AssistantClient(provider: provider, profile: profile, apiKey: store.key(for: provider, endpoint: endpoint))
+            client = try configuredClient()
         } catch {
             sendError = error.localizedDescription
             return false

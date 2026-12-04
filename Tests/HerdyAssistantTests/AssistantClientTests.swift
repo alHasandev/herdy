@@ -236,6 +236,20 @@ final class AssistantMockServer {
                 status = 400
               end
             end
+            if route == 'feature'
+              input = JSON.parse(request.fetch('messages').last.fetch('content'))
+              status = 400 unless !request['tools'] && input['evidence'].any? { |entry| entry['code'].include?('function checkout()') }
+              status = 503 if request['model'] == 'unavailable'
+              graph = JSON.generate(
+                title: {en: 'Example feature flow', id: 'Contoh alur fitur'}, limitation: {en: '', id: ''},
+                nodes: [
+                  {id: 'checkout', title: {en: 'Checkout', id: 'Pembayaran'}, summary: {en: 'Place order', id: 'Buat pesanan'}, inferred: false, references: ['e1']},
+                  {id: 'notify', title: {en: 'Notify', id: 'Beri tahu'}, summary: {en: 'May send a receipt', id: 'Mungkin mengirim kuitansi'}, inferred: true, references: []}
+                ],
+                edges: [{from: 'checkout', to: 'notify', label: {en: 'Success', id: 'Berhasil'}, inferred: true, references: []}]
+              )
+              object = openai ? {choices: [{message: {content: graph}, finish_reason: 'stop'}]} : {content: [{type: 'text', text: graph}], stop_reason: 'end_turn'}
+            end
             body = route == 'malformed' ? "{" : JSON.generate(object)
             client.write("HTTP/1.1 #{status} Response\r\n#{location}Content-Type: application/json\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
           rescue EOFError, IOError, SystemCallError

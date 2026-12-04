@@ -163,6 +163,42 @@ public actor CodeGraphIndex {
         return CodeGraphResults(rows, limit: limit)
     }
 
+    public func featureSymbols(
+        in root: URL, site: URL, search: String = "", relatedTo ids: [String] = []
+    ) async throws -> CodeGraphResults {
+        let scope = try CodeGraphQuery.featureScope(site: site, root: root)
+        let term = String(search.trimmingCharacters(in: .whitespacesAndNewlines).prefix(256))
+        let limit = Self.symbolLimit
+        let statement: String
+        if !ids.isEmpty {
+            let values = try ids.prefix(16).map(CodeGraphQuery.literal).joined(separator: ", ")
+            statement = """
+                MATCH (focus)-[r:CodeRelation]-(n)
+                WHERE focus.id IN [\(values)] AND r.type = "CALLS" AND \(CodeGraphQuery.callable())\(scope)
+                WITH DISTINCT n
+                \(CodeGraphQuery.projection())
+                ORDER BY n.filePath, n.startLine, n.id LIMIT \(limit + 1)
+                """
+        } else if !term.isEmpty {
+            statement = try CodeGraphQuery.search(term, limit: limit + 1, scope: scope)
+        } else {
+            statement = """
+                MATCH (n)
+                WHERE \(CodeGraphQuery.callable())\(scope)
+                OPTIONAL MATCH (n)-[r:CodeRelation]->(callee)
+                WHERE r.type = "CALLS" AND \(CodeGraphQuery.callable("callee"))
+                WITH n, count(callee) AS outgoing
+                \(CodeGraphQuery.projection())
+                ORDER BY CASE
+                    WHEN lower(n.filePath) CONTAINS "route" OR lower(n.filePath) CONTAINS "controller" THEN 0
+                    WHEN lower(n.name) IN ["main", "init", "start", "run", "body"] THEN 1
+                    WHEN outgoing > 0 THEN 2 ELSE 3 END,
+                    n.filePath, n.startLine, n.id LIMIT \(limit + 1)
+                """
+        }
+        return CodeGraphResults(try await query(statement, in: root), limit: limit)
+    }
+
     public func calls(for id: String, in root: URL) async throws -> CodeCallGraph {
         let value = try CodeGraphQuery.literal(id)
         let limit = 20
@@ -335,7 +371,16 @@ enum CodeGraphQuery {
         "unggah": ["upload"]
     ]
 
-    static func search(_ term: String, limit: Int) throws -> String {
+    static func featureScope(site: URL, root: URL) throws -> String {
+        let siteComponents = site.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        let rootComponents = root.resolvingSymlinksInPath().standardizedFileURL.pathComponents
+        guard siteComponents.starts(with: rootComponents) else { throw CodeGraphError.projectUnavailable }
+        let relative = siteComponents.dropFirst(rootComponents.count).joined(separator: "/")
+        guard !relative.isEmpty else { return "" }
+        return " AND n.filePath STARTS WITH \(try literal(relative + "/"))"
+    }
+
+    static func search(_ term: String, limit: Int, scope: String = "") throws -> String {
         let term = term.lowercased()
         let value = try literal(term)
         let directRank = """
@@ -353,7 +398,7 @@ enum CodeGraphQuery {
         guard !isPath, isFeatureQuery, !keywords.isEmpty else {
             return """
                 MATCH (n)
-                WHERE \(callable()) AND (lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value))
+                WHERE \(callable())\(scope) AND (lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value))
                 \(projection())
                 ORDER BY CASE WHEN lower(n.name) = \(value) THEN 0 ELSE 1 END, n.name, n.filePath, n.id
                 LIMIT \(limit)
@@ -384,7 +429,7 @@ enum CodeGraphQuery {
         }
         let minimumScore = scorePerMatch * min(keywords.count, 2)
         return """
-            MATCH (n) WHERE \(callable())
+            MATCH (n) WHERE \(callable())\(scope)
             WITH n, \(directRank) AS directRank,
                  lower(n.name) AS symbolName, lower(n.filePath) AS filePath,
                  lower(n.description) AS description, lower(n.content) AS content
