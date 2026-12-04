@@ -1,5 +1,6 @@
 import Foundation
 import HerdyCore
+import LocalAuthentication
 import SwiftUI
 
 struct AssistantSite: Hashable {
@@ -85,6 +86,7 @@ final class AssistantViewModel: ObservableObject {
     @Published private(set) var sendError: String?
 
     private let store: AssistantSettingsStore
+    private let confirmCredentialSave: () async throws -> Void
     private var savedSessions: [Session: [Turn]] = [:]
     private var pendingAction: PendingAction?
     private var task: Task<Void, Never>?
@@ -104,13 +106,16 @@ final class AssistantViewModel: ObservableObject {
         }
     }
 
-    func saveDecisionProfile(_ draft: DecisionModelProfile, key input: String) throws {
+    func saveDecisionProfile(_ draft: DecisionModelProfile, key input: String) async throws {
         let draft = normalizedDecisionProfile(draft)
         let key = input.trimmingCharacters(in: .whitespacesAndNewlines)
         _ = try decisionClient(draft, key: key, useSavedKey: false)
+        let account = key.isEmpty ? nil : try decisionCredentialAccount(draft)
+        if account != nil { try await confirmCredentialSave() }
+        try Task.checkCancellation()
         var updated = settings
         updated.decision = draft
-        if !key.isEmpty, let account = try decisionCredentialAccount(draft) {
+        if let account {
             let oldKey = try store.key(account: account)
             let label = draft.connection.title
             try store.setKey(key, account: account, label: label)
@@ -194,8 +199,16 @@ final class AssistantViewModel: ObservableObject {
         return Session(site: site, provider: settings.activeProvider, baseURL: baseURL, model: profile.model)
     }
 
-    init(paths: HerdyPaths) {
-        store = AssistantSettingsStore(file: paths.rootDir.appendingPathComponent("assistant.json"))
+    convenience init(paths: HerdyPaths) {
+        self.init(store: AssistantSettingsStore(file: paths.rootDir.appendingPathComponent("assistant.json")))
+    }
+
+    init(store: AssistantSettingsStore, confirmCredentialSave: @escaping () async throws -> Void = {
+        let confirmed = try await LAContext().evaluatePolicy(.deviceOwnerAuthentication, localizedReason: "Save the Herdy AI credential in Keychain.")
+        guard confirmed else { throw LAError(.authenticationFailed) }
+    }) {
+        self.store = store
+        self.confirmCredentialSave = confirmCredentialSave
         do {
             settings = try store.load()
         } catch {
@@ -228,7 +241,7 @@ final class AssistantViewModel: ObservableObject {
         return try store.key(for: provider, endpoint: endpoint) != nil
     }
 
-    func save(_ profile: AssistantProfile, for provider: AssistantProvider, key input: String) throws {
+    func save(_ profile: AssistantProfile, for provider: AssistantProvider, key input: String) async throws {
         let endpoint = try AssistantEndpoint(profile.baseURL)
         var normalized = profile
         normalized.baseURL = endpoint.baseURL.absoluteString
@@ -238,6 +251,9 @@ final class AssistantViewModel: ObservableObject {
         guard !key.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
             throw AssistantError.invalidKey
         }
+
+        if !key.isEmpty { try await confirmCredentialSave() }
+        try Task.checkCancellation()
 
         let previous = session
         var updated = settings

@@ -1,8 +1,101 @@
+import Security
 import XCTest
 import HerdyCore
 @testable import HerdyApp
 
 final class AssistantWorkflowTests: XCTestCase {
+    @MainActor
+    func testCredentialSaveConfirmsOnceAndMigratesToDataProtectionKeychain() async throws {
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let settingsFile = root.appendingPathComponent("assistant.json")
+        let legacy = Data("old-key".utf8) as CFData
+        var hasLegacy = true
+        var protectedKey: CFData?
+        let makeStore = {
+            AssistantSettingsStore(
+                file: settingsFile,
+                useDataProtection: true,
+                updateKeychain: { query, attributes in
+                    XCTAssertEqual((query as NSDictionary)[kSecUseDataProtectionKeychain] as? Bool, true)
+                    guard protectedKey != nil else { return errSecItemNotFound }
+                    protectedKey = ((attributes as NSDictionary)[kSecValueData] as? Data).map { $0 as CFData }
+                    return errSecSuccess
+                },
+                addKeychain: { item, _ in
+                    XCTAssertEqual((item as NSDictionary)[kSecAttrAccessible] as? String, kSecAttrAccessibleWhenUnlockedThisDeviceOnly as String)
+                    XCTAssertNil((item as NSDictionary)[kSecAttrAccessControl])
+                    protectedKey = ((item as NSDictionary)[kSecValueData] as? Data).map { $0 as CFData }
+                    return errSecSuccess
+                },
+                deleteKeychain: { query in
+                    if (query as NSDictionary)[kSecUseDataProtectionKeychain] as? Bool == true {
+                        protectedKey = nil
+                    } else {
+                        hasLegacy = false
+                    }
+                    return errSecSuccess
+                },
+                readKeychain: { query, item in
+                    let protected = (query as NSDictionary)[kSecUseDataProtectionKeychain] as? Bool == true
+                    guard let key = protected ? protectedKey : (hasLegacy ? legacy : nil) else { return errSecItemNotFound }
+                    item?.pointee = key
+                    return errSecSuccess
+                }
+            )
+        }
+        var confirmations = 0
+        var cancel = true
+        let assistant = AssistantViewModel(store: makeStore()) {
+            confirmations += 1
+            if cancel { throw CancellationError() }
+        }
+        var profile = assistant.profile
+        profile.model = "mock"
+        do {
+            try await assistant.save(profile, for: .openAI, key: "new-key")
+            XCTFail("A canceled confirmation must stop the save")
+        } catch is CancellationError {}
+        XCTAssertNil(protectedKey)
+        XCTAssertTrue(hasLegacy)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: settingsFile.path))
+
+        cancel = false
+        try await assistant.save(profile, for: .openAI, key: "new-key")
+        XCTAssertFalse(hasLegacy)
+        let endpoint = try AssistantEndpoint(profile.baseURL)
+        // A fresh store uses the saved credential without evaluating the save policy.
+        let reopenedStore = makeStore()
+        XCTAssertEqual(try reopenedStore.key(for: .openAI, endpoint: endpoint), "new-key")
+        profile.model = "another-model"
+        try await assistant.save(profile, for: .openAI, key: "")
+        XCTAssertEqual(confirmations, 2)
+    }
+
+    @MainActor
+    func testConsecutiveMessagesReuseAuthorizedKeychainCredential() async throws {
+        let server = try AssistantMockServer()
+        defer { server.stop() }
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var keychainReads = 0
+        let store = AssistantSettingsStore(file: root.appendingPathComponent("assistant.json"), readKeychain: { _, item in
+            keychainReads += 1
+            item?.pointee = Data("fixture-key".utf8) as CFData
+            return errSecSuccess
+        })
+        let assistant = AssistantViewModel(store: store)
+        try await configure(assistant, baseURL: server.baseURL + "/saved-credential")
+
+        for message in ["First question", "Follow-up question"] {
+            XCTAssertTrue(assistant.send(message, context: nil, siteName: nil, logs: nil))
+            try await waitUntil { !assistant.isWorking }
+            XCTAssertEqual(assistant.turns.last?.answer, "JSON reply")
+            XCTAssertNil(assistant.turns.last?.error)
+        }
+        XCTAssertEqual(keychainReads, 1, "Each Keychain read can prompt for a password")
+    }
+
     @MainActor
     func testDiagnosisUsesCompactContextAndRoutesA2UIButtonToSiteDetails() async throws {
         let server = try AssistantMockServer()
@@ -27,7 +120,7 @@ final class AssistantWorkflowTests: XCTestCase {
         XCTAssertEqual(assistant.turns.last?.diagnosis?.result.health, .unavailable)
         XCTAssertTrue(assistant.turns.last?.history.isEmpty == true)
 
-        try configure(assistant, baseURL: server.baseURL + "/diagnosis")
+        try await configure(assistant, baseURL: server.baseURL + "/diagnosis")
         XCTAssertTrue(assistant.send("Why is this site down?", context: app.assistantContext(for: site),
                                      siteName: site.name, logs: nil, readSite: app.readAssistantSite))
         try await waitUntil { !assistant.isWorking }
@@ -55,7 +148,7 @@ final class AssistantWorkflowTests: XCTestCase {
         let root = try testDirectory()
         defer { try? FileManager.default.removeItem(at: root) }
         let assistant = AssistantViewModel(paths: HerdyPaths(rootDir: root))
-        try configure(assistant, baseURL: server.baseURL + "/json")
+        try await configure(assistant, baseURL: server.baseURL + "/json")
         XCTAssertTrue(assistant.send("Existing conversation", context: nil, siteName: nil, logs: nil))
         try await waitUntil { !assistant.isWorking }
         let savedProfile = assistant.profile
@@ -105,7 +198,7 @@ final class AssistantWorkflowTests: XCTestCase {
         defer { app.shutdown() }
         let site = try XCTUnwrap(app.sites.first)
         let assistant = app.assistant
-        try configure(assistant, baseURL: server.baseURL + "/actions")
+        try await configure(assistant, baseURL: server.baseURL + "/actions")
         app.openAssistant(for: site)
         XCTAssertEqual(app.selectedTab, .assistant)
         XCTAssertEqual(assistant.site, AssistantSite(site))
@@ -165,7 +258,7 @@ final class AssistantWorkflowTests: XCTestCase {
         XCTAssertEqual(engine.supervisor.state(for: site.id), .stopped)
 
         app.openAssistant(for: site)
-        try configure(assistant, baseURL: server.baseURL + "/summary-error")
+        try await configure(assistant, baseURL: server.baseURL + "/summary-error")
         let failingSummary = try await propose(.start)
         assistant.resolve(failingSummary, approved: true) { action, target in
             executions.append(action)
@@ -198,7 +291,7 @@ final class AssistantWorkflowTests: XCTestCase {
         let site = DetectedSite(id: "demo", name: "demo", domain: "demo.test", path: "/demo",
                                 runtime: .staticSite, documentRoot: "/demo")
         assistant.selectSite(AssistantSite(site))
-        try configure(assistant, baseURL: server.baseURL + "/privacy")
+        try await configure(assistant, baseURL: server.baseURL + "/privacy")
         XCTAssertTrue(assistant.send("SENTINEL prompt", context: "Demo", siteName: "demo", logs: "SENTINEL log"))
         try await waitUntil { !assistant.isWorking }
         XCTAssertTrue(assistant.turns.last?.answer.contains("SENTINEL log") == true)
@@ -212,9 +305,9 @@ final class AssistantWorkflowTests: XCTestCase {
         assistant.selectSite(AssistantSite(site))
         XCTAssertEqual(assistant.turns.count, 2)
 
-        try configure(assistant, baseURL: server.baseURL + "/json")
+        try await configure(assistant, baseURL: server.baseURL + "/json")
         XCTAssertTrue(assistant.turns.isEmpty)
-        try configure(assistant, baseURL: server.baseURL + "/privacy")
+        try await configure(assistant, baseURL: server.baseURL + "/privacy")
         XCTAssertEqual(assistant.turns.count, 2)
         try assistant.useProvider(.anthropic)
         XCTAssertTrue(assistant.turns.isEmpty)
@@ -230,12 +323,12 @@ final class AssistantWorkflowTests: XCTestCase {
     }
 
     @MainActor
-    private func configure(_ assistant: AssistantViewModel, baseURL: String) throws {
+    private func configure(_ assistant: AssistantViewModel, baseURL: String) async throws {
         var profile = AssistantProfile(provider: .openAI)
         profile.baseURL = baseURL
         profile.model = "mock"
         profile.streaming = false
-        try assistant.save(profile, for: .openAI, key: "")
+        try await assistant.save(profile, for: .openAI, key: "")
     }
 
     @MainActor

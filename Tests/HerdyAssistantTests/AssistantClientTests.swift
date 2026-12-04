@@ -237,6 +237,9 @@ final class AssistantMockServer {
             status = { 'auth' => 401, 'quota' => 429, 'reject' => 400, 'redirect' => 302 }.fetch(route, 200)
             location = route == 'redirect' ? "Location: /json/v1/chat/completions\r\n" : ""
             object = openai ? {choices: [{message: {content: 'JSON reply'}, finish_reason: 'stop'}]} : {content: [{type: 'text', text: 'JSON reply'}], stop_reason: 'end_turn'}
+            if route == 'saved-credential' && headers['authorization'] != 'Bearer fixture-key'
+              status = 401
+            end
             if route == 'decision-test'
               expected_models = ['openrouter/typesafe/jev-1.14', 'cf/@cf/cloudflare/clef-flash']
               valid = path == '/decision-test/v1/systemone' && expected_models.include?(request['model']) &&

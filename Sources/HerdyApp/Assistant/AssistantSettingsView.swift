@@ -11,6 +11,7 @@ struct AssistantSettingsView: View {
     @State private var message: String?
     @State private var error: String?
     @State private var confirmRemoval = false
+    @State private var saveTask: Task<Void, Never>?
     @State private var connectionTest: Task<Void, Never>?
     @State private var connectionResult: Result<Void, Error>?
 
@@ -35,13 +36,7 @@ struct AssistantSettingsView: View {
                 Toggle("Stream responses", isOn: $profile.streaming)
                 Toggle("Allow site tools and action proposals", isOn: $profile.siteActions)
                 HStack {
-                    Button("Save Profile") {
-                        run {
-                            try assistant.save(profile, for: provider, key: key)
-                            loadProfile()
-                            message = "Profile saved."
-                        }
-                    }
+                    Button("Save Profile", action: saveProfile)
                     .buttonStyle(.borderedProminent)
                     Button("Test Connection", action: testConnection)
                         .disabled(connectionTest != nil)
@@ -77,6 +72,7 @@ struct AssistantSettingsView: View {
                 if let error = error ?? assistant.settingsError { Text(error).font(.caption).foregroundStyle(.red) }
             }
             .padding(8)
+            .disabled(saveTask != nil)
         }
         .onAppear {
             provider = assistant.settings.activeProvider
@@ -86,7 +82,10 @@ struct AssistantSettingsView: View {
         .onChange(of: profile.baseURL) { refreshKeyStatus() }
         .onChange(of: profile) { resetConnectionTest() }
         .onChange(of: key) { resetConnectionTest() }
-        .onDisappear { resetConnectionTest() }
+        .onDisappear {
+            resetConnectionTest()
+            saveTask?.cancel()
+        }
         .alert("Remove this API key?", isPresented: $confirmRemoval) {
             Button("Remove API Key", role: .destructive) {
                 run {
@@ -125,6 +124,21 @@ struct AssistantSettingsView: View {
             guard !Task.isCancelled else { return }
             connectionResult = result
             connectionTest = nil
+        }
+    }
+
+    private func saveProfile() {
+        error = nil
+        message = nil
+        saveTask = Task { [profile, provider, key] in
+            defer { saveTask = nil }
+            do {
+                try await assistant.save(profile, for: provider, key: key)
+                loadProfile()
+                message = "Profile saved."
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
+            }
         }
     }
 

@@ -5,6 +5,25 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 HERDY_SIGN_IDENTITY="${HERDY_SIGN_IDENTITY:--}"
+HERDY_PROVISIONING_PROFILE="${HERDY_PROVISIONING_PROFILE:-}"
+ENTITLEMENTS="$ROOT_DIR/scripts/HerdyApp.entitlements"
+if [[ -n "$HERDY_PROVISIONING_PROFILE" ]]; then
+    if [[ "$HERDY_SIGN_IDENTITY" == "-" ]]; then
+        echo "A Developer ID signing identity is required with HERDY_PROVISIONING_PROFILE." >&2
+        exit 1
+    fi
+    PROFILE_WORK_DIR="$(mktemp -d)"
+    trap 'rm -rf "$PROFILE_WORK_DIR"' EXIT
+    security cms -D -i "$HERDY_PROVISIONING_PROFILE" -o "$PROFILE_WORK_DIR/profile.plist"
+    APP_ID="$(/usr/libexec/PlistBuddy -c 'Print :Entitlements:com.apple.application-identifier' "$PROFILE_WORK_DIR/profile.plist")"
+    if [[ ! "$APP_ID" =~ ^[A-Z0-9]{10}\.dev\.herdy\.app$ ]]; then
+        echo "Use a provisioning profile for the explicit app identifier dev.herdy.app." >&2
+        exit 1
+    fi
+    cp "$ENTITLEMENTS" "$PROFILE_WORK_DIR/HerdyApp.entitlements"
+    ENTITLEMENTS="$PROFILE_WORK_DIR/HerdyApp.entitlements"
+    /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $APP_ID" "$ENTITLEMENTS"
+fi
 BUILD_INFO="$("$ROOT_DIR/scripts/build-info.sh" "$ROOT_DIR")"
 IFS=$'\t' read -r RELEASE_VERSION BUILD_NUMBER SOURCE_COMMIT <<< "$BUILD_INFO"
 
@@ -119,7 +138,11 @@ EOF
 
 SIGN_ARGS=(--force --deep --sign "$HERDY_SIGN_IDENTITY")
 if [[ "$HERDY_SIGN_IDENTITY" != "-" ]]; then
-    SIGN_ARGS+=(--options runtime --timestamp --entitlements "$ROOT_DIR/scripts/HerdyApp.entitlements")
+    SIGN_ARGS+=(--options runtime --timestamp --entitlements "$ENTITLEMENTS")
+    if [[ -n "$HERDY_PROVISIONING_PROFILE" ]]; then
+        cp "$HERDY_PROVISIONING_PROFILE" "$APP_DIR/Contents/embedded.provisionprofile"
+        plutil -insert HerdyUsesDataProtectionKeychain -bool true "$APP_DIR/Contents/Info.plist"
+    fi
     echo "Code-signing bundle with identity: $HERDY_SIGN_IDENTITY"
 else
     echo "Code-signing bundle (ad-hoc)..."

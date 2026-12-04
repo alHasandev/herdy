@@ -115,7 +115,7 @@ final class FeatureGraphWorkflowTests: XCTestCase {
         var profile = AssistantProfile(provider: .openAI)
         profile.baseURL = server.baseURL + "/feature"
         profile.model = "mock"
-        try assistant.save(profile, for: .openAI, key: "")
+        try await assistant.save(profile, for: .openAI, key: "")
         let model = FeatureGraphModel(site: site, index: index, assistant: assistant, paths: paths)
         model.load()
         model.prepareCurrent()
@@ -157,7 +157,7 @@ final class FeatureGraphWorkflowTests: XCTestCase {
         relaunched.navigate(to: [])
 
         profile.model = "unavailable"
-        try assistant.save(profile, for: .openAI, key: "")
+        try await assistant.save(profile, for: .openAI, key: "")
         relaunched.prepareCurrent()
         try await waitForActivity(relaunched)
         relaunched.generate(reviewID: try XCTUnwrap(relaunched.review).id)
@@ -166,7 +166,7 @@ final class FeatureGraphWorkflowTests: XCTestCase {
         XCTAssertEqual(relaunched.tree, original)
 
         profile.model = "mock"
-        try assistant.save(profile, for: .openAI, key: "")
+        try await assistant.save(profile, for: .openAI, key: "")
         let graphFolder = root.appendingPathComponent("feature-graphs", isDirectory: true)
         let backup = root.appendingPathComponent("graph-backup", isDirectory: true)
         try FileManager.default.moveItem(at: graphFolder, to: backup)

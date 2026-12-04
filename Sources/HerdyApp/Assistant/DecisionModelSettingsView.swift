@@ -12,6 +12,7 @@ struct DecisionModelSettingsView: View {
     @State private var test: Task<Void, Never>?
     @State private var testResult: Result<Void, Error>?
     @State private var confirmRemoval = false
+    @State private var saveTask: Task<Void, Never>?
 
     private var isSeparateEndpoint: Bool {
         switch draft.connection {
@@ -41,15 +42,7 @@ struct DecisionModelSettingsView: View {
                     modelFields
                 }
                 HStack {
-                    Button("Save Decision Model") {
-                        perform {
-                            try assistant.saveDecisionProfile(draft, key: key)
-                            draft = assistant.settings.decision ?? DecisionModelProfile()
-                            key = ""
-                            status = draft.connection == .off ? "Decision model disabled." : "Decision model settings saved."
-                            refreshKeyStatus()
-                        }
-                    }
+                    Button("Save Decision Model", action: saveProfile)
                     .buttonStyle(.borderedProminent)
                     .disabled(test != nil)
 
@@ -80,6 +73,7 @@ struct DecisionModelSettingsView: View {
                 }
             }
             .padding(8)
+            .disabled(saveTask != nil)
         }
         .onAppear {
             draft = assistant.settings.decision ?? DecisionModelProfile()
@@ -95,7 +89,10 @@ struct DecisionModelSettingsView: View {
         .onChange(of: assistant.settings.activeProvider) {
             if draft.connection == .chatGateway { resetFeedback() }
         }
-        .onDisappear { cancelTest() }
+        .onDisappear {
+            cancelTest()
+            saveTask?.cancel()
+        }
         .alert("Remove this decision model key?", isPresented: $confirmRemoval) {
             Button("Remove Key", role: .destructive) {
                 perform {
@@ -141,6 +138,22 @@ struct DecisionModelSettingsView: View {
                 Text("Credential saved in macOS Keychain.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func saveProfile() {
+        resetFeedback()
+        saveTask = Task { [profile = draft, credential = key] in
+            defer { saveTask = nil }
+            do {
+                try await assistant.saveDecisionProfile(profile, key: credential)
+                draft = assistant.settings.decision ?? DecisionModelProfile()
+                key = ""
+                status = draft.connection == .off ? "Decision model disabled." : "Decision model settings saved."
+                refreshKeyStatus()
+            } catch {
+                if !Task.isCancelled { self.error = error.localizedDescription }
             }
         }
     }

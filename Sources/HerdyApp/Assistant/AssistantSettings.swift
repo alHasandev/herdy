@@ -63,8 +63,33 @@ struct DecisionModelProfile: Codable, Equatable {
     }
 }
 
-struct AssistantSettingsStore {
+@MainActor
+final class AssistantSettingsStore {
+    typealias KeychainRead = (CFDictionary, UnsafeMutablePointer<CFTypeRef?>?) -> OSStatus
+
     let file: URL
+    private let useDataProtection: Bool
+    private let readKeychain: KeychainRead
+    private let updateKeychain: (CFDictionary, CFDictionary) -> OSStatus
+    private let addKeychain: KeychainRead
+    private let deleteKeychain: (CFDictionary) -> OSStatus
+    private var cachedKeys: [String: String] = [:]
+
+    init(
+        file: URL,
+        useDataProtection: Bool = Bundle.main.object(forInfoDictionaryKey: "HerdyUsesDataProtectionKeychain") as? Bool == true,
+        updateKeychain: @escaping (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate,
+        addKeychain: @escaping KeychainRead = SecItemAdd,
+        deleteKeychain: @escaping (CFDictionary) -> OSStatus = SecItemDelete,
+        readKeychain: @escaping KeychainRead = SecItemCopyMatching
+    ) {
+        self.file = file
+        self.useDataProtection = useDataProtection
+        self.updateKeychain = updateKeychain
+        self.addKeychain = addKeychain
+        self.deleteKeychain = deleteKeychain
+        self.readKeychain = readKeychain
+    }
 
     func load() throws -> AssistantSettings {
         guard FileManager.default.fileExists(atPath: file.path) else { return AssistantSettings() }
@@ -81,11 +106,19 @@ struct AssistantSettingsStore {
     }
 
     func key(account: String) throws -> String? {
-        var query = keyQuery(account: account)
+        if let key = cachedKeys[account] { return key }
+        let key = try readKey(matching: keyQuery(account: account, dataProtection: useDataProtection))
+        let result = try key ?? (useDataProtection ? readKey(matching: keyQuery(account: account)) : nil)
+        cachedKeys[account] = result
+        return result
+    }
+
+    private func readKey(matching attributes: [String: Any]) throws -> String? {
+        var query = attributes
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        let status = readKeychain(query as CFDictionary, &item)
         if status == errSecItemNotFound { return nil }
         try checkKeychain(status)
         guard let data = item as? Data, let key = String(data: data, encoding: .utf8) else {
@@ -99,29 +132,50 @@ struct AssistantSettingsStore {
     }
 
     func setKey(_ key: String?, account: String, label: String) throws {
-        var query = keyQuery(account: account)
+        let legacyQuery = keyQuery(account: account)
+        let query = keyQuery(account: account, dataProtection: useDataProtection)
         guard let key else {
-            let status = SecItemDelete(query as CFDictionary)
-            if status != errSecItemNotFound { try checkKeychain(status) }
+            // Remove the fallback first so a failed deletion cannot restore an old credential.
+            if useDataProtection { try deleteKey(matching: legacyQuery) }
+            try deleteKey(matching: query)
+            cachedKeys.removeValue(forKey: account)
             return
         }
         let data = Data(key.utf8)
-        let status = SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
+        let status = updateKeychain(query as CFDictionary, [kSecValueData as String: data] as CFDictionary)
         if status == errSecItemNotFound {
-            query[kSecValueData as String] = data
-            query[kSecAttrLabel as String] = "Herdy AI Assistant · \(label)"
-            try checkKeychain(SecItemAdd(query as CFDictionary, nil))
+            var item = query
+            item[kSecValueData as String] = data
+            item[kSecAttrLabel as String] = "Herdy AI Assistant · \(label)"
+            if useDataProtection { item[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly }
+            try checkKeychain(addKeychain(item as CFDictionary, nil))
+            if useDataProtection {
+                do {
+                    try deleteKey(matching: legacyQuery)
+                } catch {
+                    try deleteKey(matching: query)
+                    throw error
+                }
+            }
         } else {
             try checkKeychain(status)
         }
+        cachedKeys[account] = key
     }
 
-    private func keyQuery(account: String) -> [String: Any] {
-        [
+    private func keyQuery(account: String, dataProtection: Bool = false) -> [String: Any] {
+        var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "dev.herdy.app.assistant",
             kSecAttrAccount as String: "\(file.path)\n\(account)"
         ]
+        if dataProtection { query[kSecUseDataProtectionKeychain as String] = true }
+        return query
+    }
+
+    private func deleteKey(matching query: [String: Any]) throws {
+        let status = deleteKeychain(query as CFDictionary)
+        if status != errSecItemNotFound { try checkKeychain(status) }
     }
 
     private func checkKeychain(_ status: OSStatus) throws {

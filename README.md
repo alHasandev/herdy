@@ -134,6 +134,7 @@ Hasilnya berada di `dist/Herdy-0.1.0.dmg` beserta checksum `.sha256`.
   ```bash
   HERDY_SIGN_IDENTITY="Developer ID Application: Nama Anda (TEAMID)" ./scripts/build-dmg.sh
   ```
+- Sertakan `HERDY_PROVISIONING_PROFILE=/path/Herdy.provisionprofile` untuk memakai Data Protection Keychain. Gunakan profil Developer ID untuk App ID `dev.herdy.app` dari tim penandatangan yang sama dan sertakan profil saat membuat build pembaruan. Herdy mengonfirmasi penyimpanan API key dengan Touch ID atau password Mac. API key lama pindah ke Data Protection Keychain saat disimpan ulang. Build ad-hoc memakai login Keychain, yang bisa meminta izin saat Herdy membacanya pertama kali setelah aplikasi dibuka kembali.
 - **Catatan saat membuka di Mac lain (build ad-hoc tanpa Developer ID)**: klik kanan `Herdy.app` → **Open**, atau jalankan `xattr -dr com.apple.quarantine /Applications/Herdy.app`.
 
 ## CLI Quick Reference

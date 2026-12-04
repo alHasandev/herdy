@@ -13,7 +13,7 @@ final class DecisionModelSettingsTests: XCTestCase {
     }
 
     @MainActor
-    func testDecisionProfilePersistsIndependentlyOfChatProfile() throws {
+    func testDecisionProfilePersistsIndependentlyOfChatProfile() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -22,17 +22,17 @@ final class DecisionModelSettingsTests: XCTestCase {
         var chat = assistant.profile
         chat.baseURL = "http://localhost:20128/v1"
         chat.model = "chat-model"
-        try assistant.save(chat, for: .openAI, key: "")
+        try await assistant.save(chat, for: .openAI, key: "")
 
         let decision = DecisionModelProfile(connection: .chatGateway, model: " openrouter/typesafe/jev-1.14 ")
-        try assistant.saveDecisionProfile(decision, key: "")
+        try await assistant.saveDecisionProfile(decision, key: "")
 
         let reopened = AssistantViewModel(paths: paths)
         XCTAssertEqual(reopened.profile, chat)
         XCTAssertEqual(reopened.settings.decision?.connection, .chatGateway)
         XCTAssertEqual(reopened.settings.decision?.model, "openrouter/typesafe/jev-1.14")
 
-        try reopened.saveDecisionProfile(DecisionModelProfile(), key: "")
+        try await reopened.saveDecisionProfile(DecisionModelProfile(), key: "")
         XCTAssertEqual(AssistantViewModel(paths: paths).settings.decision?.connection, .off)
     }
 
@@ -47,7 +47,7 @@ final class DecisionModelSettingsTests: XCTestCase {
         var chat = assistant.profile
         chat.baseURL = server.baseURL + "/decision-test/v1"
         chat.model = "chat-model"
-        try assistant.save(chat, for: .openAI, key: "")
+        try await assistant.save(chat, for: .openAI, key: "")
 
         for model in ["openrouter/typesafe/jev-1.14", "cf/@cf/cloudflare/clef-flash"] {
             let draft = DecisionModelProfile(connection: .chatGateway, model: model)
