@@ -10,6 +10,9 @@ struct AssistantView: View {
     @State private var showContext = false
     @State private var showLogReview = false
     @State private var showsConfirmation = false
+    @FocusState private var isDraftFocused: Bool
+
+    private let chatWidth: CGFloat = 720
 
     private var selectedSite: DetectedSite? {
         viewModel.sites.first { AssistantSite($0) == assistant.site }
@@ -18,13 +21,27 @@ struct AssistantView: View {
     private var context: String? { selectedSite.map { viewModel.assistantContext(for: $0) } }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider()
-            transcript
-            Divider()
-            composer
+        GeometryReader { geometry in
+            let showsSidebar = geometry.size.width >= 780
+
+            HStack(spacing: 0) {
+                if showsSidebar {
+                    contextSidebar
+                    Divider()
+                }
+                VStack(spacing: 0) {
+                    header(showsSidebar: showsSidebar)
+                    Divider()
+                    if assistant.turns.isEmpty {
+                        welcome
+                    } else {
+                        transcript
+                    }
+                    composer
+                }
+            }
         }
+        .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             validateSite()
             showsConfirmation = assistant.confirmation != nil
@@ -43,78 +60,237 @@ struct AssistantView: View {
         }
     }
 
-    private var header: some View {
-        HStack(spacing: 12) {
-            Text("Assistant").font(.title2.bold())
-            Spacer()
-            Picker("Site", selection: Binding(get: { assistant.site }, set: { assistant.selectSite($0) })) {
-                Text("General").tag(nil as AssistantSite?)
-                ForEach(viewModel.sites) { site in
-                    Text(verbatim: site.name).tag(Optional(AssistantSite(site)))
+    private var newChatButton: some View {
+        Button {
+            assistant.newChat()
+            clearDraft()
+            isDraftFocused = true
+        } label: {
+            Label("New Chat", systemImage: "square.and.pencil")
+                .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.bordered)
+        .disabled(assistant.turns.isEmpty)
+    }
+
+    private var contextSidebar: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            newChatButton
+                .controlSize(.large)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Chat context")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .accessibilityAddTraits(.isHeader)
+
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        contextRow("General", icon: "bubble.left", site: nil)
+                        ForEach(viewModel.sites) { site in
+                            contextRow(site.name, icon: "globe", site: AssistantSite(site))
+                        }
+                    }
                 }
             }
-            .fixedSize()
-            Button("New Chat") {
-                assistant.newChat()
-                clearDraft()
-            }
-            .disabled(assistant.turns.isEmpty)
         }
-        .padding(16)
+        .padding(12)
+        .frame(width: 184)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(.quaternary.opacity(0.45))
+    }
+
+    private func contextRow(_ title: String, icon: String, site: AssistantSite?) -> some View {
+        let isSelected = assistant.site == site
+        return Button {
+            assistant.selectSite(site)
+        } label: {
+            Label {
+                Text(verbatim: title)
+                    .lineLimit(1)
+            } icon: {
+                Image(systemName: icon)
+                    .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 7)
+            .background {
+                if isSelected {
+                    RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.13))
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+        .help(title)
+    }
+
+    private func header(showsSidebar: Bool) -> some View {
+        HStack(spacing: 12) {
+            Label("AI Assistant", systemImage: "bubble.left.and.text.bubble.right")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            if showsSidebar {
+                Text(verbatim: selectedSite?.name ?? "General")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help(selectedSite?.name ?? "General")
+            } else {
+                Picker("Chat context", selection: Binding(get: { assistant.site }, set: { assistant.selectSite($0) })) {
+                    Text("General").tag(nil as AssistantSite?)
+                    ForEach(viewModel.sites) { site in
+                        Text(verbatim: site.name).tag(Optional(AssistantSite(site)))
+                    }
+                }
+                .labelsHidden()
+                .frame(maxWidth: 200)
+                newChatButton.fixedSize()
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+    }
+
+    private var welcome: some View {
+        ScrollView {
+            VStack(spacing: 12) {
+                Image(systemName: selectedSite == nil ? "bubble.left.and.text.bubble.right" : "globe")
+                    .font(.system(size: 24, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 52, height: 52)
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
+                    .accessibilityHidden(true)
+
+                Text(selectedSite.map { "Ask about \($0.name)" } ?? "What are you working on?")
+                    .font(.largeTitle.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .accessibilityAddTraits(.isHeader)
+                Text(selectedSite == nil ? "Get help with your local development setup." : "Check the site's runtime, health, or process logs.")
+                    .foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 160), spacing: 8)], spacing: 8) {
+                    ForEach(suggestions, id: \.title) { suggestion in
+                        Button {
+                            draft = suggestion.prompt
+                            isDraftFocused = true
+                        } label: {
+                            Label(suggestion.title, systemImage: suggestion.icon)
+                                .frame(maxWidth: .infinity, minHeight: 24, alignment: .leading)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.large)
+                        .help(suggestion.prompt)
+                    }
+                }
+                .padding(.top, 8)
+            }
+            .frame(maxWidth: 540)
+            .padding(.horizontal, 20)
+            .padding(.vertical, 42)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var suggestions: [(title: String, icon: String, prompt: String)] {
+        if selectedSite == nil {
+            return [
+                ("Local HTTPS", "lock", "How do I set up HTTPS for a local site in Herdy?"),
+                ("Choose a runtime", "cpu", "How do I choose a runtime for a local project in Herdy?"),
+                ("Site won't load", "exclamationmark.circle", "What should I check when a local site won't load?")
+            ]
+        }
+        return [
+            ("Runtime status", "cpu", "What does this site's runtime and process status tell me?"),
+            ("Site health", "heart.text.square", "What does the current site health indicate, and what should I check next?"),
+            ("Diagnose logs", "doc.text.magnifyingglass", "Help me diagnose this site from the process logs I review and attach.")
+        ]
     }
 
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
-                    if assistant.turns.isEmpty {
-                        Text(selectedSite == nil ? "Ask about local development." : "Ask about this site's runtime, health, or logs.")
-                            .foregroundStyle(.secondary)
-                    }
+                LazyVStack(alignment: .leading, spacing: 24) {
                     ForEach(assistant.turns) { turn in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text("You").font(.caption.bold()).foregroundStyle(.secondary)
-                            Text(verbatim: turn.user).textSelection(.enabled)
-                            if turn.usedLogs {
-                                Text("Turn included logs and stays out of future requests.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            if !turn.answer.isEmpty {
-                                Text("Assistant").font(.caption.bold()).foregroundStyle(.secondary)
-                                Text(verbatim: turn.answer).textSelection(.enabled)
-                            }
-                            if let outcome = turn.outcome {
-                                Label {
-                                    Text(verbatim: outcome.message)
-                                } icon: {
-                                    Image(systemName: outcome.isError ? "exclamationmark.circle" : "checkmark.circle")
-                                }
-                                .font(.callout)
-                                .padding(8)
-                                .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
-                                .textSelection(.enabled)
-                            }
-                            if !turn.summary.isEmpty {
-                                Text(verbatim: turn.summary).textSelection(.enabled)
-                            }
-                            if let error = turn.error {
-                                Text(error).font(.callout).foregroundStyle(.secondary)
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                        transcriptTurn(turn)
                     }
                     if assistant.isWorking {
-                        ProgressView().controlSize(.small).accessibilityLabel("Waiting for Assistant")
+                        HStack(spacing: 8) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .accessibilityHidden(true)
+                            Text("Assistant is responding…")
+                        }
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
                     }
                     Color.clear.frame(height: 1).id("transcript-end").accessibilityHidden(true)
                 }
-                .padding(16)
+                .frame(maxWidth: chatWidth)
+                .padding(20)
+                .frame(maxWidth: .infinity)
             }
             .defaultScrollAnchor(.bottom)
             .onChange(of: assistant.turns.last?.id) { proxy.scrollTo("transcript-end", anchor: .bottom) }
             .onChange(of: assistant.turns.last?.answer) { proxy.scrollTo("transcript-end", anchor: .bottom) }
+            .onChange(of: assistant.turns.last?.outcome?.message) { proxy.scrollTo("transcript-end", anchor: .bottom) }
             .onChange(of: assistant.turns.last?.summary) { proxy.scrollTo("transcript-end", anchor: .bottom) }
+            .onChange(of: assistant.turns.last?.error) { proxy.scrollTo("transcript-end", anchor: .bottom) }
+            .onChange(of: assistant.isWorking) { proxy.scrollTo("transcript-end", anchor: .bottom) }
+        }
+    }
+
+    private func transcriptTurn(_ turn: AssistantViewModel.Turn) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("You").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text(verbatim: turn.user).textSelection(.enabled)
+                if turn.usedLogs {
+                    Label("Turn included logs and stays out of future requests.", systemImage: "paperclip")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .padding(12)
+            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+
+            if !turn.answer.isEmpty || turn.outcome != nil || !turn.summary.isEmpty || turn.error != nil {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Assistant", systemImage: "bubble.left")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    if !turn.answer.isEmpty {
+                        Text(verbatim: turn.answer).textSelection(.enabled)
+                    }
+                    if let outcome = turn.outcome {
+                        Label {
+                            Text(verbatim: outcome.message)
+                        } icon: {
+                            Image(systemName: outcome.isError ? "exclamationmark.circle" : "checkmark.circle")
+                                .foregroundStyle(outcome.isError ? Color.red : Color.green)
+                        }
+                        .font(.callout)
+                        .padding(8)
+                        .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
+                        .textSelection(.enabled)
+                    }
+                    if !turn.summary.isEmpty {
+                        Text(verbatim: turn.summary).textSelection(.enabled)
+                    }
+                    if let error = turn.error {
+                        Label(error, systemImage: "exclamationmark.circle")
+                            .font(.callout)
+                            .foregroundStyle(.red)
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
     }
 
@@ -125,46 +301,85 @@ struct AssistantView: View {
                 Text([assistant.settings.activeProvider.title, endpoint?.host, configuredModel].compactMap { $0 }.joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Spacer()
                 Button(configuredModel == nil ? "Configure Provider…" : "AI Settings") { viewModel.selectedTab = .settings }
                     .buttonStyle(.link)
             }
             if let context {
-                DisclosureGroup("Site context", isExpanded: $showContext) {
-                    Text(verbatim: context)
-                        .font(.caption.monospaced())
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .textSelection(.enabled)
-                        .padding(.top, 4)
-                }
-                HStack {
-                    Button(attachedLogs == nil ? "Review Process Logs…" : "Review Attached Logs…") {
+                HStack(spacing: 8) {
+                    Button {
+                        showContext.toggle()
+                    } label: {
+                        Label("Site Context", systemImage: "info.circle")
+                    }
+                    .popover(isPresented: $showContext) {
+                        ScrollView {
+                            Text(verbatim: context)
+                                .font(.callout.monospaced())
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                                .padding(12)
+                        }
+                        .frame(width: 320, height: 180)
+                    }
+
+                    Button {
                         showLogReview = true
+                    } label: {
+                        Label(attachedLogs == nil ? "Review Process Logs…" : "Review Attached Logs…", systemImage: "paperclip")
                     }
                     .disabled(!hasProcessLogs && attachedLogs == nil)
                     if attachedLogs != nil {
                         Button("Remove Logs") { attachedLogs = nil }
                     }
                 }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
             }
             if let error = assistant.sendError ?? assistant.settingsError {
-                Text(error).font(.callout).foregroundStyle(.red)
+                Label(error, systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .textSelection(.enabled)
             }
             HStack(alignment: .bottom) {
-                TextField("Message", text: $draft, axis: .vertical)
+                TextField("Message Assistant", text: $draft, axis: .vertical)
                     .lineLimit(2...5)
-                    .textFieldStyle(.roundedBorder)
+                    .textFieldStyle(.plain)
+                    .focused($isDraftFocused)
+                    .padding(.vertical, 4)
                 if assistant.isWorking {
-                    Button("Stop") { assistant.stop() }
+                    Button {
+                        assistant.stop()
+                    } label: {
+                        Label("Stop", systemImage: "stop.fill")
+                    }
+                    .buttonStyle(.bordered)
                 } else {
-                    Button("Send") { send() }
-                        .keyboardShortcut(.return, modifiers: [.command])
-                        .buttonStyle(.borderedProminent)
-                        .disabled(assistant.confirmation != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button {
+                        send()
+                    } label: {
+                        Label("Send", systemImage: "arrow.up")
+                    }
+                    .keyboardShortcut(.return, modifiers: [.command])
+                    .buttonStyle(.borderedProminent)
+                    .disabled(assistant.confirmation != nil || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
+            .padding(12)
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(isDraftFocused ? AnyShapeStyle(Color.accentColor) : AnyShapeStyle(.quaternary))
+                    .allowsHitTesting(false)
+            }
         }
-        .padding(16)
+        .frame(maxWidth: chatWidth)
+        .padding(.horizontal, 20)
+        .padding(.vertical, 14)
+        .frame(maxWidth: .infinity)
+        .background(alignment: .top) { Divider() }
         .sheet(isPresented: $showLogReview) {
             if let site = selectedSite {
                 AssistantLogReview(
