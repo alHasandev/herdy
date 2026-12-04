@@ -19,6 +19,7 @@ struct SettingsView: View {
                     .font(.title2.bold())
 
                 AssistantSettingsView(assistant: viewModel.assistant)
+                DecisionModelSettingsView(assistant: viewModel.assistant)
                 SourceUpdateView(updater: viewModel.sourceUpdater)
 
                 // Parked Directories

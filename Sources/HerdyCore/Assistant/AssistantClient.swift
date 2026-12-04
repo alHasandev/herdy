@@ -307,7 +307,7 @@ public struct AssistantClient {
     static func isToolName(_ name: String) -> Bool { name == toolName }
 }
 
-private final class AssistantRedirectDelegate: NSObject, URLSessionTaskDelegate {
+final class AssistantRedirectDelegate: NSObject, URLSessionTaskDelegate {
     func urlSession(
         _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
         newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void

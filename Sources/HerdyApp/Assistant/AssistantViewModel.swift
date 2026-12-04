@@ -96,6 +96,85 @@ final class AssistantViewModel: ObservableObject {
         try client(for: settings.activeProvider, profile: profile)
     }
 
+    func testDecisionConnection(_ draft: DecisionModelProfile, key input: String) async throws {
+        let draft = normalizedDecisionProfile(draft)
+        let input = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let client = try decisionClient(draft, key: input.isEmpty ? nil : input, useSavedKey: true) {
+            try await client.testConnection()
+        }
+    }
+
+    func saveDecisionProfile(_ draft: DecisionModelProfile, key input: String) throws {
+        let draft = normalizedDecisionProfile(draft)
+        let key = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = try decisionClient(draft, key: key, useSavedKey: false)
+        var updated = settings
+        updated.decision = draft
+        if !key.isEmpty, let account = try decisionCredentialAccount(draft) {
+            let oldKey = try store.key(account: account)
+            let label = draft.connection.title
+            try store.setKey(key, account: account, label: label)
+            do {
+                try store.save(updated)
+            } catch {
+                try store.setKey(oldKey, account: account, label: label)
+                throw error
+            }
+        } else {
+            try store.save(updated)
+        }
+        settings = updated
+        settingsError = nil
+    }
+
+    func hasDecisionKey(_ draft: DecisionModelProfile) throws -> Bool {
+        guard let account = try decisionCredentialAccount(normalizedDecisionProfile(draft)) else { return false }
+        return try store.key(account: account) != nil
+    }
+
+    func removeDecisionKey(_ draft: DecisionModelProfile) throws {
+        guard let account = try decisionCredentialAccount(normalizedDecisionProfile(draft)) else { return }
+        try store.setKey(nil, account: account, label: draft.connection.title)
+    }
+
+    private func normalizedDecisionProfile(_ draft: DecisionModelProfile) -> DecisionModelProfile {
+        var draft = draft
+        draft.model = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.baseURL = (try? AssistantEndpoint(draft.baseURL))?.baseURL.absoluteString ?? draft.baseURL
+        draft.cloudflareAccountID = draft.cloudflareAccountID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return draft
+    }
+
+    private func decisionCredentialAccount(_ draft: DecisionModelProfile) throws -> String? {
+        switch draft.connection {
+        case .off, .chatGateway: return nil
+        case .jev, .clef, .custom:
+            return draft.credentialAccount(for: try AssistantEndpoint(draft.endpoint))
+        }
+    }
+
+    private func decisionClient(_ draft: DecisionModelProfile, key: String?, useSavedKey: Bool) throws -> DecisionModelClient? {
+        switch draft.connection {
+        case .off:
+            return nil
+        case .chatGateway:
+            let endpoint = try AssistantEndpoint(profile.baseURL)
+            let savedKey = useSavedKey ? try store.key(for: settings.activeProvider, endpoint: endpoint) : nil
+            return try DecisionModelClient(systemOneBaseURL: profile.baseURL, model: draft.model, apiKey: savedKey)
+        case .jev, .clef, .custom:
+            let savedKey: String?
+            if useSavedKey, key == nil, let account = try decisionCredentialAccount(draft) {
+                savedKey = try store.key(account: account)
+            } else {
+                savedKey = key
+            }
+            if draft.connection == .clef {
+                return try DecisionModelClient(cloudflareAccountID: draft.cloudflareAccountID, model: draft.model, apiKey: savedKey)
+            }
+            return try DecisionModelClient(systemOneBaseURL: draft.endpoint, model: draft.model, apiKey: savedKey)
+        }
+    }
+
     func testConnection(_ profile: AssistantProfile, for provider: AssistantProvider, key input: String) async throws {
         var draft = profile
         draft.model = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)

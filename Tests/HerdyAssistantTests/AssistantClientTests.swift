@@ -237,6 +237,14 @@ final class AssistantMockServer {
             status = { 'auth' => 401, 'quota' => 429, 'reject' => 400, 'redirect' => 302 }.fetch(route, 200)
             location = route == 'redirect' ? "Location: /json/v1/chat/completions\r\n" : ""
             object = openai ? {choices: [{message: {content: 'JSON reply'}, finish_reason: 'stop'}]} : {content: [{type: 'text', text: 'JSON reply'}], stop_reason: 'end_turn'}
+            if route == 'decision-test'
+              expected_models = ['openrouter/typesafe/jev-1.14', 'cf/@cf/cloudflare/clef-flash']
+              valid = path == '/decision-test/v1/systemone' && expected_models.include?(request['model']) &&
+                      request['state'] == 'A red apple.' && request.keys.sort == ['model', 'questions', 'state'] &&
+                      request.dig('questions', 'selection', 'type') == 'choice'
+              status = 400 unless valid
+              object = {answers: {selection: {choice: 'red', probabilities: {red: 0.95, blue: 0.05}}}}
+            end
             if route == 'connection-test'
               expected_path = request['model'] == 'draft-openAI' ? '/connection-test/chat/completions' : '/connection-test/messages'
               unless path == expected_path && ['draft-openAI', 'draft-anthropic'].include?(request['model']) &&
