@@ -2,6 +2,35 @@ import XCTest
 @testable import HerdyCore
 
 final class AssistantClientTests: XCTestCase {
+    func testFlowchartSymbolsPreserveDeclaredKindsAndInferLegacyBranches() throws {
+        let result = try AssistantFlowchart.decodeResponse(#"""
+        {"diagram":{"title":"Checkout","nodes":[
+          {"id":"check","label":"Payment approved?","kind":"decision"},
+          {"id":"legacy","label":"Manual review"},
+          {"id":"dispatch","label":"Parallel dispatch","kind":"process"},
+          {"id":"entry","label":"Start checkout","kind":"terminator"},
+          {"id":"input","label":"Payment details","kind":"input_output"},
+          {"id":"service","label":"Authorize payment","kind":"subprocess"},
+          {"id":"receipt","label":"Receipt","kind":"document"},
+          {"id":"store","label":"Orders database","kind":"database"},
+          {"id":"connector","label":"A","kind":"connector"},
+          {"id":"end","label":"Done"}
+        ],"edges":[
+          {"from":"check","to":"legacy","label":"Review"},
+          {"from":"legacy","to":"dispatch","label":"Approved"},
+          {"from":"legacy","to":"end","label":"Rejected"},
+          {"from":"dispatch","to":"check"},
+          {"from":"dispatch","to":"end"}
+        ]}}
+        """#)
+        guard case .diagram(let diagram) = result else { return XCTFail("Expected a flowchart") }
+        XCTAssertEqual(diagram.resolvedNodeKinds, [
+            "check": .decision, "legacy": .decision, "dispatch": .process,
+            "entry": .terminator, "input": .inputOutput, "service": .subprocess,
+            "receipt": .document, "store": .database, "connector": .connector, "end": .terminator
+        ])
+    }
+
     func testEndpointPreservesGatewayPrefixAndRequiresTLSOffLoopback() throws {
         for address in ["http://localhost:1234/v1", "http://127.0.0.1:1234/v1", "http://[::1]:1234/v1"] {
             XCTAssertTrue(try AssistantEndpoint(address).isLoopback)
@@ -248,6 +277,31 @@ final class AssistantMockServer {
               status = 400 unless valid
               object = {answers: {selection: {choice: 'red', probabilities: {red: 0.95, blue: 0.05}}}}
             end
+            if route == 'flowchart'
+              if path.end_with?('/systemone')
+                choice = request['state'].include?('offline') ? nil : 'create'
+                status = 503 unless choice
+                options = request.dig('questions', 'selection', 'criteria')
+                status = 400 unless request.keys.sort == ['model', 'questions', 'state'] &&
+                                    request['state'].start_with?('Gambarkan') && options.key?('create')
+                probabilities = options.keys.to_h { |name| [name, name == choice ? 1 : 0] }
+                object = {answers: {selection: {choice: choice, probabilities: probabilities}}}
+              elsif request.fetch('messages').first['content'].include?('one directed flowchart')
+                input = JSON.parse(request.fetch('messages').last['content'])
+                prompt = input.fetch('request')
+                previous = input['previousDiagram']
+                title = previous ? "Revision of #{previous.fetch('title')}" : (prompt.include?('second') ? 'Second flowchart' : 'Checkout flowchart')
+                destination = prompt.include?('invalid') ? 'missing' : 'check'
+                status = 400 if request['tools'] || input.keys.sort != (previous ? ['previousDiagram', 'request'] : ['request'])
+                diagram = {
+                  title: title,
+                  nodes: [{id: 'start', label: 'Start', kind: 'process'},
+                          {id: 'check', label: 'Payment approved?', kind: 'decision', detail: 'Verify payment status'}],
+                  edges: [{from: 'start', to: destination, label: 'Proceed'}, {from: 'check', to: 'start', label: 'Retry'}]
+                }
+                object[:choices][0][:message][:content] = JSON.generate(diagram: diagram)
+              end
+            end
             if route == 'connection-test'
               expected_path = request['model'] == 'draft-openAI' ? '/connection-test/chat/completions' : '/connection-test/messages'
               unless path == expected_path && ['draft-openAI', 'draft-anthropic'].include?(request['model']) &&
@@ -298,12 +352,14 @@ final class AssistantMockServer {
               input = JSON.parse(request.fetch('messages').last.fetch('content'))
               status = 400 unless !request['tools'] && input['evidence'].any? { |entry| entry['code'].include?('function checkout()') }
               status = 503 if request['model'] == 'unavailable'
+              nodes = [
+                {id: 'checkout', title: {en: 'Checkout', id: 'Pembayaran'}, summary: {en: 'Place order', id: 'Buat pesanan'}, inferred: false, references: ['e1']},
+                {id: 'notify', title: {en: 'Notify', id: 'Beri tahu'}, summary: {en: 'May send a receipt', id: 'Mungkin mengirim kuitansi'}, inferred: true, references: []}
+              ]
+              nodes.first[:kind] = 'decision' if input.fetch('level') > 0
               graph = JSON.generate(
                 title: {en: 'Example feature flow', id: 'Contoh alur fitur'}, limitation: {en: '', id: ''},
-                nodes: [
-                  {id: 'checkout', title: {en: 'Checkout', id: 'Pembayaran'}, summary: {en: 'Place order', id: 'Buat pesanan'}, inferred: false, references: ['e1']},
-                  {id: 'notify', title: {en: 'Notify', id: 'Beri tahu'}, summary: {en: 'May send a receipt', id: 'Mungkin mengirim kuitansi'}, inferred: true, references: []}
-                ],
+                nodes: nodes,
                 edges: [{from: 'checkout', to: 'notify', label: {en: 'Success', id: 'Berhasil'}, inferred: true, references: []}]
               )
               object = openai ? {choices: [{message: {content: graph}, finish_reason: 'stop'}]} : {content: [{type: 'text', text: graph}], stop_reason: 'end_turn'}

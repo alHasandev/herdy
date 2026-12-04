@@ -73,6 +73,70 @@ final class AssistantWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testFlowchartRoutesRendersAndRevisesTheOpenVersion() async throws {
+        let server = try AssistantMockServer()
+        defer { server.stop() }
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assistant = AssistantViewModel(paths: HerdyPaths(rootDir: root))
+        try await configure(assistant, baseURL: server.baseURL + "/flowchart")
+        try await assistant.saveDecisionProfile(.init(connection: .chatGateway, model: "mock-jev"), key: "")
+
+        XCTAssertTrue(assistant.send("Create a flowchart for checkout", context: nil, siteName: nil, logs: nil))
+        try await waitUntil { !assistant.isWorking }
+        let original = try XCTUnwrap(assistant.turns.last)
+        let diagram = try XCTUnwrap(original.flowchart, original.error ?? "")
+        XCTAssertEqual(diagram.resolvedNodeKinds, ["start": .process, "check": .decision])
+        XCTAssertEqual(diagram.edges.last?.label, "Retry")
+        XCTAssertNil(assistant.openCanvasID)
+
+        XCTAssertTrue(assistant.send("Gambarkan proses pembayaran second", context: nil, siteName: nil, logs: nil))
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertEqual(assistant.turns.last?.flowchart?.title, "Second flowchart")
+
+        var fullscreenWasRequested = false
+        let rendering = try AssistantFlowchartView.makeRendering(
+            for: diagram,
+            openCanvas: { assistant.showCanvas(for: original.id) },
+            openFullscreen: { fullscreenWasRequested = true }
+        )
+        let surface = try XCTUnwrap(rendering.processor.surfaceGroupModel["flowchart"])
+        let column = try XCTUnwrap(surface.rootNode?.child(for: "child"))
+        XCTAssertTrue(column.children(for: "children").contains { $0.type == "FlowchartPreview" })
+        let actions = try XCTUnwrap(column.children(for: "children").first { $0.id == "actions" })
+        let fullscreenButton = try XCTUnwrap(actions.children(for: "children").first { $0.id == "open_fullscreen" })
+        let fullscreen = try XCTUnwrap(fullscreenButton.action(for: "action", userActivation: true))
+        fullscreen()
+        try await waitUntil { fullscreenWasRequested }
+        XCTAssertNil(assistant.openCanvasID)
+
+        let button = try XCTUnwrap(actions.children(for: "children").first { $0.id == "open_canvas" })
+        let open = try XCTUnwrap(button.action(for: "action", userActivation: true))
+        open()
+        try await waitUntil { assistant.openCanvasID == original.id }
+
+        XCTAssertTrue(assistant.send("Add a failure branch", context: nil, siteName: nil, logs: nil))
+        try await waitUntil { !assistant.isWorking }
+        let revision = try XCTUnwrap(assistant.turns.last)
+        XCTAssertEqual(revision.flowchart?.title, "Revision of Checkout flowchart")
+        XCTAssertEqual(assistant.openCanvasID, revision.id)
+        XCTAssertEqual(assistant.turns.first?.flowchart, diagram)
+
+        XCTAssertTrue(assistant.send("Add an invalid branch", context: nil, siteName: nil, logs: nil))
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertEqual(assistant.turns.last?.error, AssistantError.invalidFlowchart.localizedDescription)
+        XCTAssertEqual(assistant.openCanvasID, revision.id)
+
+        XCTAssertTrue(assistant.send("Gambarkan proses offline", context: nil, siteName: nil, logs: nil))
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertEqual(assistant.turns.last?.answer, "JSON reply")
+        XCTAssertEqual(assistant.openCanvasID, revision.id)
+
+        assistant.newChat()
+        XCTAssertNil(assistant.openCanvasID)
+    }
+
+    @MainActor
     func testConsecutiveMessagesReuseAuthorizedKeychainCredential() async throws {
         let server = try AssistantMockServer()
         defer { server.stop() }

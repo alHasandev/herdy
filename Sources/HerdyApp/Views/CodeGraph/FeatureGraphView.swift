@@ -98,7 +98,7 @@ private struct FeatureGraphView: View {
 
     private func graphPane(_ branch: FeatureGraphBranch) -> some View {
         HStack(spacing: 0) {
-            FeatureGraphCanvas(diagram: branch.diagram, language: language, selection: $model.selectedNode,
+            FeatureGraphCanvas(branch: branch, language: language, selection: $model.selectedNode,
                                canDrillDown: branch.path.count < 3 && model.activity == nil) { id in
                 drillDown(id)
             }
@@ -140,7 +140,7 @@ private struct FeatureGraphView: View {
                     }
                     Menu("Export") {
                         ForEach([DiagramExportFormat.markdown, .png, .pdf]) { format in
-                            Button(format.title) { export(branch.diagram, as: format) }
+                            Button(format.title) { export(branch, as: format) }
                         }
                     }
                     .fixedSize()
@@ -319,16 +319,16 @@ private struct FeatureGraphView: View {
         .frame(width: 700, height: 430)
     }
 
-    private func export(_ diagram: FeatureGraphDiagram, as format: DiagramExportFormat) {
+    private func export(_ branch: FeatureGraphBranch, as format: DiagramExportFormat) {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [format.contentType]
-        let suffix = diagram.isBilingual ? " - \(language.rawValue)" : ""
-        panel.nameFieldStringValue = "Feature Graph - Level \(model.path.count)\(suffix).\(format.rawValue)"
+        let suffix = branch.diagram.isBilingual ? " - \(language.rawValue)" : ""
+        panel.nameFieldStringValue = "Feature Graph - Level \(branch.path.count)\(suffix).\(format.rawValue)"
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
         model.checkReferences()
         do {
-            let data = try FeatureGraphCanvas.export(diagram, language: language, format: format, colorScheme: colorScheme, stale: model.stale)
+            let data = try FeatureGraphCanvas.export(branch, language: language, format: format, colorScheme: colorScheme, stale: model.stale)
             try data.write(to: url, options: .atomic)
         } catch {
             model.error = error.localizedDescription

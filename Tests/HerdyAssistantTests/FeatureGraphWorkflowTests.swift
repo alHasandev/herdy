@@ -64,22 +64,30 @@ final class FeatureGraphWorkflowTests: XCTestCase {
             XCTAssertEqual(branch.diagram.nodes.map { $0.title.text(.indonesian) }, ["Pembayaran", "Beri tahu"])
             XCTAssertTrue(branch.diagram.edges.first?.inferred == true)
             XCTAssertEqual(branch.references, ["e1": evidence.reference])
-            let markdown = try FeatureGraphCanvas.export(branch.diagram, format: .markdown, colorScheme: .light, stale: true)
+            let markdown = try FeatureGraphCanvas.export(branch, format: .markdown, colorScheme: .light, stale: true)
             XCTAssertTrue(String(decoding: markdown, as: UTF8.self).contains("[Inference]"))
             XCTAssertTrue(String(decoding: markdown, as: UTF8.self).contains("Source changed"))
-            let indonesian = try FeatureGraphCanvas.export(branch.diagram, language: .indonesian,
+            let indonesian = try FeatureGraphCanvas.export(branch, language: .indonesian,
                                                             format: .markdown, colorScheme: .light, stale: true)
             XCTAssertTrue(String(decoding: indonesian, as: UTF8.self).contains("[Dugaan]"))
             XCTAssertTrue(String(decoding: indonesian, as: UTF8.self).contains("Kode sumber berubah"))
-            let png = try FeatureGraphCanvas.export(branch.diagram, language: .indonesian, format: .png, colorScheme: .light, stale: false)
+            let png = try FeatureGraphCanvas.export(branch, language: .indonesian, format: .png, colorScheme: .light, stale: false)
             XCTAssertNotNil(NSImage(data: png))
-            let pdf = try FeatureGraphCanvas.export(branch.diagram, format: .pdf, colorScheme: .dark, stale: false)
+            let pdf = try FeatureGraphCanvas.export(branch, format: .pdf, colorScheme: .dark, stale: false)
             let document = try XCTUnwrap(PDFDocument(data: pdf))
             XCTAssertEqual(document.pageCount, 1)
             XCTAssertTrue(document.string?.contains("Inference") == true)
-            let indonesianPDF = try FeatureGraphCanvas.export(branch.diagram, language: .indonesian,
+            let indonesianPDF = try FeatureGraphCanvas.export(branch, language: .indonesian,
                                                                format: .pdf, colorScheme: .light, stale: false)
             XCTAssertTrue(PDFDocument(data: indonesianPDF)?.string?.contains("Dugaan") == true)
+
+            let context = branch.diagram.nodes.prefix(1).map(FeatureGraphContext.init)
+            let flow = try await client.featureGraph(path: ["checkout"], context: context, evidence: [evidence])
+            XCTAssertEqual(flow.flowchartNodeKinds["checkout"], .decision)
+            let flowMarkdown = try FeatureGraphCanvas.export(flow, format: .markdown, colorScheme: .light, stale: false)
+            XCTAssertTrue(String(decoding: flowMarkdown, as: UTF8.self).contains(#"step_1{"Checkout"}"#))
+            let flowPNG = try FeatureGraphCanvas.export(flow, format: .png, colorScheme: .light, stale: false)
+            XCTAssertNotNil(NSImage(data: flowPNG))
         }
     }
 

@@ -4,6 +4,7 @@ import SwiftUI
 struct AssistantView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var assistant: AssistantViewModel
+    @Environment(\.openWindow) private var openWindow
 
     @State private var draft = ""
     @State private var attachedLogs: String?
@@ -22,22 +23,30 @@ struct AssistantView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let showsSidebar = geometry.size.width >= 780
+            let showsSidebar = geometry.size.width >= (assistant.openCanvasID == nil ? 780 : 1080)
 
             HStack(spacing: 0) {
                 if showsSidebar {
                     contextSidebar
                     Divider()
                 }
-                VStack(spacing: 0) {
-                    header(showsSidebar: showsSidebar)
-                    Divider()
-                    if assistant.turns.isEmpty {
-                        welcome
-                    } else {
-                        transcript
+                HSplitView {
+                    VStack(spacing: 0) {
+                        header(showsSidebar: showsSidebar)
+                        Divider()
+                        if assistant.turns.isEmpty {
+                            welcome
+                        } else {
+                            transcript
+                        }
+                        composer
                     }
-                    composer
+                    .frame(minWidth: assistant.openCanvasID == nil ? 0 : 350, maxWidth: .infinity)
+                    if let id = assistant.openCanvasID, let diagram = assistant.openFlowchart {
+                        AssistantCanvasPanel(diagram: diagram, close: assistant.closeCanvas)
+                            .id(id)
+                            .frame(minWidth: min(440, max(265, geometry.size.width * 0.43)))
+                    }
                 }
             }
         }
@@ -262,7 +271,8 @@ struct AssistantView: View {
                 .frame(maxWidth: .infinity, alignment: .trailing)
             }
 
-            if !turn.answer.isEmpty || turn.outcome != nil || turn.diagnosis != nil || !turn.summary.isEmpty || turn.error != nil {
+            if !turn.answer.isEmpty || turn.outcome != nil || turn.diagnosis != nil || turn.flowchart != nil ||
+                !turn.summary.isEmpty || turn.error != nil {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Assistant", systemImage: "bubble.left")
                         .font(.caption.weight(.semibold))
@@ -286,6 +296,13 @@ struct AssistantView: View {
                         AssistantDiagnosisView(diagnosis: diagnosis.result) {
                             viewModel.openAssistantDiagnosis(diagnosis.target)
                         }
+                    }
+                    if let diagram = turn.flowchart {
+                        AssistantFlowchartView(
+                            diagram: diagram,
+                            openCanvas: { assistant.showCanvas(for: turn.id) },
+                            openFullscreen: { openWindow(id: AssistantCanvasWindow.sceneID, value: turn.id) }
+                        )
                     }
                     if !turn.summary.isEmpty {
                         Text(verbatim: turn.summary).textSelection(.enabled)
@@ -362,6 +379,8 @@ struct AssistantView: View {
                     .lineLimit(2...5)
                     .textFieldStyle(.plain)
                     .focused($isDraftFocused)
+                    // The numeric keypad's Enter produces U+0003 instead of Return.
+                    .onKeyPress(keys: [.return, "\u{3}"], phases: [.down, .repeat], action: handleDraftReturn)
                     .padding(.vertical, 4)
                 if assistant.isWorking {
                     Button {
@@ -410,6 +429,22 @@ struct AssistantView: View {
     private var hasProcessLogs: Bool {
         guard let site = selectedSite else { return false }
         return viewModel.logs.contains { $0.source == site.id }
+    }
+
+    private func handleDraftReturn(_ press: KeyPress) -> KeyPress.Result {
+        guard let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+              !editor.hasMarkedText() else { return .ignored }
+
+        switch press.modifiers.subtracting(.numericPad) {
+        case []:
+            if press.phase == .down { send() }
+        case .shift:
+            // Insert through the field editor to preserve the caret and undo behavior.
+            editor.insertText("\n", replacementRange: editor.selectedRange())
+        default:
+            return .ignored
+        }
+        return .handled
     }
 
     private func send() {

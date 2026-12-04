@@ -158,6 +158,7 @@ public struct FeatureGraphDiagram: Codable, Equatable, Sendable {
         public let summary: FeatureGraphText
         public let inferred: Bool
         public let references: [String]
+        public let kind: FlowchartNodeKind?
     }
 
     public struct Edge: Codable, Equatable, Sendable {
@@ -224,13 +225,29 @@ public struct FeatureGraphDiagram: Codable, Equatable, Sendable {
     }
 
     public func mermaidMarkdown(language: FeatureGraphLanguage = .english) -> String {
+        mermaidMarkdown(language: language, nodeKinds: [:])
+    }
+
+    fileprivate func mermaidMarkdown(language: FeatureGraphLanguage, nodeKinds: [String: FlowchartNodeKind]) -> String {
         var nodeIDs: [String: String] = [:]
         var lines = ["```mermaid", "flowchart LR"]
         for (offset, node) in nodes.enumerated() where nodeIDs[node.id] == nil {
             let id = "step_\(offset + 1)"
             nodeIDs[node.id] = id
             let title = node.title.text(language) + (node.inferred ? " [\(language.inference)]" : "")
-            lines.append("    \(id)[\(MermaidLabel.quoted(title))]")
+            let label = MermaidLabel.quoted(title)
+            let nodeDeclaration: String
+            switch nodeKinds[node.id] {
+            case .terminator: nodeDeclaration = "([\(label)])"
+            case .decision: nodeDeclaration = "{\(label)}"
+            case .inputOutput: nodeDeclaration = "[/\(label)/]"
+            case .subprocess: nodeDeclaration = "[[\(label)]]"
+            case .document: nodeDeclaration = "@{ shape: doc, label: \(label) }"
+            case .database: nodeDeclaration = "[(\(label))]"
+            case .connector: nodeDeclaration = "((\(label)))"
+            case .process, nil: nodeDeclaration = "[\(label)]"
+            }
+            lines.append("    \(id)\(nodeDeclaration)")
         }
         for edge in edges {
             guard let from = nodeIDs[edge.from], let to = nodeIDs[edge.to] else { continue }
@@ -247,6 +264,40 @@ public struct FeatureGraphBranch: Codable, Equatable, Sendable {
     public let path: [String]
     public let diagram: FeatureGraphDiagram
     public let references: [String: FeatureGraphReference]
+
+    public var flowchartNodeKinds: [String: FlowchartNodeKind] {
+        guard !path.isEmpty else { return [:] }
+        let outgoing = Dictionary(grouping: diagram.edges, by: \.from)
+        let incoming = Set(diagram.edges.map(\.to))
+        return Dictionary(uniqueKeysWithValues: diagram.nodes.map { node in
+            if let kind = node.kind { return (node.id, kind) }
+            let edges = outgoing[node.id] ?? []
+            let titles = FeatureGraphLanguage.allCases.map { node.title.text($0) }
+            let hasBranches = Set(edges.map(\.to)).count > 1
+            let isQuestion = titles.contains { $0.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("?") }
+            let isDecision = hasBranches && (isQuestion || Self.hasDecisionOutcomes(edges))
+            return (node.id, .inferred(labels: titles, hasIncoming: incoming.contains(node.id),
+                                      hasOutgoing: !edges.isEmpty, isDecision: isDecision))
+        })
+    }
+
+    public func mermaidMarkdown(language: FeatureGraphLanguage = .english) -> String {
+        diagram.mermaidMarkdown(language: language, nodeKinds: flowchartNodeKinds)
+    }
+
+    private static func hasDecisionOutcomes(_ edges: [FeatureGraphDiagram.Edge]) -> Bool {
+        let pairs: [Set<String>] = [
+            ["yes", "no"], ["ya", "tidak"], ["true", "false"],
+            ["success", "failure"], ["berhasil", "gagal"],
+            ["approved", "rejected"], ["diterima", "ditolak"], ["valid", "invalid"]
+        ]
+        return FeatureGraphLanguage.allCases.contains { language in
+            let labels = Set(edges.map { edge in
+                edge.label.text(language).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            })
+            return pairs.contains { $0.isSubset(of: labels) }
+        }
+    }
 
     public func validated() throws -> Self {
         guard path.count <= 3, path.allSatisfy({ !$0.isEmpty && $0.utf8.count <= 48 }),

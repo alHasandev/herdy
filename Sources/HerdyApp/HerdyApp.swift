@@ -50,6 +50,13 @@ struct HerdyDesktopApp: App {
         .defaultSize(width: 1180, height: 720)
         .commandsRemoved()
 
+        WindowGroup("Canvas", id: AssistantCanvasWindow.sceneID, for: UUID.self) { $turnID in
+            AssistantCanvasWindow(assistant: viewModel.assistant, turnID: turnID)
+                .frame(minWidth: 480, minHeight: 320)
+        }
+        .defaultSize(width: 1080, height: 720)
+        .commandsRemoved()
+
         Window("Herdy DB", id: "herdy-db") {
             HerdyDBWindowView(dbViewModel: dbViewModel, appViewModel: viewModel)
                 .frame(minWidth: 1000, minHeight: 640)

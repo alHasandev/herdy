@@ -94,6 +94,7 @@ public enum AssistantSiteAction: String, CaseIterable, Sendable {
 public enum AssistantError: LocalizedError, Equatable {
     case invalidEndpoint, missingModel, missingKey, invalidKey
     case httpStatus(Int), incompatible, invalidResponse, invalidAction, responseTooLarge
+    case invalidFlowchart
 
     public var errorDescription: String? {
         switch self {
@@ -109,6 +110,7 @@ public enum AssistantError: LocalizedError, Equatable {
         case .invalidResponse: return "Provider returned an incomplete or unsupported response."
         case .invalidAction: return "Provider returned an invalid site action. No action was run."
         case .responseTooLarge: return "Provider response exceeded the size limit."
+        case .invalidFlowchart: return "The assistant returned an invalid flowchart. Try again or describe the steps in more detail."
         }
     }
 }

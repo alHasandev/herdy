@@ -92,6 +92,37 @@ final class FeatureGraphTests: XCTestCase {
         XCTAssertThrowsError(try FeatureGraphDiagram.decodeModelResponse(untranslated).validated(referenceIDs: ["e1"]))
     }
 
+    func testFlowchartSymbolsAreScopedToBranchesAndLegacyDecisionsUseOutcomeLabels() throws {
+        let json = #"""
+        {"title":"Checkout","limitation":"","nodes":[
+          {"id":"condition","title":"Check payment","summary":"","inferred":false,"references":["e1"]},
+          {"id":"parallel","title":"Run follow-ups","summary":"","inferred":false,"references":["e1"]},
+          {"id":"receipt","title":"Receipt","summary":"","kind":"document","inferred":false,"references":["e1"]},
+          {"id":"done","title":"Done","summary":"","inferred":false,"references":["e1"]}
+        ],"edges":[
+          {"from":"condition","to":"parallel","label":"Yes","inferred":false,"references":["e1"]},
+          {"from":"condition","to":"done","label":"No","inferred":false,"references":["e1"]},
+          {"from":"parallel","to":"receipt","label":"Print","inferred":false,"references":["e1"]},
+          {"from":"parallel","to":"done","label":"Log","inferred":false,"references":["e1"]}
+        ]}
+        """#
+        let diagram = try JSONDecoder().decode(FeatureGraphDiagram.self, from: Data(json.utf8))
+        let references = ["e1": FeatureGraphReference(symbol: symbol("checkout.ts"), lastLine: 3, fingerprint: "test")]
+        let siteMap = try FeatureGraphBranch(path: [], diagram: diagram, references: references).validated()
+        XCTAssertTrue(siteMap.flowchartNodeKinds.isEmpty)
+        XCTAssertTrue(siteMap.mermaidMarkdown().contains(#"step_1["Check payment"]"#))
+        let branch = try FeatureGraphBranch(path: ["checkout"], diagram: diagram, references: references).validated()
+        let reopened = try JSONDecoder().decode(FeatureGraphBranch.self, from: JSONEncoder().encode(branch)).validated()
+        XCTAssertEqual(reopened.flowchartNodeKinds, [
+            "condition": .decision, "parallel": .process, "receipt": .document, "done": .terminator
+        ])
+        let markdown = reopened.mermaidMarkdown()
+        XCTAssertTrue(markdown.contains(#"step_1{"Check payment"}"#))
+        XCTAssertTrue(markdown.contains(#"step_2["Run follow-ups"]"#))
+        XCTAssertTrue(markdown.contains(#"step_3@{ shape: doc, label: "Receipt" }"#))
+        XCTAssertTrue(markdown.contains(#"step_4(["Done"])"#))
+    }
+
     func testTreeRoundTripsFourLevelsAndRegeneratesOnlyTheSelectedBranch() throws {
         let diagram = try FeatureGraphDiagram.decodeModelResponse(diagramJSON)
         let reference = FeatureGraphReference(symbol: symbol("checkout.ts"), lastLine: 3, fingerprint: "test")

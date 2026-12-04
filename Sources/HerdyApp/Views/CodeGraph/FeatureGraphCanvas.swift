@@ -2,18 +2,66 @@ import HerdyCore
 import SwiftUI
 
 struct FeatureGraphCanvas: View {
-    let diagram: FeatureGraphDiagram
-    let language: FeatureGraphLanguage
+    private let diagram: FlowCanvasDiagram
+    private let language: FeatureGraphLanguage
     @Binding var selection: String?
-    let canDrillDown: Bool
-    let drillDown: @MainActor (String) -> Void
+    private let canDrillDown: Bool
+    private let drillDown: @MainActor (String) -> Void
+    private let interactive: Bool
 
     @State private var scale: CGFloat?
     @State private var offset = CGSize.zero
     @GestureState private var drag = CGSize.zero
     @GestureState private var magnification: CGFloat = 1
 
+    init(branch: FeatureGraphBranch, language: FeatureGraphLanguage, selection: Binding<String?>,
+         canDrillDown: Bool, drillDown: @escaping @MainActor (String) -> Void) {
+        let diagram = branch.diagram
+        let kinds = branch.flowchartNodeKinds
+        self.diagram = FlowCanvasDiagram(
+            nodes: diagram.nodes.map {
+                .init(id: $0.id, title: $0.title.text(language), inferred: $0.inferred, kind: kinds[$0.id])
+            },
+            edges: diagram.edges.map { .init(from: $0.from, to: $0.to, label: $0.displayLabel(in: language), inferred: $0.inferred) }
+        )
+        self.language = language
+        _selection = selection
+        self.canDrillDown = canDrillDown
+        self.drillDown = drillDown
+        interactive = true
+    }
+
+    init(flowchart: AssistantFlowchart, selection: Binding<String?> = .constant(nil), interactive: Bool = true) {
+        let kinds = flowchart.resolvedNodeKinds
+        diagram = FlowCanvasDiagram(
+            nodes: flowchart.nodes.map {
+                .init(id: $0.id, title: $0.label, inferred: false, kind: kinds[$0.id])
+            },
+            edges: flowchart.edges.map { .init(from: $0.from, to: $0.to, label: $0.label ?? "", inferred: false) }
+        )
+        language = .english
+        _selection = selection
+        canDrillDown = false
+        drillDown = { _ in }
+        self.interactive = interactive
+    }
+
     var body: some View {
+        if interactive {
+            navigableCanvas
+        } else {
+            GeometryReader { geometry in
+                let layout = FeatureFlowLayout(diagram)
+                let scale = min(1, geometry.size.width / layout.size.width, geometry.size.height / layout.size.height)
+                content(layout, interactive: false)
+                    .scaleEffect(scale, anchor: .topLeading)
+            }
+            .clipped()
+            .accessibilityHidden(true)
+        }
+    }
+
+    private var navigableCanvas: some View {
         GeometryReader { geometry in
             let layout = FeatureFlowLayout(diagram)
             let fit = fittedScale(layout.size, in: geometry.size)
@@ -56,9 +104,10 @@ struct FeatureGraphCanvas: View {
 
     @MainActor
     static func export(
-        _ diagram: FeatureGraphDiagram, language: FeatureGraphLanguage = .english,
+        _ branch: FeatureGraphBranch, language: FeatureGraphLanguage = .english,
         format: DiagramExportFormat, colorScheme: ColorScheme, stale: Bool
     ) throws -> Data {
+        let diagram = branch.diagram
         let warning = language == .indonesian
             ? "Kode sumber berubah. Periksa kembali rujukannya."
             : "Source changed. Verify references."
@@ -67,11 +116,11 @@ struct FeatureGraphCanvas: View {
         if format == .markdown {
             let note = stale ? "> \(warning)\n\n" : ""
             let detail = limitation.isEmpty ? "" : "\(markdownText(limitation))\n\n"
-            return Data(("# \(markdownText(title))\n\n" + note + detail + diagram.mermaidMarkdown(language: language)).utf8)
+            return Data(("# \(markdownText(title))\n\n" + note + detail + branch.mermaidMarkdown(language: language)).utf8)
         }
 
-        let layout = FeatureFlowLayout(diagram)
-        let view = FeatureGraphCanvas(diagram: diagram, language: language, selection: .constant(nil), canDrillDown: false) { _ in }
+        let view = FeatureGraphCanvas(branch: branch, language: language, selection: .constant(nil), canDrillDown: false) { _ in }
+        let layout = FeatureFlowLayout(view.diagram)
         let export = VStack(alignment: .leading, spacing: 8) {
             Text(verbatim: title).font(.title2.bold())
             if stale {
@@ -114,7 +163,7 @@ struct FeatureGraphCanvas: View {
                 let color: Color = link.edge.inferred ? .orange : .secondary
                 link.path.stroke(color, style: StrokeStyle(lineWidth: 1.5, dash: link.edge.inferred ? [5, 3] : []))
                 link.arrow.fill(color)
-                let label = link.edge.displayLabel(in: language)
+                let label = link.edge.label
                 if !label.isEmpty {
                     Text(verbatim: label)
                         .font(.system(size: 11, weight: .medium))
@@ -135,14 +184,17 @@ struct FeatureGraphCanvas: View {
         .frame(width: layout.size.width, height: layout.size.height)
     }
 
-    private func nodeCard(_ node: FeatureGraphDiagram.Node, interactive: Bool) -> some View {
-        let title = node.title.text(language)
+    private func nodeCard(_ node: FlowCanvasDiagram.Node, interactive: Bool) -> some View {
+        let title = node.title
         let action = language == .indonesian ? "Jelajahi" : "Explore"
+        let shape = FlowCanvasNodeShape(kind: node.kind)
+        let border: Color = selection == node.id ? .accentColor : .secondary.opacity(0.45)
         return HStack(spacing: 4) {
             if interactive {
                 Button { selection = node.id } label: { nodeTitle(node) }
                     .buttonStyle(.plain)
                     .accessibilityAddTraits(selection == node.id ? .isSelected : [])
+                    .accessibilityHint(node.kind == .decision ? Text("Decision") : Text(""))
             } else {
                 nodeTitle(node)
             }
@@ -157,34 +209,168 @@ struct FeatureGraphCanvas: View {
         }
         .padding(.horizontal, 10)
         .frame(width: FeatureFlowLayout.nodeSize.width, height: FeatureFlowLayout.nodeSize.height)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+        .background(Color(nsColor: .controlBackgroundColor), in: shape)
         .overlay {
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(selection == node.id ? Color.accentColor : .secondary.opacity(0.45), lineWidth: selection == node.id ? 2 : 1)
+            shape.stroke(border, lineWidth: selection == node.id ? 2 : 1)
                 .allowsHitTesting(false)
+        }
+        .overlay {
+            GeometryReader { geometry in
+                shape.details(in: CGRect(origin: .zero, size: geometry.size)).stroke(border, lineWidth: 1)
+            }
+            .allowsHitTesting(false)
         }
     }
 
-    private func nodeTitle(_ node: FeatureGraphDiagram.Node) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(verbatim: node.title.text(language)).font(.callout.weight(.semibold)).lineLimit(4)
+    private func nodeTitle(_ node: FlowCanvasDiagram.Node) -> some View {
+        let maxWidth: CGFloat?
+        switch node.kind {
+        case .decision: maxWidth = FeatureFlowLayout.nodeSize.width * 0.54
+        case .connector: maxWidth = FeatureFlowLayout.nodeSize.height * 0.5
+        case .inputOutput, .subprocess: maxWidth = FeatureFlowLayout.nodeSize.width * 0.76
+        default: maxWidth = nil
+        }
+        let centersTitle = node.kind == .decision || node.kind == .terminator || node.kind == .connector
+        return VStack(alignment: .leading, spacing: 3) {
+            Text(verbatim: node.title)
+                .font(.callout.weight(.semibold))
+                .lineLimit(node.kind == .connector ? 2 : (node.kind == .decision ? 3 : 4))
+                .minimumScaleFactor(maxWidth == nil ? 1 : 0.75)
+                .frame(maxWidth: maxWidth)
             if node.inferred {
                 Label(language.inference, systemImage: "sparkle.magnifyingglass")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
-        .multilineTextAlignment(.leading)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        .multilineTextAlignment(centersTitle ? .center : .leading)
+        .frame(maxWidth: .infinity, alignment: centersTitle ? .center : .leading)
         .contentShape(Rectangle())
-        .help(node.title.text(language))
+        .help(node.title)
     }
+}
+
+private struct FlowCanvasNodeShape: Shape {
+    let kind: FlowchartNodeKind?
+
+    func path(in rect: CGRect) -> Path {
+        switch kind {
+        case .terminator:
+            return Path(roundedRect: rect, cornerRadius: rect.height / 2)
+        case .decision:
+            return polygon([
+                CGPoint(x: rect.midX, y: rect.minY), CGPoint(x: rect.maxX, y: rect.midY),
+                CGPoint(x: rect.midX, y: rect.maxY), CGPoint(x: rect.minX, y: rect.midY)
+            ])
+        case .inputOutput:
+            let slant = rect.width * 0.14
+            return polygon([
+                CGPoint(x: rect.minX + slant, y: rect.minY), CGPoint(x: rect.maxX, y: rect.minY),
+                CGPoint(x: rect.maxX - slant, y: rect.maxY), CGPoint(x: rect.minX, y: rect.maxY)
+            ])
+        case .document:
+            let bottom = rect.maxY - rect.height * 0.12
+            return Path { path in
+                path.move(to: rect.origin)
+                path.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+                path.addLine(to: CGPoint(x: rect.maxX, y: bottom))
+                path.addCurve(to: CGPoint(x: rect.minX, y: bottom),
+                              control1: CGPoint(x: rect.midX, y: bottom - rect.height * 0.28),
+                              control2: CGPoint(x: rect.midX, y: bottom + rect.height * 0.28))
+                path.closeSubpath()
+            }
+        case .database:
+            let cap = rect.height * 0.17
+            let top = rect.minY + cap
+            let bottom = rect.maxY - cap
+            return Path { path in
+                path.move(to: CGPoint(x: rect.minX, y: top))
+                path.addCurve(to: CGPoint(x: rect.maxX, y: top),
+                              control1: CGPoint(x: rect.minX, y: rect.minY - cap / 3),
+                              control2: CGPoint(x: rect.maxX, y: rect.minY - cap / 3))
+                path.addLine(to: CGPoint(x: rect.maxX, y: bottom))
+                path.addCurve(to: CGPoint(x: rect.minX, y: bottom),
+                              control1: CGPoint(x: rect.maxX, y: rect.maxY + cap / 3),
+                              control2: CGPoint(x: rect.minX, y: rect.maxY + cap / 3))
+                path.closeSubpath()
+            }
+        case .connector:
+            let radius = connectorDiameter(in: rect) / 2
+            return Path(ellipseIn: CGRect(x: rect.midX - radius, y: rect.midY - radius,
+                                          width: radius * 2, height: radius * 2))
+        case .process, .subprocess:
+            return Path(rect)
+        case nil:
+            return Path(roundedRect: rect, cornerRadius: 8)
+        }
+    }
+
+    func horizontalInset(in rect: CGRect) -> CGFloat {
+        switch kind {
+        case .inputOutput: return rect.width * 0.07
+        case .connector: return (rect.width - connectorDiameter(in: rect)) / 2
+        default: return 0
+        }
+    }
+
+    func details(in rect: CGRect) -> Path {
+        switch kind {
+        case .subprocess:
+            return Path { path in
+                for x in [rect.minX + 14, rect.maxX - 14] {
+                    path.move(to: CGPoint(x: x, y: rect.minY))
+                    path.addLine(to: CGPoint(x: x, y: rect.maxY))
+                }
+            }
+        case .database:
+            let top = rect.minY + rect.height * 0.17
+            let curve = top + rect.height * 0.22
+            return Path { path in
+                path.move(to: CGPoint(x: rect.minX, y: top))
+                path.addCurve(to: CGPoint(x: rect.maxX, y: top),
+                              control1: CGPoint(x: rect.minX, y: curve),
+                              control2: CGPoint(x: rect.maxX, y: curve))
+            }
+        default:
+            return Path()
+        }
+    }
+
+    private func polygon(_ points: [CGPoint]) -> Path {
+        Path { path in
+            path.addLines(points)
+            path.closeSubpath()
+        }
+    }
+
+    private func connectorDiameter(in rect: CGRect) -> CGFloat {
+        min(rect.width, rect.height) * 0.64
+    }
+}
+
+private struct FlowCanvasDiagram {
+    struct Node: Identifiable {
+        let id: String
+        let title: String
+        let inferred: Bool
+        let kind: FlowchartNodeKind?
+    }
+
+    struct Edge {
+        let from: String
+        let to: String
+        let label: String
+        let inferred: Bool
+    }
+
+    let nodes: [Node]
+    let edges: [Edge]
 }
 
 private struct FeatureFlowLayout {
     struct Link: Identifiable {
         let id: Int
-        let edge: FeatureGraphDiagram.Edge
+        let edge: FlowCanvasDiagram.Edge
         let path: Path
         let arrow: Path
         let label: CGPoint
@@ -195,7 +381,7 @@ private struct FeatureFlowLayout {
     let frames: [String: CGRect]
     let links: [Link]
 
-    init(_ diagram: FeatureGraphDiagram) {
+    init(_ diagram: FlowCanvasDiagram) {
         let outgoing = Dictionary(grouping: diagram.edges, by: \.from)
         let incoming = Set(diagram.edges.filter { $0.from != $0.to }.map(\.to))
         let roots = diagram.nodes.filter { !incoming.contains($0.id) }.map(\.id)
@@ -238,10 +424,13 @@ private struct FeatureFlowLayout {
         size = CGSize(width: CGFloat(columns - 1) * columnStride + Self.nodeSize.width + 95,
                       height: top + CGFloat(rows - 1) * rowStride + Self.nodeSize.height + 30)
         var returnLane = 0
+        let nodesByID = Dictionary(uniqueKeysWithValues: diagram.nodes.map { ($0.id, $0) })
         links = diagram.edges.enumerated().compactMap { index, edge in
             guard let from = frames[edge.from], let to = frames[edge.to] else { return nil }
-            let start = CGPoint(x: from.maxX, y: from.midY)
-            let end = CGPoint(x: to.minX, y: to.midY)
+            let startInset = FlowCanvasNodeShape(kind: nodesByID[edge.from]?.kind).horizontalInset(in: from)
+            let endInset = FlowCanvasNodeShape(kind: nodesByID[edge.to]?.kind).horizontalInset(in: to)
+            let start = CGPoint(x: from.maxX - startInset, y: from.midY)
+            let end = CGPoint(x: to.minX + endInset, y: to.midY)
             let path: Path
             let label: CGPoint
             if end.x > start.x {
