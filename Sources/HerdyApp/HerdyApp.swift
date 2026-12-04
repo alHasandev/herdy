@@ -35,6 +35,22 @@ struct HerdyDesktopApp: App {
         }
         .defaultSize(width: 1060, height: 700)
 
+        WindowGroup("Site Info", id: "site-info", for: String.self) { $siteID in
+            if let site = viewModel.sites.first(where: { $0.id == siteID }) {
+                ScrollView {
+                    SiteStackView(path: site.path)
+                        .id(site.path)
+                        .padding(20)
+                }
+                .navigationTitle("\(site.name) — Info")
+                .frame(minWidth: 420, minHeight: 300)
+            } else {
+                ContentUnavailableView("Site Unavailable", systemImage: "folder.badge.questionmark")
+            }
+        }
+        .defaultSize(width: 670, height: 560)
+        .commandsRemoved()
+
         WindowGroup("Config Site", id: "site-config", for: String.self) { $siteID in
             if let site = viewModel.sites.first(where: { $0.id == siteID }) {
                 SiteConfigView(viewModel: viewModel, site: site)

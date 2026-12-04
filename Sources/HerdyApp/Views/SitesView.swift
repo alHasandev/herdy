@@ -250,8 +250,6 @@ private struct SiteDetailView: View {
                 }
                 .foregroundStyle(.secondary)
 
-                SiteStackView(path: site.path)
-
                 // Routing & HTTPS Settings
                 GroupBox("Routing & Security") {
                     VStack(alignment: .leading, spacing: 10) {
@@ -499,6 +497,12 @@ private struct SiteDetailView: View {
     private var siteActionsMenu: some View {
         let scripts = viewModel.scripts(for: site)
         return Menu {
+            Button {
+                openWindow(id: "site-info", value: site.id)
+                NSApp.activate()
+            } label: {
+                Label("Info", systemImage: "info.circle")
+            }
             Button {
                 openWindow(id: "site-config", value: site.id)
                 NSApp.activate()
