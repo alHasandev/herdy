@@ -50,16 +50,22 @@ struct MainDashboardView: View {
                 Divider()
 
                 VStack(alignment: .leading, spacing: 8) {
-                    let activeSvcCount = viewModel.serviceStates.values.filter(\.isRunning).count
                     let localServices = viewModel.managedServices.filter { !$0.isRemote }
-                    let remoteCount = viewModel.managedServices.count - localServices.count
-                    let svcDetail = remoteCount > 0
-                        ? "\(activeSvcCount)/\(localServices.count) · \(remoteCount) cloud"
-                        : "\(activeSvcCount)/\(localServices.count)"
+                    let activeSvcCount = localServices.filter { viewModel.serviceStates[$0.id]?.isRunning == true }.count
+                    let remoteServices = viewModel.managedServices.filter(\.isRemote)
+                    let savedConnections = viewModel.config.databaseConnections
+                    let connectedDatabases = savedConnections.filter { dbViewModel.connectedIDs.contains($0.id) }.count
+                    let authenticatedRemoteServices = remoteServices.filter { service in
+                        guard let result = viewModel.remoteProbeResults[service.id] else { return false }
+                        return result.reachable && result.authenticated
+                    }.count
+                    let connectedCount = connectedDatabases + authenticatedRemoteServices
+                    let externalCount = savedConnections.count + remoteServices.count
                     StatusDotRow(label: "Caddy Proxy", active: viewModel.caddyRunning, detail: ":\(viewModel.config.httpsPort)")
                     StatusDotRow(label: "Wildcard DNS", active: viewModel.dnsRunning, detail: "*.\(viewModel.config.tld)")
                     StatusDotRow(label: "PHP-FPM Pools", active: !viewModel.activeFPMPools.isEmpty, detail: "\(viewModel.activeFPMPools.count) active")
-                    StatusDotRow(label: "Managed Services", active: activeSvcCount > 0 || remoteCount > 0, detail: svcDetail)
+                    StatusDotRow(label: "Managed Services", active: activeSvcCount > 0, detail: "\(activeSvcCount)/\(localServices.count)")
+                    StatusDotRow(label: "Connected Services", active: connectedCount > 0, detail: "\(connectedCount)/\(externalCount)")
                     StatusDotRow(label: "Active Shares", active: !viewModel.exposeSessions.isEmpty, detail: "\(viewModel.exposeSessions.count)")
 
                     Button {
