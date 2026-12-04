@@ -80,31 +80,46 @@ struct SiteStackView: View {
 
 private struct TechnologyCard: View {
     let technology: SiteTechnology
+    @State private var isExpanded = false
 
     var body: some View {
-        DisclosureGroup {
-            VStack(alignment: .leading, spacing: 4) {
-                Divider()
-                ForEach(technology.evidence, id: \.self) { evidence in
-                    Text(evidence)
-                        .font(.caption.monospaced())
+        VStack(spacing: 0) {
+            Button {
+                isExpanded.toggle()
+            } label: {
+                HStack(spacing: 10) {
+                    TechnologyLogo(technology: technology)
+                    Text(technology.name)
+                        .font(.subheadline.weight(.medium))
+                    Spacer(minLength: 0)
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
-                        .textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityHidden(true)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .contentShape(Rectangle())
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 4)
-        } label: {
-            HStack(spacing: 10) {
-                TechnologyLogo(technology: technology)
-                Text(technology.name)
-                    .font(.subheadline.weight(.medium))
+            .buttonStyle(.plain)
+            .accessibilityLabel(technology.name)
+            .accessibilityValue(isExpanded ? Text("Expanded") : Text("Collapsed"))
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 4) {
+                    Divider()
+                    ForEach(technology.evidence, id: \.self) { evidence in
+                        Text(evidence)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding([.horizontal, .bottom], 8)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .contentShape(Rectangle())
         }
-        .padding(8)
         .background(.background, in: RoundedRectangle(cornerRadius: 10))
         .overlay {
             RoundedRectangle(cornerRadius: 10)

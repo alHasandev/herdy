@@ -59,6 +59,7 @@ struct CodeGraphWindowView: View {
                         Button("Check Again") { Task { await model.loadIndex() } }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView {
                     Label("Build a Code Index", systemImage: "point.3.connected.trianglepath.dotted")
@@ -68,6 +69,7 @@ struct CodeGraphWindowView: View {
                     Button("Build Index…") { confirmsBuild = true }
                         .disabled(model.status == nil)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .task { await model.loadIndex() }
