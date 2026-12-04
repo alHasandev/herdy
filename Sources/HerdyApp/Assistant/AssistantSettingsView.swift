@@ -11,6 +11,8 @@ struct AssistantSettingsView: View {
     @State private var message: String?
     @State private var error: String?
     @State private var confirmRemoval = false
+    @State private var connectionTest: Task<Void, Never>?
+    @State private var connectionResult: Result<Void, Error>?
 
     var body: some View {
         GroupBox("AI Assistant") {
@@ -41,6 +43,9 @@ struct AssistantSettingsView: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    Button("Test Connection", action: testConnection)
+                        .disabled(connectionTest != nil)
+                        .help("Send a short test prompt using the current fields.")
                     if hasSavedKey {
                         Button("Remove API Key…") { confirmRemoval = true }
                     }
@@ -56,6 +61,18 @@ struct AssistantSettingsView: View {
                         }
                     }
                 }
+                if connectionTest != nil {
+                    ProgressView("Testing connection…").controlSize(.small)
+                } else if let connectionResult {
+                    switch connectionResult {
+                    case .success:
+                        Label("Connection successful.", systemImage: "checkmark.circle")
+                            .font(.caption)
+                            .foregroundStyle(.green)
+                    case .failure(let error):
+                        Text(error.localizedDescription).font(.caption).foregroundStyle(.red)
+                    }
+                }
                 if let message { Text(message).font(.caption).foregroundStyle(.secondary) }
                 if let error = error ?? assistant.settingsError { Text(error).font(.caption).foregroundStyle(.red) }
             }
@@ -67,10 +84,14 @@ struct AssistantSettingsView: View {
         }
         .onChange(of: provider) { loadProfile() }
         .onChange(of: profile.baseURL) { refreshKeyStatus() }
+        .onChange(of: profile) { resetConnectionTest() }
+        .onChange(of: key) { resetConnectionTest() }
+        .onDisappear { resetConnectionTest() }
         .alert("Remove this API key?", isPresented: $confirmRemoval) {
             Button("Remove API Key", role: .destructive) {
                 run {
                     try assistant.removeKey(for: provider, baseURL: profile.baseURL)
+                    resetConnectionTest()
                     refreshKeyStatus()
                     message = "API key removed."
                 }
@@ -82,11 +103,35 @@ struct AssistantSettingsView: View {
     }
 
     private func loadProfile() {
+        resetConnectionTest()
         profile = assistant.settings[provider]
         key = ""
         message = nil
         error = nil
         refreshKeyStatus()
+    }
+
+    private func testConnection() {
+        guard connectionTest == nil else { return }
+        connectionResult = nil
+        connectionTest = Task { [profile, provider, key] in
+            let result: Result<Void, Error>
+            do {
+                try await assistant.testConnection(profile, for: provider, key: key)
+                result = .success(())
+            } catch {
+                result = .failure(error)
+            }
+            guard !Task.isCancelled else { return }
+            connectionResult = result
+            connectionTest = nil
+        }
+    }
+
+    private func resetConnectionTest() {
+        connectionTest?.cancel()
+        connectionTest = nil
+        connectionResult = nil
     }
 
     private func refreshKeyStatus() {

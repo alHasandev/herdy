@@ -216,6 +216,16 @@ final class AssistantMockServer {
             status = { 'auth' => 401, 'quota' => 429, 'reject' => 400, 'redirect' => 302 }.fetch(route, 200)
             location = route == 'redirect' ? "Location: /json/v1/chat/completions\r\n" : ""
             object = openai ? {choices: [{message: {content: 'JSON reply'}, finish_reason: 'stop'}]} : {content: [{type: 'text', text: 'JSON reply'}], stop_reason: 'end_turn'}
+            if route == 'connection-test'
+              expected_path = request['model'] == 'draft-openAI' ? '/connection-test/chat/completions' : '/connection-test/messages'
+              unless path == expected_path && ['draft-openAI', 'draft-anthropic'].include?(request['model']) &&
+                     request['stream'] == false && !request['tools'] &&
+                     request.fetch('messages').reject { |message| message['role'] == 'system' } == [{'role' => 'user', 'content' => 'Reply with OK.'}]
+                status = 400
+              end
+              credential = openai ? headers['authorization'] : headers['x-api-key']
+              status = 401 unless credential == (openai ? 'Bearer draft-key' : 'draft-key')
+            end
             if ['actions', 'summary-error'].include?(route) && openai
               last = request.fetch('messages').last
               if last['role'] == 'tool'

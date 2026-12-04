@@ -4,6 +4,43 @@ import HerdyCore
 
 final class AssistantWorkflowTests: XCTestCase {
     @MainActor
+    func testConnectionUsesUnsavedProfileWithoutChangingSettingsOrChat() async throws {
+        let server = try AssistantMockServer()
+        defer { server.stop() }
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assistant = AssistantViewModel(paths: HerdyPaths(rootDir: root))
+        try configure(assistant, baseURL: server.baseURL + "/json")
+        XCTAssertTrue(assistant.send("Existing conversation", context: nil, siteName: nil, logs: nil))
+        try await waitUntil { !assistant.isWorking }
+        let savedProfile = assistant.profile
+        let turnIDs = assistant.turns.map(\.id)
+        let settingsFile = root.appendingPathComponent("assistant.json")
+        let savedSettings = try Data(contentsOf: settingsFile)
+
+        for provider in AssistantProvider.allCases {
+            var draft = AssistantProfile(provider: provider)
+            draft.baseURL = server.baseURL + "/connection-test/"
+            draft.model = " draft-\(provider.rawValue) "
+            draft.streaming = false
+            try await assistant.testConnection(draft, for: provider, key: " draft-key ")
+            do {
+                try await assistant.testConnection(draft, for: provider, key: "invalid-key")
+                XCTFail("Expected the provider to reject the test key")
+            } catch let error as AssistantError {
+                XCTAssertEqual(error, .httpStatus(401))
+            }
+        }
+
+        XCTAssertEqual(assistant.settings.activeProvider, .openAI)
+        XCTAssertEqual(assistant.profile, savedProfile)
+        XCTAssertEqual(assistant.turns.map(\.id), turnIDs)
+        XCTAssertEqual(try Data(contentsOf: settingsFile), savedSettings)
+        XCTAssertFalse(try assistant.hasKey(for: .openAI, baseURL: server.baseURL + "/connection-test"))
+        XCTAssertFalse(try assistant.hasKey(for: .anthropic, baseURL: server.baseURL + "/connection-test"))
+    }
+
+    @MainActor
     func testConfirmedActionsUseTheExistingSiteLifecycleExactlyOnce() async throws {
         let server = try AssistantMockServer()
         defer { server.stop() }

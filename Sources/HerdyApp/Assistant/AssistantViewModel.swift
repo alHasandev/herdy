@@ -81,9 +81,21 @@ final class AssistantViewModel: ObservableObject {
     var profile: AssistantProfile { settings[settings.activeProvider] }
 
     func configuredClient() throws -> AssistantClient {
-        let provider = settings.activeProvider
+        try client(for: settings.activeProvider, profile: profile)
+    }
+
+    func testConnection(_ profile: AssistantProfile, for provider: AssistantProvider, key input: String) async throws {
+        var draft = profile
+        draft.model = draft.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        let client = try client(for: provider, profile: draft, key: key.isEmpty ? nil : key)
+        _ = try await client.reply(messages: [.user("Reply with OK.")], allowActions: false) { _ in }
+    }
+
+    private func client(for provider: AssistantProvider, profile: AssistantProfile, key: String? = nil) throws -> AssistantClient {
         let endpoint = try AssistantEndpoint(profile.baseURL)
-        return try AssistantClient(provider: provider, profile: profile, apiKey: store.key(for: provider, endpoint: endpoint))
+        let apiKey = try key ?? store.key(for: provider, endpoint: endpoint)
+        return try AssistantClient(provider: provider, profile: profile, apiKey: apiKey)
     }
 
     var session: Session {
