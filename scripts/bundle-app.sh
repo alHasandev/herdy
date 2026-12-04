@@ -58,6 +58,7 @@ swift build -c release "$@"
 
 BIN_DIR="$(swift build -c release "$@" --show-bin-path)"
 cp "$BIN_DIR/HerdyApp" "$APP_DIR/Contents/MacOS/HerdyApp"
+cp -R "$BIN_DIR/Herdy_HerdyApp.bundle" "$APP_DIR/Contents/Resources/"
 cp "$BIN_DIR/herdy" "$APP_DIR/Contents/Resources/herdy"
 cp "$ROOT_DIR/.build/checkouts/libwebp-Xcode/libwebp/COPYING" "$APP_DIR/Contents/Resources/libwebp-LICENSE.txt"
 cp "$ROOT_DIR/.build/checkouts/libwebp-Xcode/libwebp/PATENTS" "$APP_DIR/Contents/Resources/libwebp-PATENTS.txt"

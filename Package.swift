@@ -36,6 +36,7 @@ let package = Package(
                 "HerdyCore",
                 .product(name: "libwebp", package: "libwebp-Xcode")
             ],
+            resources: [.copy("Resources/TechnologyLogos")],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
