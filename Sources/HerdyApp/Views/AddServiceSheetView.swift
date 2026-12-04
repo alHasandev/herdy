@@ -11,6 +11,8 @@ struct AddServiceSheetView: View {
     @State private var selectedType: ManagedServiceType
     @State private var customName: String = ""
     @State private var selectedVersion: String = ""
+    @State private var selectedBinaryID: String = ""
+    @State private var uninstallCandidate: ServiceUninstallPlan?
     @State private var portInput: String
     @State private var consolePortInput: String
     @State private var autoStart: Bool = false
@@ -92,6 +94,18 @@ struct AddServiceSheetView: View {
         return availability?.installed != true
     }
 
+    private var selectedBinary: ServiceBinaryVersion? {
+        let versions = availability?.versions ?? []
+        return versions.first { $0.id == selectedBinaryID }
+            ?? versions.first { $0.version == selectedVersion }
+            ?? versions.first
+    }
+
+    private var uninstallPlan: ServiceUninstallPlan? {
+        if selectedType == .reverb && reverbMode != "standalone" { return nil }
+        return viewModel.managedServiceUninstallPlan(for: selectedType, binary: selectedBinary)
+    }
+
     private var activePortConflict: DetectedLocalDatabaseService? {
         guard !selectedType.isRemote, let port = Int(portInput) else { return nil }
         return viewModel.detectedLocalDatabases.first { !$0.isManagedByHerdy && $0.port == port }
@@ -160,7 +174,7 @@ struct AddServiceSheetView: View {
                     .listStyle(.sidebar)
                     .frame(width: 210, height: 390)
                     .clipShape(RoundedRectangle(cornerRadius: 8))
-                    .disabled(isEditing)
+                    .disabled(isEditing || viewModel.isMutatingService)
                     .opacity(isEditing ? 0.65 : 1.0)
                     .onAppear {
                         proxy.scrollTo(selectedType.id, anchor: .center)
@@ -201,11 +215,24 @@ struct AddServiceSheetView: View {
                             remoteStorageFormFields
                         } else {
                             if let avail = availability, avail.versions.count > 1 {
-                                Picker("Version", selection: $selectedVersion) {
+                                Picker("Version", selection: Binding(
+                                    get: { selectedBinary?.id ?? "" },
+                                    set: { id in
+                                        selectedBinaryID = id
+                                        selectedVersion = avail.versions.first { $0.id == id }?.version ?? ""
+                                    }
+                                )) {
                                     ForEach(avail.versions, id: \.id) { ver in
-                                        Text("\(ver.version) (\(ver.source))").tag(ver.version)
+                                        Text("\(ver.version) (\(ver.source))").tag(ver.id)
                                     }
                                 }
+                            }
+
+                            if selectedType != .reverb, let binary = selectedBinary {
+                                Text(binary.executablePath)
+                                    .font(.caption2.monospaced())
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
                             }
 
                             if selectedType == .reverb {
@@ -367,6 +394,7 @@ struct AddServiceSheetView: View {
                             }
 
                             Toggle("Auto-start when Herdy starts", isOn: $autoStart)
+                                .disabled(needsInstall)
 
                             if !viewModel.serviceInstallLogs.isEmpty {
                                 ScrollView {
@@ -388,26 +416,37 @@ struct AddServiceSheetView: View {
                     .padding(.trailing, 4)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .disabled(viewModel.isMutatingService)
             }
 
             Divider()
 
             HStack {
-                if needsInstall {
+                if viewModel.isMutatingService {
+                    ProgressView().controlSize(.small)
+                    Text(viewModel.isUninstallingService ? "Uninstalling..." : "Installing...")
+                        .font(.callout)
+                } else if needsInstall {
                     Button {
                         viewModel.installManagedServiceBinary(selectedType)
                     } label: {
-                        if viewModel.isInstallingService {
-                            HStack(spacing: 6) {
-                                ProgressView().controlSize(.small)
-                                Text("Installing \(selectedType.displayName)...")
-                            }
-                        } else {
-                            Label("1-Click Install \(selectedType.displayName)", systemImage: "arrow.down.circle.fill")
-                        }
+                        Label("1-Click Install \(selectedType.displayName)", systemImage: "arrow.down.circle.fill")
                     }
                     .buttonStyle(.bordered)
-                    .disabled(viewModel.isInstallingService)
+                    .disabled(viewModel.isMutatingService)
+                }
+
+                if let plan = uninstallPlan, !viewModel.isMutatingService {
+                    Button(role: .destructive) {
+                        uninstallCandidate = plan
+                    } label: {
+                        Label("Uninstall", systemImage: "trash")
+                    }
+                    .buttonStyle(.bordered)
+                } else if !needsInstall && !isRemoteSelected && selectedType != .reverb && !viewModel.isMutatingService {
+                    Text("Uninstall using the original installer.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
 
                 Spacer()
@@ -416,17 +455,36 @@ struct AddServiceSheetView: View {
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
+                .disabled(viewModel.isMutatingService)
 
                 Button(isEditing ? "Save Changes" : "Add Service") {
                     saveAction()
                     dismiss()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(isFormInvalid)
+                .disabled(isFormInvalid || viewModel.isMutatingService)
             }
         }
         .padding(20)
         .frame(width: 720, height: 530)
+        .interactiveDismissDisabled(viewModel.isMutatingService)
+        .alert("Uninstall \(uninstallCandidate?.label ?? selectedType.displayName)?", isPresented: Binding(
+            get: { uninstallCandidate != nil },
+            set: { if !$0 { uninstallCandidate = nil } }
+        )) {
+            if let plan = uninstallCandidate {
+                Button("Uninstall", role: .destructive) {
+                    autoStart = false
+                    viewModel.uninstallManagedServiceBinary(plan: plan)
+                    uninstallCandidate = nil
+                }
+            }
+            Button("Cancel", role: .cancel) { uninstallCandidate = nil }
+        } message: {
+            if let plan = uninstallCandidate {
+                Text(uninstallMessage(for: plan))
+            }
+        }
         .onAppear {
             if let editing = editingInstance {
                 loadEditingInstance(editing)
@@ -435,10 +493,25 @@ struct AddServiceSheetView: View {
             }
         }
         .onChange(of: selectedType) { _, newType in
+            selectedBinaryID = ""
             if !isEditing {
                 syncDefaults(for: newType)
             }
         }
+        .onChange(of: availability?.versions ?? []) { _, _ in
+            selectedVersion = selectedBinary?.version ?? ""
+            selectedBinaryID = selectedBinary?.id ?? ""
+        }
+    }
+
+    private func uninstallMessage(for plan: ServiceUninstallPlan) -> String {
+        let scope = plan.type == .reverb
+            ? "Standalone Reverb instances will be stopped and auto-start disabled. Project-linked Reverb and PHP will be kept."
+            : "All \(plan.type.displayName) instances in Herdy will be stopped and auto-start disabled."
+        let shared = if case .homebrew = plan.method {
+            "\n\nThis Homebrew installation may also be used by apps outside Herdy."
+        } else { "" }
+        return "\(scope) Service data and instance configuration will be kept.\(shared)\n\n\(plan.commandPreview)"
     }
 
     @ViewBuilder

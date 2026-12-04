@@ -652,12 +652,13 @@ private struct ManagedServiceCard: View {
                             .buttonStyle(.borderedProminent)
                             .tint(.orange)
                             .controlSize(.small)
-                            .disabled(viewModel.isInstallingService)
+                            .disabled(viewModel.isMutatingService)
                         } else if state.isRunning {
                             Button("Restart") {
                                 viewModel.restartManagedService(instance.id)
                             }
                             .controlSize(.small)
+                            .disabled(viewModel.isMutatingService)
 
                             Button("Stop") {
                                 viewModel.stopManagedService(instance.id)
@@ -671,6 +672,7 @@ private struct ManagedServiceCard: View {
                             }
                             .buttonStyle(.borderedProminent)
                             .controlSize(.small)
+                            .disabled(viewModel.isMutatingService)
                         }
                     }
                 }
@@ -732,6 +734,7 @@ private struct ManagedServiceCard: View {
                         )
                         .toggleStyle(.switch)
                         .controlSize(.small)
+                        .disabled(viewModel.isMutatingService || !isInstalled)
                     }
 
                     Button {

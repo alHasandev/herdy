@@ -113,6 +113,7 @@ public enum RuntimeKind: String, Codable, CaseIterable, Sendable {
 
 public struct SiteOverride: Codable, Equatable, Sendable {
     public var domain: String?
+    public var healthRoute: String?
     public var https: Bool?
     public var phpVersion: String?
     public var command: String?
@@ -133,9 +134,11 @@ public struct SiteOverride: Codable, Equatable, Sendable {
         autoStart: Bool? = nil,
         env: [String: String]? = nil,
         logFiles: [String]? = nil,
-        apiPort: Int? = nil
+        apiPort: Int? = nil,
+        healthRoute: String? = nil
     ) {
         self.domain = domain
+        self.healthRoute = healthRoute
         self.https = https
         self.phpVersion = phpVersion
         self.command = command
@@ -148,7 +151,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        domain == nil &&
+        healthRoute == nil && domain == nil &&
             https == nil &&
             phpVersion == nil &&
             command == nil &&
@@ -426,6 +429,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
     public let id: String
     public let name: String
     public let domain: String
+    public let healthRoute: String?
     public let path: String
     public let runtime: RuntimeKind
     public let documentRoot: String
@@ -456,11 +460,13 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
         autoStart: Bool = false,
         env: [String: String] = [:],
         logFiles: [String] = [],
-        apiPort: Int? = nil
+        apiPort: Int? = nil,
+        healthRoute: String? = nil
     ) {
         self.id = id
         self.name = name
         self.domain = domain
+        self.healthRoute = healthRoute
         self.path = path
         self.runtime = runtime
         self.documentRoot = documentRoot

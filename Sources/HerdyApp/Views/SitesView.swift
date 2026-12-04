@@ -60,7 +60,7 @@ struct SitesView: View {
                     List(viewModel.filteredSites, selection: $viewModel.selectedSiteID) { site in
                         SiteListRow(
                             site: site,
-                            state: viewModel.siteStates[site.id] ?? .stopped,
+                            health: viewModel.siteHealth[site.id] ?? .pending,
                             httpPort: viewModel.config.httpPort,
                             httpsPort: viewModel.config.httpsPort
                         )
@@ -118,19 +118,20 @@ private struct FilterPill: View {
 
 private struct SiteListRow: View {
     let site: DetectedSite
-    let state: ProcessState
+    let health: SiteHealthStatus
     let httpPort: Int
     let httpsPortValue: Int
 
-    init(site: DetectedSite, state: ProcessState, httpPort: Int, httpsPort: Int) {
+    init(site: DetectedSite, health: SiteHealthStatus, httpPort: Int, httpsPort: Int) {
         self.site = site
-        self.state = state
+        self.health = health
         self.httpPort = httpPort
         self.httpsPortValue = httpsPort
     }
 
     var body: some View {
         HStack(spacing: 10) {
+            SiteHealthIndicator(status: health)
             Image(systemName: site.runtime.symbolName)
                 .foregroundStyle(colorForRuntime(site.runtime.category))
                 .frame(width: 20)
@@ -166,14 +167,9 @@ private struct SiteListRow: View {
                         .font(.caption2.monospaced())
                         .foregroundStyle(.blue)
                 } else if site.runtime.usesReverseProxy {
-                    HStack(spacing: 4) {
-                        Circle()
-                            .fill(state.isRunning ? Color.green : Color.secondary.opacity(0.4))
-                            .frame(width: 7, height: 7)
-                        Text(verbatim: ":\(site.port ?? 0)")
-                            .font(.caption2.monospaced())
-                            .foregroundStyle(.secondary)
-                    }
+                    Text(verbatim: ":\(site.port ?? 0)")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(.secondary)
                 }
             }
         }
@@ -203,6 +199,7 @@ private struct SiteDetailView: View {
                         Image(systemName: site.runtime.symbolName)
                             .font(.title2)
                             .foregroundStyle(colorForRuntime(site.runtime.category))
+                        SiteHealthIndicator(status: viewModel.siteHealth[site.id] ?? .pending)
                         Text(site.name)
                             .font(.title.bold())
                             .lineLimit(1)
@@ -239,6 +236,21 @@ private struct SiteDetailView: View {
                 }
 
                 Divider()
+
+                HStack {
+                    Text((viewModel.siteHealth[site.id] ?? .pending).label)
+                    Spacer()
+                    Text(site.healthRoute ?? "/up").font(.caption.monospaced())
+                    Button {
+                        viewModel.refreshSiteHealth(site.id)
+                    } label: {
+                        Label("Refresh Health Check", systemImage: "arrow.clockwise")
+                    }
+                    .disabled(site.healthRoute == "")
+                }
+                .foregroundStyle(.secondary)
+
+                SiteStackView(path: site.path)
 
                 // Routing & HTTPS Settings
                 GroupBox("Routing & Security") {
@@ -622,5 +634,25 @@ private func colorForRuntime(_ category: RuntimeCategory) -> Color {
     case .rust: return .orange
     case .staticSite: return .teal
     case .custom: return .purple
+    }
+}
+
+private struct SiteHealthIndicator: View {
+    let status: SiteHealthStatus
+
+    private var color: Color {
+        switch status {
+        case .healthy: return .green
+        case .unhealthy: return .red
+        case .pending, .unavailable: return .orange
+        }
+    }
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 9, height: 9)
+            .help(status.label)
+            .accessibilityLabel(status.label)
     }
 }

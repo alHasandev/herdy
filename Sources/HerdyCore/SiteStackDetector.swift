@@ -1,0 +1,310 @@
+import Foundation
+
+public struct SiteTechnology: Identifiable, Equatable, Sendable {
+    public enum Category: String, CaseIterable, Sendable {
+        case language = "Languages"
+        case framework = "Frameworks"
+        case styling = "Styling & UI"
+        case data = "Data & Services"
+        case tooling = "Tooling"
+    }
+
+    public var id: String { "\(category.rawValue):\(name)" }
+    public let name: String
+    public let category: Category
+    /// Relative file paths and declarations; never environment values or credentials.
+    public let evidence: [String]
+}
+
+public struct SiteStackScan: Equatable, Sendable {
+    public let technologies: [SiteTechnology]
+    public let isPartial: Bool
+}
+
+/// Reads project files only. Findings describe declared/configured technologies, not running services.
+public enum SiteStackDetector {
+    private typealias Category = SiteTechnology.Category
+    private struct Rule {
+        let name: String
+        let category: Category
+        let packages: [String]
+    }
+
+    private static let javascript: [Rule] = [
+        Rule(name: "React", category: .framework, packages: ["react"]),
+        Rule(name: "Vue", category: .framework, packages: ["vue"]),
+        Rule(name: "Svelte", category: .framework, packages: ["svelte"]),
+        Rule(name: "SvelteKit", category: .framework, packages: ["@sveltejs/kit"]),
+        Rule(name: "Next.js", category: .framework, packages: ["next"]),
+        Rule(name: "Nuxt", category: .framework, packages: ["nuxt"]),
+        Rule(name: "Astro", category: .framework, packages: ["astro"]),
+        Rule(name: "Angular", category: .framework, packages: ["@angular/core"]),
+        Rule(name: "Solid", category: .framework, packages: ["solid-js"]),
+        Rule(name: "Express", category: .framework, packages: ["express"]),
+        Rule(name: "Fastify", category: .framework, packages: ["fastify"]),
+        Rule(name: "NestJS", category: .framework, packages: ["@nestjs/core"]),
+        Rule(name: "Hono", category: .framework, packages: ["hono"]),
+        Rule(name: "Elysia", category: .framework, packages: ["elysia"]),
+        Rule(name: "Inertia.js", category: .framework, packages: ["@inertiajs/react", "@inertiajs/vue3", "@inertiajs/svelte"]),
+        Rule(name: "Alpine.js", category: .framework, packages: ["alpinejs"]),
+        Rule(name: "Tailwind CSS", category: .styling, packages: ["tailwindcss", "@tailwindcss/vite"]),
+        Rule(name: "Bootstrap", category: .styling, packages: ["bootstrap"]),
+        Rule(name: "Sass", category: .styling, packages: ["sass", "sass-embedded"]),
+        Rule(name: "Material UI", category: .styling, packages: ["@mui/material"]),
+        Rule(name: "DaisyUI", category: .styling, packages: ["daisyui"]),
+        Rule(name: "Prisma", category: .data, packages: ["prisma", "@prisma/client"]),
+        Rule(name: "Drizzle", category: .data, packages: ["drizzle-orm"]),
+        Rule(name: "Sequelize", category: .data, packages: ["sequelize"]),
+        Rule(name: "Mongoose", category: .data, packages: ["mongoose"]),
+        Rule(name: "PostgreSQL client", category: .data, packages: ["pg", "postgres"]),
+        Rule(name: "MySQL client", category: .data, packages: ["mysql", "mysql2"]),
+        Rule(name: "SQLite client", category: .data, packages: ["sqlite3", "better-sqlite3"]),
+        Rule(name: "Redis client", category: .data, packages: ["redis", "ioredis"]),
+        Rule(name: "Supabase client", category: .data, packages: ["@supabase/supabase-js"]),
+        Rule(name: "Firebase client", category: .data, packages: ["firebase", "firebase-admin"]),
+        Rule(name: "TypeScript", category: .language, packages: ["typescript"]),
+        Rule(name: "Vite", category: .tooling, packages: ["vite"]),
+        Rule(name: "Webpack", category: .tooling, packages: ["webpack"]),
+        Rule(name: "Vitest", category: .tooling, packages: ["vitest"]),
+        Rule(name: "Jest", category: .tooling, packages: ["jest"]),
+        Rule(name: "Playwright", category: .tooling, packages: ["@playwright/test", "playwright"]),
+        Rule(name: "Cypress", category: .tooling, packages: ["cypress"]),
+        Rule(name: "ESLint", category: .tooling, packages: ["eslint"]),
+        Rule(name: "Prettier", category: .tooling, packages: ["prettier"]),
+        Rule(name: "Turborepo", category: .tooling, packages: ["turbo"])
+    ]
+
+    private static let composer: [Rule] = [
+        Rule(name: "PHP", category: .language, packages: ["php"]),
+        Rule(name: "Laravel", category: .framework, packages: ["laravel/framework"]),
+        Rule(name: "Symfony", category: .framework, packages: ["symfony/framework-bundle"]),
+        Rule(name: "Livewire", category: .framework, packages: ["livewire/livewire"]),
+        Rule(name: "Inertia.js", category: .framework, packages: ["inertiajs/inertia-laravel"]),
+        Rule(name: "Filament", category: .styling, packages: ["filament/filament"]),
+        Rule(name: "Doctrine ORM", category: .data, packages: ["doctrine/orm"]),
+        Rule(name: "Redis client", category: .data, packages: ["predis/predis", "ext-redis"]),
+        Rule(name: "Laravel Reverb", category: .data, packages: ["laravel/reverb"]),
+        Rule(name: "PHPUnit", category: .tooling, packages: ["phpunit/phpunit"]),
+        Rule(name: "Pest", category: .tooling, packages: ["pestphp/pest"])
+    ]
+
+    private static let excluded: Set<String> = [
+        "node_modules", "vendor", "dist", "build", "coverage", "target", "__pycache__",
+        "venv", "env", "Pods", "Carthage", "storage", "logs"
+    ]
+
+    public static func scan(path: String) -> SiteStackScan {
+        let root = URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL.resolvingSymlinksInPath()
+        let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
+        var partial = false
+        var findings: [String: (name: String, category: Category, evidence: Set<String>)] = [:]
+        var languageSamples: [String: String] = [:]
+        var frameworkSamples: [String: String] = [:]
+        func add(_ name: String, _ category: Category, _ evidence: String) {
+            let key = "\(category.rawValue):\(name)"
+            if findings[key] == nil { findings[key] = (name, category, []) }
+            findings[key]?.evidence.insert(evidence)
+        }
+        func read(_ file: URL, size: Int?) -> String? {
+            guard let size, size <= 524_288 else { partial = true; return nil }
+            guard let content = try? String(contentsOf: file, encoding: .utf8) else { partial = true; return nil }
+            return content
+        }
+        guard let files = FileManager.default.enumerator(
+            at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles],
+            errorHandler: { _, _ in partial = true; return true }
+        ) else { return SiteStackScan(technologies: [], isPartial: true) }
+        var visited = 0
+        for case let file as URL in files {
+            visited += 1
+            if visited > 20_000 || Task.isCancelled { partial = true; break }
+            guard let info = try? file.resourceValues(forKeys: Set(keys)) else { partial = true; continue }
+            if info.isSymbolicLink == true { files.skipDescendants(); continue }
+            let canonicalPath = file.resolvingSymlinksInPath().path
+            let prefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
+            guard canonicalPath.hasPrefix(prefix) else { partial = true; files.skipDescendants(); continue }
+            let relative = String(canonicalPath.dropFirst(prefix.count))
+            let name = file.lastPathComponent
+            if info.isDirectory == true {
+                if excluded.contains(name) { files.skipDescendants() }
+                else if files.level >= 8 { files.skipDescendants(); partial = true }
+                continue
+            }
+            guard info.isRegularFile == true else { continue }
+
+            let languages: [String: String] = ["php": "PHP", "js": "JavaScript", "jsx": "JavaScript", "mjs": "JavaScript", "cjs": "JavaScript", "ts": "TypeScript", "tsx": "TypeScript", "py": "Python", "rs": "Rust", "go": "Go", "rb": "Ruby", "html": "HTML", "css": "CSS", "scss": "Sass"]
+            if let language = languages[file.pathExtension] {
+                // One representative source file per language keeps large projects readable.
+                if relative < (languageSamples[language] ?? "\u{10ffff}") { languageSamples[language] = relative }
+            }
+            if name == "package.json" || name == "composer.json" {
+                guard let content = read(file, size: info.fileSize),
+                      let data = content.data(using: .utf8),
+                      let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                    partial = true
+                    continue
+                }
+                let sections = name == "package.json" ? ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] : ["require", "require-dev"]
+                for section in sections {
+                    guard let dependencies = json[section] as? [String: Any] else { continue }
+                    for rule in name == "package.json" ? javascript : composer {
+                        for package in rule.packages {
+                            if let version = dependencies[package] as? String {
+                                add(rule.name, rule.category, "\(relative) · \(section): \(package) \(version)")
+                            }
+                        }
+                    }
+                }
+                if name == "composer.json" { add("PHP", .language, relative) }
+                if let engines = json["engines"] as? [String: String] {
+                    for (key, technology) in [("node", "Node.js"), ("bun", "Bun")] {
+                        if let version = engines[key] { add(technology, .tooling, "\(relative) · engines.\(key): \(version)") }
+                    }
+                }
+                if let manager = json["packageManager"] as? String,
+                   let tool = manager.split(separator: "@").first,
+                   ["npm", "pnpm", "yarn", "bun"].contains(String(tool)) {
+                    let names = ["npm": "npm", "pnpm": "pnpm", "yarn": "Yarn", "bun": "Bun"]
+                    add(names[String(tool)]!, .tooling, "\(relative) · packageManager: \(manager)")
+                }
+            }
+
+            let markers: [String: (String, Category)] = [
+                "artisan": ("Laravel", .framework), "wp-config.php": ("WordPress", .framework),
+                "manage.py": ("Django", .framework), "Cargo.toml": ("Rust", .language),
+                "go.mod": ("Go", .language), "Gemfile": ("Ruby", .language),
+                "pyproject.toml": ("Python", .language), "requirements.txt": ("Python", .language),
+                "bun.lock": ("Bun", .tooling), "bun.lockb": ("Bun", .tooling), "bunfig.toml": ("Bun", .tooling),
+                "package-lock.json": ("npm", .tooling), "pnpm-lock.yaml": ("pnpm", .tooling),
+                "yarn.lock": ("Yarn", .tooling), "uv.lock": ("uv", .tooling), "poetry.lock": ("Poetry", .tooling),
+                "Dockerfile": ("Docker", .tooling), "compose.yaml": ("Docker Compose", .tooling),
+                "compose.yml": ("Docker Compose", .tooling), "docker-compose.yml": ("Docker Compose", .tooling),
+                "docker-compose.yaml": ("Docker Compose", .tooling), "Trunk.toml": ("Trunk", .tooling),
+                "schema.prisma": ("Prisma", .data)
+            ]
+            if let marker = markers[name] { add(marker.0, marker.1, relative) }
+            if ["vue", "svelte"].contains(file.pathExtension) {
+                let framework = file.pathExtension == "vue" ? "Vue" : "Svelte"
+                if relative < (frameworkSamples[framework] ?? "\u{10ffff}") { frameworkSamples[framework] = relative }
+            }
+            for (prefix, technology, category) in [
+                ("vite.config.", "Vite", Category.tooling), ("next.config.", "Next.js", .framework),
+                ("nuxt.config.", "Nuxt", .framework), ("astro.config.", "Astro", .framework),
+                ("svelte.config.", "Svelte", .framework), ("tailwind.config.", "Tailwind CSS", .styling),
+                ("tsconfig.", "TypeScript", .language)
+            ] where name.hasPrefix(prefix) {
+                add(technology, category, relative)
+            }
+
+            // Match dependency declarations, not arbitrary substring mentions in docs or scripts.
+            let textRules: [(String, String, Category)]
+            if name == "requirements.txt" || name == "pyproject.toml" {
+                textRules = [("django", "Django", .framework), ("fastapi", "FastAPI", .framework),
+                             ("flask", "Flask", .framework), ("sqlalchemy", "SQLAlchemy", .data),
+                             ("redis", "Redis client", .data), ("psycopg", "PostgreSQL client", .data),
+                             ("psycopg2", "PostgreSQL client", .data), ("pymongo", "MongoDB client", .data),
+                             ("pytest", "pytest", .tooling)]
+            } else if name == "Cargo.toml" {
+                textRules = [("axum", "Axum", .framework), ("actix-web", "Actix Web", .framework),
+                             ("rocket", "Rocket", .framework), ("leptos", "Leptos", .framework),
+                             ("diesel", "Diesel", .data), ("sqlx", "SQLx", .data), ("tokio", "Tokio", .tooling)]
+            } else if name == "Gemfile" {
+                textRules = [("rails", "Rails", .framework), ("sinatra", "Sinatra", .framework),
+                             ("pg", "PostgreSQL client", .data), ("mysql2", "MySQL client", .data),
+                             ("redis", "Redis client", .data), ("rspec", "RSpec", .tooling)]
+            } else if name == "go.mod" {
+                textRules = [("github.com/gin-gonic/gin", "Gin", .framework),
+                             ("github.com/labstack/echo/v4", "Echo", .framework),
+                             ("github.com/gofiber/fiber/v2", "Fiber", .framework),
+                             ("gorm.io/gorm", "GORM", .data)]
+            } else { textRules = [] }
+            if !textRules.isEmpty, let content = read(file, size: info.fileSize) {
+                let dependencies = dependencyNames(content, manifest: name)
+                for (package, technology, category) in textRules {
+                    if dependencies.contains(package) {
+                        add(technology, category, "\(relative) · \(package)")
+                    }
+                }
+            }
+            if ["compose.yaml", "compose.yml", "docker-compose.yml", "docker-compose.yaml"].contains(name),
+               let content = read(file, size: info.fileSize) {
+                for (image, technology) in [("postgres", "PostgreSQL"), ("mysql", "MySQL"), ("mariadb", "MariaDB"), ("redis", "Redis"), ("mongo", "MongoDB"), ("getmeili/meilisearch", "Meilisearch"), ("typesense/typesense", "Typesense"), ("minio/minio", "MinIO")] {
+                    let escaped = NSRegularExpression.escapedPattern(for: image)
+                    if content.range(of: "(?m)^\\s*image:\\s*[\"']?(?:docker\\.io/)?\(escaped)(?=[:@\\s\"']|$)", options: .regularExpression) != nil {
+                        add(technology, .data, "\(relative) · image: \(image)")
+                    }
+                }
+            }
+        }
+        for (language, relative) in languageSamples {
+            add(language, language == "Sass" ? .styling : .language, relative)
+        }
+        for (framework, relative) in frameworkSamples { add(framework, .framework, relative) }
+        let technologies = findings.values.map {
+            SiteTechnology(name: $0.name, category: $0.category, evidence: $0.evidence.sorted())
+        }.sorted { lhs, rhs in
+            if lhs.category != rhs.category {
+                return Category.allCases.firstIndex(of: lhs.category)! < Category.allCases.firstIndex(of: rhs.category)!
+            }
+            return lhs.name < rhs.name
+        }
+        return SiteStackScan(technologies: technologies, isPartial: partial)
+    }
+
+    private static func dependencyNames(_ content: String, manifest: String) -> Set<String> {
+        func captures(_ text: String, _ pattern: String) -> [String] {
+            guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return [] }
+            return regex.matches(in: text, range: NSRange(text.startIndex..., in: text)).compactMap {
+                Range($0.range(at: 1), in: text).map { String(text[$0]).lowercased() }
+            }
+        }
+        var result = Set<String>()
+        var section = ""
+        var dependencyArray = false
+        var goRequireBlock = false
+        for raw in content.components(separatedBy: .newlines) {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty || line.hasPrefix("#") { continue }
+            if manifest == "requirements.txt" {
+                result.formUnion(captures(line, #"^([a-z0-9][a-z0-9_.-]*)(?:\[|\s|[<>=!~;@]|$)"#))
+                continue
+            }
+            if manifest == "Gemfile" {
+                result.formUnion(captures(line, #"^gem\s+["']([^"']+)["']"#))
+                continue
+            }
+            if manifest == "go.mod" {
+                if line.hasPrefix("require (") { goRequireBlock = true; continue }
+                if line == ")" { goRequireBlock = false; continue }
+                let declaration = goRequireBlock ? line : (line.hasPrefix("require ") ? String(line.dropFirst(8)) : "")
+                result.formUnion(captures(declaration, #"^([a-z0-9./_-]+)\s+v[0-9]"#))
+                continue
+            }
+            if let header = captures(line, #"^\[([^\]]+)\]\s*(?:#.*)?$"#).first {
+                section = header
+                dependencyArray = false
+                if manifest == "Cargo.toml" {
+                    result.formUnion(captures(section, #"(?:^|\.)(?:dependencies|dev-dependencies|build-dependencies)\.([a-z0-9_-]+)$"#))
+                }
+                continue
+            }
+            if manifest == "Cargo.toml" {
+                if ["dependencies", "dev-dependencies", "build-dependencies"].contains(where: { section == $0 || section.hasSuffix("." + $0) }) {
+                    result.formUnion(captures(line, #"^["']?([a-z0-9_-]+)["']?\s*="#))
+                }
+            } else {
+                if section == "tool.poetry.dependencies" || section == "tool.poetry.dev-dependencies" || (section.hasPrefix("tool.poetry.group.") && section.hasSuffix(".dependencies")) {
+                    result.formUnion(captures(line, #"^["']?([a-z0-9_.-]+)["']?\s*="#))
+                }
+                if section == "project", line.range(of: #"^dependencies\s*=\s*\["#, options: .regularExpression) != nil {
+                    dependencyArray = true
+                }
+                if dependencyArray || section == "project.optional-dependencies" || section == "dependency-groups" {
+                    result.formUnion(captures(line, #"["']([a-z0-9][a-z0-9_.-]*)(?:\[|\s|[<>=!~;@"'])"#))
+                }
+                if line.range(of: #"\]\s*(?:#.*)?$"#, options: .regularExpression) != nil { dependencyArray = false }
+            }
+        }
+        return result
+    }
+}

@@ -46,6 +46,9 @@ public struct SiteConfigFile {
         if fields.contains(.port), let port = updated.port, !(1...65535).contains(port) {
             throw ConfigError.invalidPort
         }
+        if fields.contains(.healthRoute), let route = updated.healthRoute, !SiteHealthChecker.isValidRoute(route) {
+            throw ConfigError.invalidHealthRoute
+        }
         for name in envKeys where newEnv[name] != nil {
             guard !name.isEmpty, !name.contains("="), !name.contains("\0"), !name.contains(where: \.isNewline),
                   newEnv[name]?.contains("\0") != true else { throw ConfigError.invalidVariable }
@@ -141,6 +144,7 @@ public struct SiteConfigFile {
     private func encodedSettings(_ settings: SiteOverride) -> [HerdyTomlParser.Key: String] {
         [
             .domain: settings.domain.map(quote),
+            .healthRoute: settings.healthRoute.map(quote),
             .https: settings.https.map(String.init),
             .phpVersion: settings.phpVersion.map(quote),
             .command: settings.command.map(quote),
@@ -159,11 +163,12 @@ public struct SiteConfigFile {
     }
 
     private enum ConfigError: LocalizedError {
-        case invalidEncoding, invalidPort, invalidVariable, fileChanged
+        case invalidEncoding, invalidPort, invalidVariable, fileChanged, invalidHealthRoute
         case multilineValue(String)
 
         var errorDescription: String? {
             switch self {
+            case .invalidHealthRoute: return "Enter a health route starting with /, or leave it empty to disable checks."
             case .invalidEncoding: return "herdy.toml must use UTF-8 encoding."
             case .invalidPort: return "Enter a web port between 1 and 65535."
             case .invalidVariable: return "Enter a valid environment variable name and value."

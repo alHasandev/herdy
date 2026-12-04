@@ -19,6 +19,7 @@ public enum ManagedServiceError: LocalizedError {
     case missingLinkedSite(String)
     case standaloneReverbNotProvisioned
     case installFailed(String)
+    case uninstallFailed(String)
     case invalidDataDirectory(String)
     case portInUse(port: Int, processName: String, pid: Int32?)
     case remoteServiceNotStartable(String)
@@ -33,6 +34,8 @@ public enum ManagedServiceError: LocalizedError {
             return "Standalone Reverb runtime is not installed yet. Click Install to provision it."
         case .installFailed(let msg):
             return "Failed to install service: \(msg)"
+        case .uninstallFailed(let msg):
+            return "Failed to uninstall service: \(msg)"
         case .invalidDataDirectory(let msg):
             return msg
         case .portInUse(let port, let processName, let pid):
@@ -49,6 +52,7 @@ public final class ManagedServiceManager {
 
     private struct RunningService {
         let type: ManagedServiceType
+        let standaloneReverb: Bool
         let process: Process
         let outPipe: Pipe
         let errPipe: Pipe
@@ -454,7 +458,12 @@ public final class ManagedServiceManager {
         }
 
         lock.lock()
-        running[instance.id] = RunningService(type: instance.type, process: proc, outPipe: outPipe, errPipe: errPipe)
+        running[instance.id] = RunningService(
+            type: instance.type,
+            standaloneReverb: instance.type == .reverb
+                && (instance.reverbMode ?? (instance.linkedSiteID == nil ? "standalone" : "project")) == "standalone",
+            process: proc, outPipe: outPipe, errPipe: errPipe
+        )
         lock.unlock()
 
         updateState(instance.id, .running(pid: proc.processIdentifier))
@@ -493,6 +502,7 @@ public final class ManagedServiceManager {
             }
             if proc.isRunning {
                 Darwin.kill(pid, SIGKILL)
+                proc.waitUntilExit()
             }
         }
 
@@ -575,6 +585,47 @@ public final class ManagedServiceManager {
 
     public func isStandaloneReverbProvisioned() -> Bool {
         FileManager.default.fileExists(atPath: paths.reverbRuntimeDir.appendingPathComponent("artisan").path)
+    }
+
+    public func uninstall(
+        plan: ServiceUninstallPlan,
+        onOutput: ((String) -> Void)? = nil
+    ) throws {
+        guard ServiceCatalog.uninstallPlan(for: plan.type, binary: plan.binary, paths: paths) == plan else {
+            throw ManagedServiceError.uninstallFailed("The installation changed or its location is not supported. Refresh and try again.")
+        }
+
+        lock.lock()
+        let ids = running.compactMap { id, entry in
+            entry.type == plan.type && (plan.type != .reverb || entry.standaloneReverb) ? id : nil
+        }
+        lock.unlock()
+        for id in ids {
+            onOutput?("Stopping \(id)...")
+            stop(instanceID: id)
+        }
+
+        onOutput?(plan.commandPreview)
+        switch plan.method {
+        case .homebrew(let formula, let brew):
+            guard FileManager.default.isExecutableFile(atPath: brew) else {
+                throw DependencyInstallerError.homebrewMissing
+            }
+            let code = try runStreaming(
+                executable: brew,
+                arguments: ["uninstall", formula],
+                extraEnv: ["HOMEBREW_NO_AUTO_UPDATE": "1"],
+                onOutput: onOutput
+            )
+            guard code == 0 else {
+                throw ManagedServiceError.uninstallFailed("brew uninstall \(formula) exited with status \(code)")
+            }
+        case .removeBinary(let path):
+            try FileManager.default.removeItem(atPath: path)
+        case .removeStandaloneReverb:
+            try FileManager.default.removeItem(at: paths.reverbRuntimeDir)
+        }
+        onOutput?("\(plan.label) uninstalled. Service data and instance configuration have been kept.")
     }
 
     private func provisionStandaloneReverb(

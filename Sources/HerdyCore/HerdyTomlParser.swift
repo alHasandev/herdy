@@ -3,6 +3,7 @@ import Foundation
 public enum HerdyTomlParser {
     enum Key: String, CaseIterable {
         case domain, https, command, port
+        case healthRoute = "health_route"
         case phpVersion = "php_version"
         case documentRoot = "document_root"
         case autoStart = "auto_start"
@@ -11,6 +12,7 @@ public enum HerdyTomlParser {
         init?(_ name: String) {
             switch name {
             case "php", "phpVersion": self = .phpVersion
+            case "healthRoute": self = .healthRoute
             case "cmd": self = .command
             case "documentRoot", "root": self = .documentRoot
             case "autoStart": self = .autoStart
@@ -122,6 +124,7 @@ public enum HerdyTomlParser {
             guard line.section == nil, let key = Key(name) else { continue }
             switch key {
             case .domain: result.domain = unquote(value)
+            case .healthRoute: result.healthRoute = unquote(value)
             case .https:
                 if let enabled = parseBool(value) { result.https = enabled }
             case .phpVersion: result.phpVersion = unquote(value)

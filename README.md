@@ -8,11 +8,13 @@ Native macOS desktop app (SwiftUI + Menu Bar) and CLI (`herdy`) for **zero-confi
 - **Auto-HTTPS (`https://<site>.test`)**: Generates a Caddyfile using Caddy's built-in `tls internal` local CA and live-reloads via Caddy's Admin API without restarting processes.
 - **Polyglot Dev Server Supervisor**: Auto-detects and supervises Vite, Next.js, Nuxt, Astro, Bun, Node.js, Django, FastAPI/Uvicorn, Flask, Rust (`cargo run`), Trunk, Leptos, and Static HTML, assigning deterministic upstream ports and proxying them behind `https://<site>.test`.
 - **Managed Services (1-Click)**: Isolated multi-instance lifecycle & `.env` snippets for **MySQL**, **PostgreSQL**, **Redis**, **Laravel Reverb** (project-linked & standalone), **Centrifugo**, **Meilisearch**, **Typesense**, **MinIO**, and **RustFS**.
+- **Managed Service Uninstall**: Open **Add Service** (or edit a stopped service), select the installed service/version, and click **Uninstall**. Herdy stops instances of that service type and disables their auto-start while retaining service data and instance settings. Supports Homebrew formulas, binaries in Herdy's bin directory, and the standalone Reverb runtime; uninstalling standalone Reverb keeps PHP and project-linked Reverb. Homebrew removal also affects other apps using the same installation. Use the original installer for other installation sources.
 - **Logs Hub**: Unified viewer for live process output and auto-discovered application log files (`storage/logs/*.log`, `php-fpm-*.log`, custom `log_files` in `herdy.toml`) with Laravel/Monolog parsing, severity filters, and stack traces.
 - **Expose (Site Sharing)**: Share any local site via **Cloudflare Tunnel** (`cloudflared` Quick/Named Tunnel) or **Tailscale** (`serve` private / `funnel` public) with QR code support for mobile testing.
 - **Embedded Wildcard DNS (`*.test`)**: Built-in RFC 1035 UDP DNS responder (`127.0.0.1:10053`) implemented directly with Apple `Network.framework`.
 - **Coexistence Mode**: Detects port conflicts on `80/443` (e.g., if Laravel Herd is currently running) and lets you switch to `8080/8443` in one click.
 - **Per-Project `herdy.toml` Overrides**: Optional config file inside any project folder.
+- **Technology Stack**: Open a site to inspect languages, frameworks, styling/UI, data clients/services, and tooling detected statically across the project and its subprojects. Expand a technology to see relative file evidence and dependency version declarations; use **Rescan** after editing files. Supports common JavaScript/TypeScript, PHP, Python, Rust, Go, Ruby, and Docker Compose stacks. Findings indicate declarations/configuration, not active services or installed versions. Scanning runs in the background, skips hidden/dependency/build directories and nested symlinks, and reports partial results when files are unreadable or limits are reached (20,000 entries, eight directory levels, 512 KiB per manifest).
 
 ## Quick Config untuk Vite
 
@@ -154,9 +156,12 @@ command = "bun run --hot src/server.ts"
 port = 4321
 auto_start = true
 log_files = ["logs/app.log", "storage/logs/worker.log"]
+health_route = "/up" # Optional; empty string disables health checks
 
 [env]
 NODE_ENV = "development"
 ```
 
 Open **Sites → Site Actions → Config Site…** to edit or create the project's `herdy.toml`. The editor shows effective values wherever the site has a local override. For a detected API port, it updates `APP_PORT` and `API_BASE_URL` together in `[env]`. Restart the site after changing its command, ports, or environment.
+
+Site health checks run once when Herdy opens, when a site runtime starts/restarts/stops, or when **Refresh Health Check** is clicked in the site detail (5-second timeout). There is no periodic polling. Changing the health route resets the indicator to pending until the next check. Set **Health Check → Route** in **Config Site…** or `health_route` in `herdy.toml`; the default is `/up`. The indicator is orange while pending, disabled, or when the default `/up` returns 404/410; green for HTTP 2xx; and red for other errors, including a missing explicitly configured route. Redirects are treated as unhealthy. HTTPS checks use the system certificate trust, so Caddy’s local CA must be trusted.

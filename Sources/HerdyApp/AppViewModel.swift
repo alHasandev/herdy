@@ -60,6 +60,10 @@ public final class AppViewModel: ObservableObject {
     @Published public var config: HerdyConfig = HerdyConfig()
     @Published public var diagnostics: EnvironmentDiagnostics?
     @Published public var logs: [LogEntry] = []
+    @Published public var siteHealth: [String: SiteHealthStatus] = [:]
+    private var healthChecks: [String: Task<Void, Never>] = [:]
+    private var healthTargets: [String: String] = [:]
+
     @Published public var siteStates: [String: ProcessState] = [:]
 
     @Published public var dnsRunning: Bool = false
@@ -80,6 +84,8 @@ public final class AppViewModel: ObservableObject {
     @Published public var serviceAvailability: [ManagedServiceType: ServiceAvailability] = [:]
     @Published public var detectedLocalDatabases: [DetectedLocalDatabaseService] = []
     @Published public var isInstallingService: Bool = false
+    @Published public var isUninstallingService: Bool = false
+    public var isMutatingService: Bool { isInstallingService || isUninstallingService }
     @Published public var serviceInstallLogs: [String] = []
     @Published public var showAddServiceSheet: Bool = false
     @Published public var standaloneReverbProvisioned: Bool = false
@@ -130,10 +136,17 @@ public final class AppViewModel: ObservableObject {
                 self?.syncServiceStates()
             }
         }
-        engine.onSiteProcessStateChanged = { [weak self] siteId, _ in
+        engine.onSiteProcessStateChanged = { [weak self] siteId, state in
             Task { @MainActor in
                 guard let self else { return }
-                self.siteStates[siteId] = self.engine.supervisor.state(for: siteId)
+                guard self.engine.supervisor.state(for: siteId) == state else { return }
+                self.siteStates[siteId] = state
+                if state == .starting {
+                    self.healthChecks[siteId]?.cancel()
+                    self.siteHealth[siteId] = .pending
+                } else {
+                    self.refreshSiteHealth(siteId)
+                }
             }
         }
         engine.onManagedServiceStateChanged = { [weak self] serviceId, state in
@@ -156,7 +169,12 @@ public final class AppViewModel: ObservableObject {
             }
         }
 
+        for site in sites { refreshSiteHealth(site.id) }
         refreshDiagnostics()
+    }
+
+    deinit {
+        for task in healthChecks.values { task.cancel() }
     }
 
     public var filteredSites: [DetectedSite] {
@@ -243,6 +261,37 @@ public final class AppViewModel: ObservableObject {
             selectedSiteID = sites.first?.id
         }
         reloadSiteScripts()
+        syncHealthChecks()
+    }
+
+    private func syncHealthChecks() {
+        let ids = Set(sites.map(\.id))
+        for id in Array(healthTargets.keys) where !ids.contains(id) {
+            healthChecks.removeValue(forKey: id)?.cancel()
+            healthTargets[id] = nil
+            siteHealth[id] = nil
+        }
+        for site in sites {
+            let target = SiteHealthChecker.url(for: site, httpPort: config.httpPort, httpsPort: config.httpsPort)?.absoluteString ?? "disabled"
+            let identity = "\(target)|\(site.healthRoute != nil)"
+            guard healthTargets[site.id] != identity else { continue }
+            healthChecks[site.id]?.cancel()
+            healthTargets[site.id] = identity
+            siteHealth[site.id] = .pending
+        }
+    }
+
+    public func refreshSiteHealth(_ siteID: String) {
+        guard let site = sites.first(where: { $0.id == siteID }) else { return }
+        healthChecks[siteID]?.cancel()
+        siteHealth[siteID] = .pending
+        let httpPort = config.httpPort
+        let httpsPort = config.httpsPort
+        healthChecks[siteID] = Task { [weak self] in
+            let status = await SiteHealthChecker.check(site: site, httpPort: httpPort, httpsPort: httpsPort)
+            guard !Task.isCancelled else { return }
+            self?.siteHealth[siteID] = status
+        }
     }
 
     public func syncServiceStates() {
@@ -789,7 +838,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func installManagedServiceBinary(_ type: ManagedServiceType) {
-        guard !isInstallingService else { return }
+        guard !isMutatingService else { return }
         lastError = nil
         isInstallingService = true
         serviceInstallLogs = ["Checking \(type.displayName)..."]
@@ -817,7 +866,51 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    public func managedServiceUninstallPlan(
+        for type: ManagedServiceType,
+        binary: ServiceBinaryVersion?
+    ) -> ServiceUninstallPlan? {
+        ServiceCatalog.uninstallPlan(for: type, binary: binary, paths: engine.paths)
+    }
+
+    public func uninstallManagedServiceBinary(plan: ServiceUninstallPlan) {
+        guard !isMutatingService else { return }
+        lastError = nil
+        do {
+            try engine.prepareForManagedServiceUninstall(plan)
+            syncFromEngine()
+        } catch {
+            lastError = error.localizedDescription
+            serviceInstallLogs = ["ERROR: \(error.localizedDescription)"]
+            return
+        }
+        isUninstallingService = true
+        serviceInstallLogs = ["Preparing to uninstall \(plan.label)..."]
+        let eng = engine
+        Task.detached(priority: .userInitiated) {
+            do {
+                try eng.serviceManager.uninstall(plan: plan) { line in
+                    Task { @MainActor in self.serviceInstallLogs.append(line) }
+                }
+                await MainActor.run {
+                    self.serviceAvailability = ServiceCatalog.discoverAllAvailability(paths: eng.paths, phpInstallations: self.phpInstallations)
+                    self.standaloneReverbProvisioned = eng.serviceManager.isStandaloneReverbProvisioned()
+                    self.isUninstallingService = false
+                    self.refreshAll()
+                }
+            } catch {
+                await MainActor.run {
+                    self.isUninstallingService = false
+                    self.lastError = error.localizedDescription
+                    self.serviceInstallLogs.append("ERROR: \(error.localizedDescription)")
+                    self.refreshAll()
+                }
+            }
+        }
+    }
+
     public func startManagedService(_ id: String) {
+        guard !isMutatingService else { return }
         lastError = nil
         do {
             try engine.startManagedService(id)
@@ -835,6 +928,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func restartManagedService(_ id: String) {
+        guard !isMutatingService else { return }
         lastError = nil
         do {
             try engine.restartManagedService(id)
@@ -869,6 +963,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     public func toggleManagedServiceAutoStart(_ id: String, enabled: Bool) {
+        guard !isMutatingService else { return }
         guard var svc = managedServices.first(where: { $0.id == id }) else { return }
         svc.autoStart = enabled
         do {

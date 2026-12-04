@@ -272,6 +272,17 @@ public final class HerdyEngine {
         try serviceManager.start(instance: svc, sites: sites, phpInstallations: phpInstallations)
     }
 
+    public func prepareForManagedServiceUninstall(_ plan: ServiceUninstallPlan) throws {
+        guard ServiceCatalog.uninstallPlan(for: plan.type, binary: plan.binary, paths: paths) == plan else {
+            throw ManagedServiceError.uninstallFailed("The installation changed. Refresh and try again.")
+        }
+        config = try configStore.update { cfg in
+            for index in cfg.managedServices.indices where plan.affects(cfg.managedServices[index]) {
+                cfg.managedServices[index].autoStart = false
+            }
+        }
+    }
+
     public func stopManagedService(_ instanceID: String) {
         serviceManager.stop(instanceID: instanceID)
     }

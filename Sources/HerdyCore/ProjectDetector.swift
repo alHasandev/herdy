@@ -157,7 +157,8 @@ public enum ProjectDetector {
             autoStart: autoStart,
             env: env,
             logFiles: logFiles,
-            apiPort: apiPort
+            apiPort: apiPort,
+            healthRoute: mergedOverride.healthRoute
         )
     }
 
@@ -178,7 +179,8 @@ public enum ProjectDetector {
             autoStart: top?.autoStart ?? base?.autoStart,
             env: env.isEmpty ? nil : env,
             logFiles: top?.logFiles ?? base?.logFiles,
-            apiPort: top?.apiPort ?? base?.apiPort
+            apiPort: top?.apiPort ?? base?.apiPort,
+            healthRoute: top?.healthRoute ?? base?.healthRoute
         )
     }
 

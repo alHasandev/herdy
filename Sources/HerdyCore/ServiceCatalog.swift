@@ -436,7 +436,9 @@ public enum ServiceCatalog {
             let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
             guard fm.isExecutableFile(atPath: path), seenPaths.insert(resolved).inserted else { return }
             let binDir = (path as NSString).deletingLastPathComponent
-            discovered.append(ServiceBinaryVersion(version: version, executablePath: path, binDir: binDir, source: source))
+            let locationSource = URL(fileURLWithPath: binDir).standardizedFileURL == paths.binDir.standardizedFileURL
+                ? "Herdy Bin" : source
+            discovered.append(ServiceBinaryVersion(version: version, executablePath: path, binDir: binDir, source: locationSource))
         }
 
         switch type {

@@ -35,6 +35,7 @@ struct SiteConfigView: View {
             Divider()
             Form {
                 routing
+                healthCheck
                 process
                 logs
                 environment
@@ -58,6 +59,19 @@ struct SiteConfigView: View {
                 prompt: Text(site.documentRoot)
             )
             TextField("PHP Version", text: optional($draft.phpVersion), prompt: Text(site.phpVersion ?? "Automatic"))
+        }
+    }
+
+    private var healthCheck: some View {
+        Section("Health Check") {
+            TextField("Route", text: Binding(
+                get: { draft.healthRoute ?? "/up" },
+                set: { draft.healthRoute = $0 }
+            ))
+            .font(.body.monospaced())
+            Text("Default: /up. Leave empty to disable. Checks run on app launch, runtime start/restart/stop, or manual refresh; HTTP 2xx is healthy.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -115,6 +129,7 @@ struct SiteConfigView: View {
     @ViewBuilder private var localOverrides: some View {
         if let override = viewModel.config.siteOverrides[site.id], !override.isEmpty {
             Section("Effective Values from Local Overrides") {
+                if override.healthRoute != nil { LabeledContent("Health Route", value: site.healthRoute ?? "/up") }
                 if override.domain != nil { LabeledContent("Domain", value: site.domain) }
                 if override.https != nil { LabeledContent("HTTPS", value: site.https ? "On" : "Off") }
                 if override.documentRoot != nil { LabeledContent("Document Root", value: site.documentRoot) }
