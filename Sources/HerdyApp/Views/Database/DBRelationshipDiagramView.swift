@@ -308,6 +308,10 @@ private struct DiagramCheckbox: NSViewRepresentable {
         return button
     }
 
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView button: NSButton, context: Context) -> CGSize? {
+        button.intrinsicContentSize
+    }
+
     func updateNSView(_ button: NSButton, context: Context) {
         context.coordinator.state = state
         context.coordinator.onToggle = onToggle
