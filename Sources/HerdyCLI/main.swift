@@ -2,7 +2,7 @@ import Foundation
 import HerdyCore
 
 struct CLI {
-    static func run() {
+    static func run() async {
         let args = Array(CommandLine.arguments.dropFirst())
         guard let cmd = args.first else {
             printHelp()
@@ -18,6 +18,9 @@ struct CLI {
             switch cmd {
             case "help", "-h", "--help":
                 printHelp()
+
+            case "mcp":
+                try await SiteMCPServer.run(paths: paths)
 
             case "sites", "ls":
                 let config = try store.load()
@@ -934,9 +937,10 @@ struct CLI {
           herdy start [site]                 Start a polyglot site's dev server in foreground
           herdy stop [site]                  Stop a site started by the app or CLI
           herdy status <site>                Show the site's shared process state
+          herdy mcp                          Serve read-only site tools over stdio
           herdy serve [site]                 Run DNS + PHP-FPM + Caddy (+ optional site)
         """)
     }
 }
 
-CLI.run()
+await CLI.run()

@@ -4,6 +4,51 @@ import HerdyCore
 
 final class AssistantWorkflowTests: XCTestCase {
     @MainActor
+    func testDiagnosisUsesCompactContextAndRoutesA2UIButtonToSiteDetails() async throws {
+        let server = try AssistantMockServer()
+        defer { server.stop() }
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = HerdyPaths(rootDir: root.appendingPathComponent("herdy"))
+        let project = root.appendingPathComponent("project")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try Data("<!doctype html>".utf8).write(to: project.appendingPathComponent("index.html"))
+        try Data("health_route = \"\"\n".utf8).write(to: project.appendingPathComponent("herdy.toml"))
+        _ = try ConfigStore(paths: paths).link(name: "demo", path: project.path)
+        let app = AppViewModel(engine: try HerdyEngine(paths: paths))
+        defer { app.shutdown() }
+        let site = try XCTUnwrap(app.sites.first)
+        let assistant = app.assistant
+        app.openAssistant(for: site)
+
+        // Manual diagnosis works before a model or credentials are configured.
+        assistant.diagnoseSelectedSite(using: app.diagnoseAssistantSite)
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertEqual(assistant.turns.last?.diagnosis?.result.health, .unavailable)
+        XCTAssertTrue(assistant.turns.last?.history.isEmpty == true)
+
+        try configure(assistant, baseURL: server.baseURL + "/diagnosis")
+        XCTAssertTrue(assistant.send("Why is this site down?", context: app.assistantContext(for: site),
+                                     siteName: site.name, logs: nil, readSite: app.readAssistantSite))
+        try await waitUntil { !assistant.isWorking }
+        let diagnosis = try XCTUnwrap(assistant.turns.last?.diagnosis)
+        XCTAssertEqual(diagnosis.result.process, .unmanaged)
+        XCTAssertEqual(assistant.turns.last?.summary, "Health checks disabled")
+        XCTAssertNil(assistant.turns.last?.error)
+
+        let processor = try AssistantDiagnosisView.makeProcessor(for: diagnosis.result) {
+            app.openAssistantDiagnosis(diagnosis.target)
+        }
+        let surface = try XCTUnwrap(processor.surfaceGroupModel["site_diagnosis"])
+        let column = try XCTUnwrap(surface.rootNode?.child(for: "child"))
+        let button = try XCTUnwrap(column.children(for: "children").first { $0.id == "site_details" })
+        let action = try XCTUnwrap(button.action(for: "action", userActivation: true))
+        action()
+        try await waitUntil { app.selectedTab == .sites }
+        XCTAssertEqual(app.selectedSiteID, site.id)
+    }
+
+    @MainActor
     func testConnectionUsesUnsavedProfileWithoutChangingSettingsOrChat() async throws {
         let server = try AssistantMockServer()
         defer { server.stop() }

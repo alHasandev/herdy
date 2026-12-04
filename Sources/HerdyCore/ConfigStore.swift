@@ -14,15 +14,15 @@ public final class ConfigStore {
         self.decoder = JSONDecoder()
     }
 
-    public func load() throws -> HerdyConfig {
+    public func load(createIfMissing: Bool = true) throws -> HerdyConfig {
         lock.lock()
         defer { lock.unlock() }
 
-        try paths.ensureDirectories()
+        if createIfMissing { try paths.ensureDirectories() }
         let url = paths.configFile
         guard FileManager.default.fileExists(atPath: url.path) else {
             let defaults = HerdyConfig()
-            try saveLocked(defaults)
+            if createIfMissing { try saveLocked(defaults) }
             return defaults
         }
 

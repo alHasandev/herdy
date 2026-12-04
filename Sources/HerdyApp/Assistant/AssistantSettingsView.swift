@@ -33,7 +33,7 @@ struct AssistantSettingsView: View {
                         .foregroundStyle(.secondary)
                 }
                 Toggle("Stream responses", isOn: $profile.streaming)
-                Toggle("Allow site action proposals", isOn: $profile.siteActions)
+                Toggle("Allow site tools and action proposals", isOn: $profile.siteActions)
                 HStack {
                     Button("Save Profile") {
                         run {

@@ -238,6 +238,7 @@ struct AssistantView: View {
             .onChange(of: assistant.turns.last?.id) { proxy.scrollTo("transcript-end", anchor: .bottom) }
             .onChange(of: assistant.turns.last?.answer) { proxy.scrollTo("transcript-end", anchor: .bottom) }
             .onChange(of: assistant.turns.last?.outcome?.message) { proxy.scrollTo("transcript-end", anchor: .bottom) }
+            .onChange(of: assistant.turns.last?.diagnosis?.result) { proxy.scrollTo("transcript-end", anchor: .bottom) }
             .onChange(of: assistant.turns.last?.summary) { proxy.scrollTo("transcript-end", anchor: .bottom) }
             .onChange(of: assistant.turns.last?.error) { proxy.scrollTo("transcript-end", anchor: .bottom) }
             .onChange(of: assistant.isWorking) { proxy.scrollTo("transcript-end", anchor: .bottom) }
@@ -246,20 +247,22 @@ struct AssistantView: View {
 
     private func transcriptTurn(_ turn: AssistantViewModel.Turn) -> some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("You").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                Text(verbatim: turn.user).textSelection(.enabled)
-                if turn.usedLogs {
-                    Label("Turn included logs and stays out of future requests.", systemImage: "paperclip")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+            if !turn.user.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("You").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    Text(verbatim: turn.user).textSelection(.enabled)
+                    if turn.usedLogs {
+                        Label("Turn included logs and stays out of future requests.", systemImage: "paperclip")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                 }
+                .padding(12)
+                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
-            .padding(12)
-            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
-            .frame(maxWidth: .infinity, alignment: .trailing)
 
-            if !turn.answer.isEmpty || turn.outcome != nil || !turn.summary.isEmpty || turn.error != nil {
+            if !turn.answer.isEmpty || turn.outcome != nil || turn.diagnosis != nil || !turn.summary.isEmpty || turn.error != nil {
                 VStack(alignment: .leading, spacing: 8) {
                     Label("Assistant", systemImage: "bubble.left")
                         .font(.caption.weight(.semibold))
@@ -278,6 +281,11 @@ struct AssistantView: View {
                         .padding(8)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                         .textSelection(.enabled)
+                    }
+                    if let diagnosis = turn.diagnosis {
+                        AssistantDiagnosisView(diagnosis: diagnosis.result) {
+                            viewModel.openAssistantDiagnosis(diagnosis.target)
+                        }
                     }
                     if !turn.summary.isEmpty {
                         Text(verbatim: turn.summary).textSelection(.enabled)
@@ -308,6 +316,12 @@ struct AssistantView: View {
             }
             if let context {
                 HStack(spacing: 8) {
+                    Button {
+                        assistant.diagnoseSelectedSite(using: viewModel.diagnoseAssistantSite)
+                    } label: {
+                        Label("Diagnose", systemImage: "stethoscope")
+                    }
+                    .disabled(assistant.isWorking || assistant.confirmation != nil)
                     Button {
                         showContext.toggle()
                     } label: {
@@ -399,7 +413,8 @@ struct AssistantView: View {
     }
 
     private func send() {
-        if assistant.send(draft, context: context, siteName: selectedSite?.name, logs: attachedLogs) {
+        if assistant.send(draft, context: context, siteName: selectedSite?.name, logs: attachedLogs,
+                          readSite: viewModel.readAssistantSite) {
             draft = ""
             attachedLogs = nil
         }

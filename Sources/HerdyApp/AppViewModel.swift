@@ -321,16 +321,37 @@ public final class AppViewModel: ObservableObject {
     }
 
     func assistantContext(for site: DetectedSite) -> String {
-        let fields: [String?] = [
-            "Site: \(site.name)",
-            "Domain: \(site.domain)",
-            "Runtime: \(site.runtime.displayName)",
-            site.port.map { "Upstream port: \($0)" },
-            site.apiPort.map { "API port: \($0)" },
-            "Process: \(assistantProcessStatus(siteStates[site.id] ?? .stopped))",
-            "Health: \(assistantHealthStatus(siteHealth[site.id] ?? .pending))"
-        ]
-        return fields.compactMap { $0 }.joined(separator: "\n")
+        "Site ID: \(site.id)\nDomain: \(site.domain)"
+    }
+
+    func diagnoseAssistantSite(_ target: AssistantSite) async -> AssistantDiagnosis? {
+        guard let site = engine.sites.first(where: { AssistantSite($0) == target }) else { return nil }
+        let result = await SiteDiagnosisService(paths: engine.paths).diagnose(
+            site, httpPort: config.httpPort, httpsPort: config.httpsPort
+        )
+        guard !Task.isCancelled, engine.sites.contains(where: { AssistantSite($0) == target }) else { return nil }
+        return AssistantDiagnosis(target: target, result: result)
+    }
+
+    func readAssistantSite(_ call: AssistantReadCall) async throws -> AssistantSiteReadResult {
+        switch call.tool {
+        case .listSites:
+            let inventory = SiteDiagnosisService(paths: engine.paths).inventory(engine.sites)
+            return AssistantSiteReadResult(providerMessage: String(decoding: try JSONEncoder().encode(inventory), as: UTF8.self))
+        case .diagnoseSite:
+            guard let site = engine.sites.first(where: { $0.id == call.siteID }),
+                  let diagnosis = await diagnoseAssistantSite(AssistantSite(site)) else {
+                return AssistantSiteReadResult(providerMessage: "Site ID is unknown. Call list_sites to find registered sites.", isError: true)
+            }
+            let data = try JSONEncoder().encode(diagnosis.result)
+            return AssistantSiteReadResult(providerMessage: String(decoding: data, as: UTF8.self), diagnosis: diagnosis)
+        }
+    }
+
+    func openAssistantDiagnosis(_ target: AssistantSite) {
+        guard sites.contains(where: { AssistantSite($0) == target }) else { return }
+        selectedSiteID = target.id
+        selectedTab = .sites
     }
 
     func performAssistantAction(_ action: AssistantSiteAction, on target: AssistantSite) async -> AssistantActionResult {

@@ -105,7 +105,7 @@ public enum AssistantError: LocalizedError, Equatable {
         case .httpStatus(404): return "Endpoint or model was not found. Check the Base URL and model ID."
         case .httpStatus(429): return "Provider rate limit or quota reached. Check your account and try again."
         case .httpStatus(let status): return "Provider returned HTTP \(status)."
-        case .incompatible: return "Provider rejected the request. Check the model ID or turn off Streaming or Site Actions for this profile."
+        case .incompatible: return "Provider rejected the request. Check the model ID or turn off streaming or site tools for this profile."
         case .invalidResponse: return "Provider returned an incomplete or unsupported response."
         case .invalidAction: return "Provider returned an invalid site action. No action was run."
         case .responseTooLarge: return "Provider response exceeded the size limit."

@@ -75,6 +75,27 @@ final class AssistantClientTests: XCTestCase {
         XCTAssertThrowsError(try repeated.reply(allowsProposal: true))
     }
 
+    func testAnthropicDiagnosticCallIsScopedAndReturnsToolResult() throws {
+        let response = #"{"content":[{"type":"tool_use","id":"diagnostic","name":"diagnose_site","input":{"site_id":"demo"}}],"stop_reason":"tool_use"}"#
+        var decoder = AssistantResponseDecoder(provider: .anthropic)
+        try decoder.consumeJSON(Data(response.utf8))
+        XCTAssertThrowsError(try decoder.reply(allowsProposal: true))
+        let reply = try decoder.reply(allowsProposal: false, allowsSiteReads: true)
+        XCTAssertEqual(reply.readCall?.siteID, "demo")
+        XCTAssertNil(reply.proposal)
+
+        var profile = AssistantProfile(provider: .anthropic)
+        profile.model = "test"
+        let client = try AssistantClient(provider: .anthropic, profile: profile, apiKey: "test")
+        let followUp = try client.request(messages: [.user("Diagnose demo")], allowActions: false,
+                                          exchange: (reply, "Unhealthy", false))
+        let body = try payload(followUp)
+        let messages = try XCTUnwrap(body["messages"] as? [[String: Any]])
+        let result = try XCTUnwrap((messages.last?["content"] as? [[String: Any]])?.first)
+        XCTAssertEqual(result["tool_use_id"] as? String, "diagnostic")
+        XCTAssertEqual(result["content"] as? String, "Unhealthy")
+    }
+
     func testAnthropicRequiresCompleteStreamBeforeProposingAction() throws {
         let input = """
         : keep-alive\r
@@ -244,6 +265,22 @@ final class AssistantMockServer {
                 object[:choices][0][:message][:content] = current['site_process_logs']
               elsif JSON.generate(messages).include?('SENTINEL')
                 status = 400
+              end
+            end
+            if route == 'diagnosis' && openai
+              last = request.fetch('messages').last
+              if last['role'] == 'tool'
+                result = JSON.parse(last['content'])
+                status = 400 unless last['tool_call_id'] == 'diagnosis-call' && request['tool_choice'] == 'none' &&
+                                    result['process'] == 'unmanaged' && result['health'] == 'unavailable'
+                object[:choices][0][:message][:content] = result['health_detail']
+              else
+                context = JSON.parse(last['content'])['site_context']
+                names = request.fetch('tools').map { |tool| tool.fetch('function').fetch('name') }
+                status = 400 unless context == "Site ID: demo\nDomain: demo.test" &&
+                                    names == ['list_sites', 'diagnose_site', 'propose_site_action']
+                call = {id: 'diagnosis-call', type: 'function', function: {name: 'diagnose_site', arguments: JSON.generate(site_id: 'demo')}}
+                object = {choices: [{message: {content: nil, tool_calls: [call]}, finish_reason: 'tool_calls'}]}
               end
             end
             if route == 'feature'

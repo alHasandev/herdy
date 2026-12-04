@@ -24,6 +24,17 @@ struct AssistantActionResult {
     }
 }
 
+struct AssistantDiagnosis {
+    let target: AssistantSite
+    let result: SiteDiagnosis
+}
+
+struct AssistantSiteReadResult {
+    let providerMessage: String
+    var isError = false
+    var diagnosis: AssistantDiagnosis?
+}
+
 @MainActor
 final class AssistantViewModel: ObservableObject {
     struct Session: Hashable {
@@ -39,6 +50,7 @@ final class AssistantViewModel: ObservableObject {
         let usedLogs: Bool
         var answer = ""
         var outcome: AssistantActionResult?
+        var diagnosis: AssistantDiagnosis?
         var summary = ""
         var error: String?
         var completed = false
@@ -178,7 +190,10 @@ final class AssistantViewModel: ObservableObject {
         sendError = nil
     }
 
-    func send(_ text: String, context: String?, siteName: String?, logs: String?) -> Bool {
+    func send(
+        _ text: String, context: String?, siteName: String?, logs: String?,
+        readSite: (@MainActor (AssistantReadCall) async throws -> AssistantSiteReadResult)? = nil
+    ) -> Bool {
         guard !isWorking, confirmation == nil, (site == nil || (context != nil && siteName != nil)) else { return false }
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
@@ -209,7 +224,9 @@ final class AssistantViewModel: ObservableObject {
         isWorking = true
         task = Task { [weak self] in
             do {
-                let reply = try await client.reply(messages: messages, allowActions: target != nil) { delta in
+                let reply = try await client.reply(
+                    messages: messages, allowActions: target != nil, allowSiteReads: readSite != nil
+                ) { delta in
                     self?.update(turn.id) { $0.answer += delta }
                 }
                 guard let self, self.activeTurn == turn.id else { return }
@@ -218,14 +235,39 @@ final class AssistantViewModel: ObservableObject {
                     self.pendingAction = PendingAction(confirmation: confirmation, client: client, messages: messages, reply: reply)
                     self.confirmation = confirmation
                     self.isWorking = false
-                } else {
-                    self.finish(turn.id)
+                    return
                 }
+                if let call = reply.readCall, let readSite {
+                    let result = try await readSite(call)
+                    guard self.activeTurn == turn.id, !Task.isCancelled else { return }
+                    self.update(turn.id) { $0.diagnosis = result.diagnosis }
+                    _ = try await client.summarize(
+                        messages: messages, reply: reply, result: result.providerMessage, isError: result.isError
+                    ) { delta in
+                        self.update(turn.id) { $0.summary += delta }
+                    }
+                }
+                self.finish(turn.id)
             } catch {
                 self?.finish(turn.id, error: Self.displayError(error))
             }
         }
         return true
+    }
+
+    func diagnoseSelectedSite(using diagnose: @escaping @MainActor (AssistantSite) async -> AssistantDiagnosis?) {
+        guard let site, !isWorking, confirmation == nil else { return }
+        let turn = Turn(user: "", usedLogs: false)
+        sendError = nil
+        turns.append(turn)
+        activeTurn = turn.id
+        isWorking = true
+        task = Task { [weak self] in
+            let diagnosis = await diagnose(site)
+            guard let self, !Task.isCancelled else { return }
+            self.update(turn.id) { $0.diagnosis = diagnosis }
+            self.finish(turn.id, error: diagnosis == nil ? "This site is no longer available." : nil)
+        }
     }
 
     func resolve(
@@ -301,7 +343,7 @@ final class AssistantViewModel: ObservableObject {
         guard activeTurn == id else { return }
         update(id) {
             $0.error = error
-            $0.completed = error == nil || $0.outcome != nil
+            $0.completed = error == nil || $0.outcome != nil || $0.diagnosis != nil
         }
         activeTurn = nil
         isWorking = false

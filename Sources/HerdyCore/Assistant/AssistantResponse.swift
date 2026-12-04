@@ -89,7 +89,7 @@ struct AssistantResponseDecoder {
         return delta
     }
 
-    func reply(allowsProposal: Bool) throws -> AssistantReply {
+    func reply(allowsProposal: Bool, allowsSiteReads: Bool = false) throws -> AssistantReply {
         guard hasEnded || (provider == .openAI && stopReason != nil) else {
             throw AssistantError.invalidResponse
         }
@@ -100,8 +100,8 @@ struct AssistantResponseDecoder {
             return AssistantReply(text: text, proposal: nil)
         }
         let expectedReason = provider == .openAI ? "tool_calls" : "tool_use"
-        guard allowsProposal, stopReason == expectedReason, calls.count == 1,
-              let tool = calls.values.first, !tool.id.isEmpty, AssistantClient.isToolName(tool.name) else {
+        guard stopReason == expectedReason, calls.count == 1,
+              let tool = calls.values.first, !tool.id.isEmpty else {
             throw AssistantError.invalidAction
         }
         let input: [String: Any]?
@@ -110,7 +110,17 @@ struct AssistantResponseDecoder {
         } else {
             input = try? Self.object(Data(tool.arguments.utf8))
         }
-        guard let input, input.count == 1, let value = input["action"] as? String,
+        guard let input else { throw AssistantError.invalidAction }
+        if allowsSiteReads, let read = SiteReadTool(rawValue: tool.name) {
+            let siteID = input["site_id"] as? String
+            guard read.accepts(argumentNames: Set(input.keys), siteID: siteID) else {
+                throw AssistantError.invalidAction
+            }
+            return AssistantReply(text: text, proposal: nil,
+                                  readCall: AssistantReadCall(tool: read, siteID: siteID, id: tool.id))
+        }
+        guard allowsProposal, AssistantClient.isToolName(tool.name),
+              input.count == 1, let value = input["action"] as? String,
               let action = AssistantSiteAction(rawValue: value) else { throw AssistantError.invalidAction }
         return AssistantReply(text: text, proposal: AssistantProposal(action: action, id: tool.id))
     }

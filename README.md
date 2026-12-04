@@ -18,11 +18,24 @@ Native macOS desktop app (SwiftUI + Menu Bar) and CLI (`herdy`) for **zero-confi
 
 ## AI Assistant (BYOK)
 
-In **Settings → AI Assistant**, save an **OpenAI Compatible** or **Anthropic Compatible** profile with your model ID and API key, then select it as the active profile. Use the default Base URL or point to a compatible gateway. Herdy stores the key in macOS Keychain and sends requests directly to the selected endpoint. HTTP and keyless access are available on loopback endpoints. If your gateway does not support streaming or tool calling, turn off **Stream responses** or **Allow site action proposals** for that profile.
+In **Settings → AI Assistant**, save an **OpenAI Compatible** or **Anthropic Compatible** profile with your model ID and API key, then select it as the active profile. Use the default Base URL or point to a compatible gateway. Herdy stores the key in macOS Keychain and sends requests directly to the selected endpoint. HTTP and keyless access are available on loopback endpoints. If your gateway does not support streaming or tool calling, turn off **Stream responses** or **Allow site tools and action proposals** for that profile.
 
-Open **Assistant** from the sidebar or use **Site Actions → Ask Assistant…** for a specific site. Site context is visible above the composer. You can review and edit a process log excerpt before attaching it. Conversations last until Herdy quits, and turns with attached logs stay out of future requests. Start, Stop, Restart, and Refresh Health Check proposals each require your confirmation.
+Open **Assistant** from the sidebar or use **Site Actions → Ask Assistant…** for a specific site. Chat requests include the selected site's ID and domain. The assistant can request fresh diagnosis data on demand. Select **Diagnose** to run the same check locally without an AI provider, then use **Open Site Details** on the A2UI card. You can review and edit a process log excerpt before attaching it. Conversations last until Herdy quits, and turns with attached logs stay out of future requests. Start, Stop, Restart, and Refresh Health Check proposals each require your confirmation.
 
 Open **Site Actions → Project Explorer… → Feature Graph** to map a site’s features with the active AI profile. Build the GitNexus index in the **Code Graph** tab first. Generate the Level 0 site map, then explore nodes through Level 3 for implementation details. Herdy shows the destination, selected source snippets, and any detected Technology Stack summary for review before each request. You can exclude the summary. One request per level generates both English and Indonesian. The language selector switches the diagram locally and applies to Markdown (Mermaid), PNG, and PDF exports. Older diagrams remain available in their original language and can be regenerated. Diagrams and source references stay available in Herdy’s local storage.
+
+## MCP for Codex
+
+Register the installed Herdy CLI as a local stdio MCP server.
+
+```sh
+codex mcp add herdy -- "$(command -v herdy)" mcp
+```
+
+- `list_sites` returns the ID, name, domain, and runtime of each site registered with Herdy.
+- `diagnose_site` takes a `site_id` from that list. It reports the shared process state and checks the site's configured HTTP health route at the time of the call. It works when Herdy.app is closed. The site's proxy or HTTP server still needs to be reachable for a successful probe.
+
+Both tools are read-only and return structured data. Process logs stay in the Assistant's manual attachment flow. If you use a custom Herdy home, pass the same directory to Codex with `--env HERDY_HOME=/absolute/path/to/herdy-home` before the `--` in the registration command.
 
 ## Quick Config untuk Vite
 
@@ -69,6 +82,8 @@ Jika Anda langsung menjalankan `Herdy.app` tanpa lewat skrip, **Herdy Setup Assi
    ```
 
 ## Build & Run
+
+Building from source requires Swift 6.2 or newer with the current dependency lockfile.
 
 ```bash
 # Run tests

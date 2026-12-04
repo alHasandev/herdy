@@ -1,4 +1,4 @@
-// swift-tools-version: 6.0
+// swift-tools-version: 6.1
 import PackageDescription
 
 let package = Package(
@@ -21,7 +21,10 @@ let package = Package(
         )
     ],
     dependencies: [
-        .package(url: "https://github.com/SDWebImage/libwebp-Xcode.git", from: "1.6.0")
+        .package(url: "https://github.com/SDWebImage/libwebp-Xcode.git", from: "1.6.0"),
+        .package(url: "https://github.com/modelcontextprotocol/swift-sdk.git", exact: "0.12.0"),
+        .package(url: "https://github.com/apple/swift-log.git", from: "1.5.0"),
+        .package(url: "https://github.com/a2ui-project/a2ui.git", revision: "53a931343970b374ee4a213ef036282afd5f27b4")
     ],
     targets: [
         .target(
@@ -34,7 +37,10 @@ let package = Package(
             name: "HerdyApp",
             dependencies: [
                 "HerdyCore",
-                .product(name: "libwebp", package: "libwebp-Xcode")
+                .product(name: "libwebp", package: "libwebp-Xcode"),
+                .product(name: "A2UISwiftCore", package: "a2ui"),
+                .product(name: "A2UISwiftUI", package: "a2ui"),
+                .product(name: "BasicCatalogSwiftUI", package: "a2ui")
             ],
             resources: [.copy("Resources/TechnologyLogos")],
             swiftSettings: [
@@ -43,7 +49,11 @@ let package = Package(
         ),
         .executableTarget(
             name: "HerdyCLI",
-            dependencies: ["HerdyCore"],
+            dependencies: [
+                "HerdyCore",
+                .product(name: "MCP", package: "swift-sdk"),
+                .product(name: "Logging", package: "swift-log")
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
