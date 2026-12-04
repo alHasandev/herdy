@@ -37,38 +37,11 @@ struct HerdyDesktopApp: App {
         }
         .defaultSize(width: 1060, height: 700)
 
-        WindowGroup("Site Info", id: "site-info", for: String.self) { $siteID in
+        WindowGroup("Project Explorer", id: "code-graph", for: String.self) { $siteID in
             if let site = viewModel.sites.first(where: { $0.id == siteID }) {
-                ScrollView {
-                    SiteStackView(path: site.path)
-                        .id(site.path)
-                        .padding(20)
-                }
-                .navigationTitle("\(site.name) — Info")
-                .frame(minWidth: 420, minHeight: 300)
-            } else {
-                ContentUnavailableView("Site Unavailable", systemImage: "folder.badge.questionmark")
-            }
-        }
-        .defaultSize(width: 670, height: 560)
-        .commandsRemoved()
-
-        WindowGroup("Config Site", id: "site-config", for: String.self) { $siteID in
-            if let site = viewModel.sites.first(where: { $0.id == siteID }) {
-                SiteConfigView(viewModel: viewModel, site: site)
+                ProjectExplorerWindowView(site: site, index: codeGraphIndex, assistant: viewModel.assistant, paths: viewModel.herdyPaths)
                     .id(site.path)
-            } else {
-                ContentUnavailableView("Site Unavailable", systemImage: "folder.badge.questionmark")
-            }
-        }
-        .defaultSize(width: 670, height: 680)
-        .commandsRemoved()
-
-        WindowGroup("Code Graph", id: "code-graph", for: String.self) { $siteID in
-            if let site = viewModel.sites.first(where: { $0.id == siteID }) {
-                CodeGraphWindowView(site: site, index: codeGraphIndex)
-                    .id(site.path)
-                    .navigationTitle("\(site.name) — Code Graph")
+                    .navigationTitle("\(site.name) — Project Explorer")
                     .frame(minWidth: 900, minHeight: 560)
             } else {
                 ContentUnavailableView("Site Unavailable", systemImage: "folder.badge.questionmark")

@@ -2,6 +2,7 @@ import HerdyCore
 import SwiftUI
 
 struct SiteConfigView: View {
+    @Environment(\.dismiss) private var dismiss
     @ObservedObject var viewModel: AppViewModel
     let site: DetectedSite
 
@@ -24,7 +25,9 @@ struct SiteConfigView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(site.name).font(.headline)
+                Text("Config Site — \(site.name)")
+                    .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
                 Text(file?.url.path ?? "\(site.path)/herdy.toml")
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
@@ -167,6 +170,8 @@ struct SiteConfigView: View {
             HStack {
                 Button("Reload File") { load() }
                 Spacer()
+                Button("Done") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
                 Button("Save") { save() }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut("s", modifiers: .command)

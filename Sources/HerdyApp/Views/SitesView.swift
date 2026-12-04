@@ -4,6 +4,11 @@ import SwiftUI
 
 struct SitesView: View {
     @ObservedObject var viewModel: AppViewModel
+    @State private var configSheet: ConfigSheet?
+
+    private struct ConfigSheet: Identifiable {
+        let id: DetectedSite.ID
+    }
 
     var body: some View {
         HSplitView {
@@ -72,7 +77,9 @@ struct SitesView: View {
             .frame(minWidth: 280, idealWidth: 320)
 
             if let site = viewModel.selectedSite {
-                SiteDetailView(viewModel: viewModel, site: site)
+                SiteDetailView(viewModel: viewModel, site: site) {
+                    configSheet = ConfigSheet(id: site.id)
+                }
             } else {
                 VStack(spacing: 8) {
                     Image(systemName: "globe")
@@ -84,6 +91,9 @@ struct SitesView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .sheet(item: $configSheet) { selection in
+            SiteConfigSheetView(viewModel: viewModel, siteID: selection.id)
+        }
     }
 
     private func pickDirectory(completion: @escaping (String) -> Void) {
@@ -94,6 +104,33 @@ struct SitesView: View {
         if panel.runModal() == .OK, let url = panel.url {
             completion(url.path)
         }
+    }
+}
+
+private struct SiteConfigSheetView: View {
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject var viewModel: AppViewModel
+    let siteID: DetectedSite.ID
+
+    var body: some View {
+        Group {
+            if let site = viewModel.sites.first(where: { $0.id == siteID }) {
+                SiteConfigView(viewModel: viewModel, site: site)
+                    .id(site.path)
+            } else {
+                VStack {
+                    ContentUnavailableView("Site Unavailable", systemImage: "folder.badge.questionmark")
+                    doneButton
+                }
+                .padding(20)
+            }
+        }
+        .frame(width: 670, height: 560)
+    }
+
+    private var doneButton: some View {
+        Button("Done") { dismiss() }
+            .keyboardShortcut(.cancelAction)
     }
 }
 
@@ -181,6 +218,7 @@ private struct SiteDetailView: View {
     @Environment(\.openWindow) private var openWindow
     @ObservedObject var viewModel: AppViewModel
     let site: DetectedSite
+    let showConfigSheet: () -> Void
 
     @State private var editedCommand: String = ""
     @State private var editedPort: String = ""
@@ -244,7 +282,7 @@ private struct SiteDetailView: View {
                     Button {
                         viewModel.refreshSiteHealth(site.id, retryOnFailure: false)
                     } label: {
-                        Label("Refresh Health Check", systemImage: "arrow.clockwise")
+                        Label("Health Check", systemImage: "arrow.clockwise")
                     }
                     .disabled(site.healthRoute == "")
                 }
@@ -343,9 +381,13 @@ private struct SiteDetailView: View {
                             Button("Restart") {
                                 viewModel.restartSite(site.id)
                             }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.yellow)
                             Button("Stop", role: .destructive) {
                                 viewModel.stopSite(site.id)
                             }
+                            .buttonStyle(.borderedProminent)
+                            .tint(.red)
                         } else if case .attachablePortConflict = procState {
                             Button("Start Server") {
                                 viewModel.startSite(site.id)
@@ -498,14 +540,7 @@ private struct SiteDetailView: View {
         let scripts = viewModel.scripts(for: site)
         return Menu {
             Button {
-                openWindow(id: "site-info", value: site.id)
-                NSApp.activate()
-            } label: {
-                Label("Info", systemImage: "info.circle")
-            }
-            Button {
-                openWindow(id: "site-config", value: site.id)
-                NSApp.activate()
+                showConfigSheet()
             } label: {
                 Label("Config Site…", systemImage: "slider.horizontal.3")
             }
@@ -518,7 +553,7 @@ private struct SiteDetailView: View {
                 openWindow(id: "code-graph", value: site.id)
                 NSApp.activate()
             } label: {
-                Label("Code Graph…", systemImage: "point.3.connected.trianglepath.dotted")
+                Label("Project Explorer…", systemImage: "folder")
             }
             if !scripts.isEmpty {
                 Menu {
