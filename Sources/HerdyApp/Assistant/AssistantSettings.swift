@@ -1,5 +1,6 @@
 import Foundation
 import HerdyCore
+import LocalAuthentication
 import Security
 
 struct AssistantSettings: Codable {
@@ -101,8 +102,32 @@ final class AssistantSettingsStore {
         try data.write(to: file, options: .atomic)
     }
 
+    func hasKey(for provider: AssistantProvider, endpoint: AssistantEndpoint) throws -> Bool {
+        try hasKey(account: credentialAccount(for: provider, endpoint: endpoint))
+    }
+
+    func hasKey(account: String) throws -> Bool {
+        if cachedKeys[account] != nil { return true }
+        if try containsKey(matching: keyQuery(account: account, dataProtection: useDataProtection)) { return true }
+        return useDataProtection ? try containsKey(matching: keyQuery(account: account)) : false
+    }
+
+    private func containsKey(matching attributes: [String: Any]) throws -> Bool {
+        let context = LAContext()
+        context.interactionNotAllowed = true
+        var query = attributes
+        query[kSecUseAuthenticationContext as String] = context
+        query[kSecReturnAttributes as String] = true
+        query[kSecMatchLimit as String] = kSecMatchLimitOne
+        var item: CFTypeRef?
+        let status = readKeychain(query as CFDictionary, &item)
+        if status == errSecItemNotFound { return false }
+        try checkKeychain(status)
+        return true
+    }
+
     func key(for provider: AssistantProvider, endpoint: AssistantEndpoint) throws -> String? {
-        try key(account: "\(provider.rawValue)\n\(endpoint.baseURL.absoluteString)")
+        try key(account: credentialAccount(for: provider, endpoint: endpoint))
     }
 
     func key(account: String) throws -> String? {
@@ -128,7 +153,7 @@ final class AssistantSettingsStore {
     }
 
     func setKey(_ key: String?, for provider: AssistantProvider, endpoint: AssistantEndpoint) throws {
-        try setKey(key, account: "\(provider.rawValue)\n\(endpoint.baseURL.absoluteString)", label: "\(provider.title) · \(endpoint.host)")
+        try setKey(key, account: credentialAccount(for: provider, endpoint: endpoint), label: "\(provider.title) · \(endpoint.host)")
     }
 
     func setKey(_ key: String?, account: String, label: String) throws {
@@ -161,6 +186,10 @@ final class AssistantSettingsStore {
             try checkKeychain(status)
         }
         cachedKeys[account] = key
+    }
+
+    private func credentialAccount(for provider: AssistantProvider, endpoint: AssistantEndpoint) -> String {
+        "\(provider.rawValue)\n\(endpoint.baseURL.absoluteString)"
     }
 
     private func keyQuery(account: String, dataProtection: Bool = false) -> [String: Any] {

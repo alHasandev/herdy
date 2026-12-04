@@ -1,9 +1,36 @@
 import Foundation
+import LocalAuthentication
+import Security
 import XCTest
 @testable import HerdyCore
 @testable import HerdyApp
 
 final class DecisionModelSettingsTests: XCTestCase {
+    @MainActor
+    func testSettingsCheckBothCredentialsWithoutReadingSecretsOrPrompting() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let profile = DecisionModelProfile(connection: .jev, model: "jev-latest")
+        var queries: [String] = []
+        let store = AssistantSettingsStore(file: file, useDataProtection: true, readKeychain: { query, _ in
+            let attributes = query as NSDictionary
+            let account = attributes[kSecAttrAccount] as? String ?? ""
+            queries.append(account)
+            XCTAssertNil(attributes[kSecReturnData])
+            XCTAssertEqual(attributes[kSecReturnAttributes] as? Bool, true)
+            XCTAssertEqual((attributes[kSecUseAuthenticationContext] as? LAContext)?.interactionNotAllowed, true)
+            if account.contains("decision/jev"), attributes[kSecUseDataProtectionKeychain] as? Bool == true {
+                return errSecItemNotFound
+            }
+            return errSecSuccess
+        })
+        let assistant = AssistantViewModel(store: store)
+        XCTAssertTrue(try assistant.hasKey(for: .openAI, baseURL: assistant.profile.baseURL))
+        XCTAssertTrue(try assistant.hasDecisionKey(profile))
+        XCTAssertEqual(queries.count, 3)
+        XCTAssertTrue(queries.first?.contains("\nopenAI\n") == true)
+        XCTAssertTrue(queries.dropFirst().allSatisfy { $0.contains("\ndecision/jev\n") })
+    }
+
     func testSavedChatSettingsDecodeWithoutDecisionProfile() throws {
         let prior = AssistantSettings()
         let data = try JSONEncoder().encode(prior)

@@ -161,7 +161,7 @@ final class AssistantViewModel: ObservableObject {
 
     func hasDecisionKey(_ draft: DecisionModelProfile) throws -> Bool {
         guard let account = try decisionCredentialAccount(normalizedDecisionProfile(draft)) else { return false }
-        return try store.key(account: account) != nil
+        return try store.hasKey(account: account)
     }
 
     func removeDecisionKey(_ draft: DecisionModelProfile) throws {
@@ -265,7 +265,7 @@ final class AssistantViewModel: ObservableObject {
 
     func hasKey(for provider: AssistantProvider, baseURL: String) throws -> Bool {
         let endpoint = try AssistantEndpoint(baseURL)
-        return try store.key(for: provider, endpoint: endpoint) != nil
+        return try store.hasKey(for: provider, endpoint: endpoint)
     }
 
     func save(_ profile: AssistantProfile, for provider: AssistantProvider, key input: String) async throws {
