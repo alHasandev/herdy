@@ -678,18 +678,21 @@ private struct ObjectListSubtreeView: View {
                         .buttonStyle(.plain)
                         .accessibilityLabel(visibilityLabel)
                         .help(visibilityLabel)
+                    } else if canOpen {
+                        Button {
+                            if dbViewModel.clickedSidebarObject != selection {
+                                dbViewModel.clickedSidebarObject = selection
+                            }
+                            if obj.kind == .table {
+                                dbViewModel.inspectTable(connection: connection, database: database, schema: schema, table: obj.name)
+                            }
+                        } label: {
+                            objectLabel(obj)
+                        }
+                        .buttonStyle(.plain)
+                        .simultaneousGesture(TapGesture(count: 2).onEnded { openTable() })
                     } else {
                         objectLabel(obj)
-                            .onTapGesture(count: 2) {
-                                if canOpen { openTable() }
-                            }
-                            .onTapGesture {
-                                guard canOpen else { return }
-                                dbViewModel.clickedSidebarObject = selection
-                                if obj.kind == .table {
-                                    dbViewModel.inspectTable(connection: connection, database: database, schema: schema, table: obj.name)
-                                }
-                            }
                     }
                 }
                 .padding(.horizontal, 6)

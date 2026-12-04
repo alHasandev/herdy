@@ -338,6 +338,7 @@ public final class HerdyDBViewModel: ObservableObject {
     // Inspector & Global Feedback
     @Published public var inspectorTarget: DBInspectorTarget?
     @Published public var inspectedTableStructure: TableStructure?
+    private var tableInspection: (target: DBInspectorTarget, task: Task<Void, Never>)?
     @Published public var inspectedRedisKey: RedisKeyDetail?
     @Published public var queryHistory: [DBQueryHistoryEntry] = []
     @Published public var statusMessage: String = "Ready"
@@ -1555,8 +1556,19 @@ public final class HerdyDBViewModel: ObservableObject {
     // MARK: - Inspector & Refresh
 
     public func inspectTable(connection: DatabaseConnectionConfig, database: String, schema: String?, table: String) {
-        inspectorTarget = .table(connectionID: connection.id, database: database, schema: schema, table: table)
-        Task {
+        let target = DBInspectorTarget.table(connectionID: connection.id, database: database, schema: schema, table: table)
+        if tableInspection?.target == target, inspectorTarget == target { return }
+
+        tableInspection?.task.cancel()
+        if inspectorTarget != target {
+            inspectedTableStructure = nil
+            inspectorTarget = target
+        }
+
+        let task = Task {
+            defer {
+                if !Task.isCancelled { tableInspection = nil }
+            }
             do {
                 let structure: TableStructure
                 switch connection.engine {
@@ -1567,11 +1579,13 @@ public final class HerdyDBViewModel: ObservableObject {
                 case .redis:
                     return
                 }
-                self.inspectedTableStructure = structure
+                guard !Task.isCancelled, inspectorTarget == target else { return }
+                inspectedTableStructure = structure
             } catch {
                 // Non-fatal in inspector
             }
         }
+        tableInspection = (target, task)
     }
 
     public func refreshActive() {
