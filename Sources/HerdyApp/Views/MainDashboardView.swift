@@ -38,6 +38,8 @@ struct MainDashboardView: View {
                         .tag(SidebarTab.expose)
                     Label("Logs", systemImage: "doc.text.magnifyingglass")
                         .tag(SidebarTab.logs)
+                    Label("Assistant", systemImage: "bubble.left.and.text.bubble.right")
+                        .tag(SidebarTab.assistant)
                     Label("Infrastructure", systemImage: "server.rack")
                         .tag(SidebarTab.infrastructure)
                     Label("Settings", systemImage: "gearshape")
@@ -119,6 +121,8 @@ struct MainDashboardView: View {
                         LogsView(viewModel: viewModel)
                     case .infrastructure:
                         InfrastructureView(viewModel: viewModel)
+                    case .assistant:
+                        AssistantView(viewModel: viewModel, assistant: viewModel.assistant)
                     case .settings:
                         SettingsView(viewModel: viewModel)
                     }

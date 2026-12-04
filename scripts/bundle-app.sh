@@ -95,6 +95,11 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <string>14.0</string>
     <key>NSAppleEventsUsageDescription</key>
     <string>Herdy uses Terminal to run project scripts and CLI commands you choose.</string>
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key>
+        <true/>
+    </dict>
     <key>NSHighResolutionCapable</key>
     <true/>
 </dict>

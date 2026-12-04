@@ -510,6 +510,11 @@ private struct SiteDetailView: View {
                 Label("Config Site…", systemImage: "slider.horizontal.3")
             }
             Button {
+                viewModel.openAssistant(for: site)
+            } label: {
+                Label("Ask Assistant…", systemImage: "bubble.left.and.text.bubble.right")
+            }
+            Button {
                 openWindow(id: "code-graph", value: site.id)
                 NSApp.activate()
             } label: {

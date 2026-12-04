@@ -10,6 +10,7 @@ public enum SidebarTab: Hashable, Identifiable {
     case expose
     case logs
     case infrastructure
+    case assistant
     case settings
 
     public var id: String {
@@ -20,6 +21,7 @@ public enum SidebarTab: Hashable, Identifiable {
         case .expose: return "expose"
         case .logs: return "logs"
         case .infrastructure: return "infrastructure"
+        case .assistant: return "assistant"
         case .settings: return "settings"
         }
     }
@@ -113,17 +115,23 @@ public final class AppViewModel: ObservableObject {
     private var hasEvaluatedInitialOnboarding = false
     private let engine: HerdyEngine
     let sourceUpdater: SourceUpdater
+    let assistant: AssistantViewModel
 
-    public init() {
+    public convenience init() {
         do {
-            self.engine = try HerdyEngine()
+            try self.init(engine: HerdyEngine())
         } catch {
             fatalError("Failed to initialize HerdyEngine: \(error)")
         }
+    }
+
+    init(engine: HerdyEngine) {
+        self.engine = engine
         sourceUpdater = SourceUpdater(
             logDirectory: engine.paths.logsDir,
             updatesDirectory: engine.paths.updatesDir
         )
+        assistant = AssistantViewModel(paths: engine.paths)
 
         syncFromEngine()
 
@@ -283,14 +291,15 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
-    public func refreshSiteHealth(_ siteID: String, retryOnFailure: Bool = true) {
-        guard let site = sites.first(where: { $0.id == siteID }) else { return }
+    @discardableResult
+    public func refreshSiteHealth(_ siteID: String, retryOnFailure: Bool = true) -> Task<Void, Never>? {
+        guard let site = sites.first(where: { $0.id == siteID }) else { return nil }
         healthChecks[siteID]?.cancel()
         siteHealth[siteID] = .pending
         let httpPort = config.httpPort
         let httpsPort = config.httpsPort
         let delays: [Duration] = retryOnFailure ? [.zero, .seconds(3), .seconds(6), .seconds(9)] : [.zero]
-        healthChecks[siteID] = Task { [weak self] in
+        let check = Task { [weak self] in
             for delay in delays {
                 if delay > .zero {
                     try? await Task.sleep(for: delay)
@@ -301,6 +310,96 @@ public final class AppViewModel: ObservableObject {
                 self?.siteHealth[siteID] = status
                 guard case .unhealthy = status else { return }
             }
+        }
+        healthChecks[siteID] = check
+        return check
+    }
+
+    func openAssistant(for site: DetectedSite) {
+        assistant.selectSite(AssistantSite(site))
+        selectedTab = .assistant
+    }
+
+    func assistantContext(for site: DetectedSite) -> String {
+        let fields: [String?] = [
+            "Site: \(site.name)",
+            "Domain: \(site.domain)",
+            "Runtime: \(site.runtime.displayName)",
+            site.port.map { "Upstream port: \($0)" },
+            site.apiPort.map { "API port: \($0)" },
+            "Process: \(assistantProcessStatus(siteStates[site.id] ?? .stopped))",
+            "Health: \(assistantHealthStatus(siteHealth[site.id] ?? .pending))"
+        ]
+        return fields.compactMap { $0 }.joined(separator: "\n")
+    }
+
+    func performAssistantAction(_ action: AssistantSiteAction, on target: AssistantSite) async -> AssistantActionResult {
+        guard !Task.isCancelled, let site = engine.sites.first(where: { AssistantSite($0) == target }) else {
+            return AssistantActionResult("The selected site is no longer available.", isError: true)
+        }
+        if action == .refreshHealth {
+            guard let check = refreshSiteHealth(site.id, retryOnFailure: false) else {
+                return AssistantActionResult("The selected site is no longer available.", isError: true)
+            }
+            await check.value
+            guard !check.isCancelled, engine.sites.contains(where: { AssistantSite($0) == target }),
+                  let result = siteHealth[site.id] else {
+                return AssistantActionResult("The health check was superseded.", isError: true)
+            }
+            return AssistantActionResult(result.label, providerMessage: assistantHealthStatus(result))
+        }
+
+        let state = engine.supervisor.state(for: site.id)
+        if case .runningExternally = state {
+            return AssistantActionResult("Use the original terminal to control this external dev server.", isError: true)
+        }
+        guard site.runtime.usesReverseProxy, state != .starting,
+              (action == .start && !state.isRunning) || (action != .start && state.isRunning) else {
+            return AssistantActionResult("This action is unavailable for the site's current runtime or process state.", isError: true)
+        }
+        do {
+            switch action {
+            case .start:
+                guard try engine.startSite(site.id) else {
+                    return AssistantActionResult("The process state changed before Herdy could start the site.", isError: true)
+                }
+            case .stop: try engine.stopSite(site.id)
+            case .restart: try engine.restartSite(site.id)
+            case .refreshHealth: break
+            }
+            let result = engine.supervisor.state(for: site.id)
+            siteStates[site.id] = result
+            let matched = action == .stop ? result == .stopped : result.isRunning
+            return AssistantActionResult(
+                result.label, providerMessage: "Process: \(assistantProcessStatus(result)).", isError: !matched
+            )
+        } catch {
+            siteStates[site.id] = engine.supervisor.state(for: site.id)
+            return AssistantActionResult(
+                error.localizedDescription, providerMessage: "\(action.title) failed.", isError: true
+            )
+        }
+    }
+
+    private func assistantProcessStatus(_ state: ProcessState) -> String {
+        switch state {
+        case .stopped: return "Stopped"
+        case .starting: return "Starting"
+        case .running: return "Running"
+        case .runningExternally: return "Running externally"
+        case .failed: return "Failed"
+        case .attachablePortConflict: return "Port in use"
+        }
+    }
+
+    private func assistantHealthStatus(_ status: SiteHealthStatus) -> String {
+        switch status {
+        case .pending: return "Pending"
+        case .healthy: return "Healthy"
+        case .unhealthy(let reason):
+            if reason.hasPrefix("HTTP "), let code = Int(reason.dropFirst(5)) { return "Unhealthy (HTTP \(code))" }
+            return "Unhealthy"
+        case .unavailable: return "Unavailable"
         }
     }
 

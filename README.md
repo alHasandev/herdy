@@ -16,6 +16,12 @@ Native macOS desktop app (SwiftUI + Menu Bar) and CLI (`herdy`) for **zero-confi
 - **Per-Project `herdy.toml` Overrides**: Optional config file inside any project folder.
 - **Technology Stack**: Select a site and open **Site Actions → Info** to inspect languages, frameworks, styling/UI, data clients/services, and tooling detected statically across the project and its subprojects. Expand a technology to see relative file evidence and dependency version declarations; use **Rescan** after editing files. Supports common JavaScript/TypeScript, PHP, Python, Rust, Go, Ruby, and Docker Compose stacks. Findings indicate declarations/configuration, not active services or installed versions. Scanning runs in the background, skips hidden/dependency/build directories and nested symlinks, and reports partial results when files are unreadable or limits are reached (20,000 entries, eight directory levels, 512 KiB per manifest).
 
+## AI Assistant (BYOK)
+
+In **Settings → AI Assistant**, save an **OpenAI Compatible** or **Anthropic Compatible** profile with your model ID and API key, then select it as the active profile. Use the default Base URL or point to a compatible gateway. Herdy stores the key in macOS Keychain and sends requests directly to the selected endpoint. HTTP and keyless access are available on loopback endpoints. If your gateway does not support streaming or tool calling, turn off **Stream responses** or **Allow site action proposals** for that profile.
+
+Open **Assistant** from the sidebar or use **Site Actions → Ask Assistant…** for a specific site. Site context is visible above the composer. You can review and edit a process log excerpt before attaching it. Conversations last until Herdy quits, and turns with attached logs stay out of future requests. Start, Stop, Restart, and Refresh Health Check proposals each require your confirmation.
+
 ## Quick Config untuk Vite
 
 Setelah memarkir proyek, buka detail site lalu pilih **Quick Config…** untuk meninjau perubahan. Jika dikonfirmasi, Herdy menambahkan `.herdy-vite.config.mjs` dan mengarahkan skrip `dev` di `package.json` ke file tersebut. Konfigurasi Vite yang sudah ada tetap dipakai. Saat server dijalankan melalui Herdy, Vite memakai port upstream Herdy, hanya mendengarkan di loopback, dan berhenti jika port itu sudah dipakai.

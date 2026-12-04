@@ -1,0 +1,261 @@
+import XCTest
+@testable import HerdyCore
+
+final class AssistantClientTests: XCTestCase {
+    func testEndpointPreservesGatewayPrefixAndRequiresTLSOffLoopback() throws {
+        for address in ["http://localhost:1234/v1", "http://127.0.0.1:1234/v1", "http://[::1]:1234/v1"] {
+            XCTAssertTrue(try AssistantEndpoint(address).isLoopback)
+        }
+        for address in [
+            "http://192.168.1.10/v1", "http://localhost.example/v1", "http://localhost@other.test/v1",
+            "https://key@other.test/v1", "https://other.test/v1?key=value", "file:///tmp/a", "//localhost/v1"
+        ] {
+            XCTAssertThrowsError(try AssistantEndpoint(address), address)
+        }
+        let endpoint = try AssistantEndpoint(" HTTPS://Example.Test:443/gateway/v1/ ")
+        XCTAssertEqual(endpoint.requestURL(for: .openAI).absoluteString, "https://example.test/gateway/v1/chat/completions")
+        XCTAssertEqual(endpoint.requestURL(for: .anthropic).absoluteString, "https://example.test/gateway/v1/messages")
+    }
+
+    func testProviderAuthAndFollowUpPayloads() throws {
+        for provider in AssistantProvider.allCases {
+            var profile = AssistantProfile(provider: provider)
+            profile.model = "dev-model"
+            profile.streaming = false
+            XCTAssertThrowsError(try AssistantClient(provider: provider, profile: profile, apiKey: nil))
+            let client = try AssistantClient(provider: provider, profile: profile, apiKey: "fake-test-key")
+            let messages: [AssistantMessage] = [.user("Check this site")]
+            let initial = try client.request(messages: messages, allowActions: false)
+            XCTAssertNil(try payload(initial)["tools"])
+            XCTAssertEqual(try payload(initial)["stream"] as? Bool, false)
+            XCTAssertFalse(String(decoding: try XCTUnwrap(initial.httpBody), as: UTF8.self).contains("fake-test-key"))
+            let reply = AssistantReply(text: "Checking", proposal: AssistantProposal(action: .refreshHealth, id: "test-id"))
+            let followUp = try client.request(messages: messages, allowActions: false, exchange: (reply, "Healthy", false))
+            let body = try payload(followUp)
+            let result = try XCTUnwrap((body["messages"] as? [[String: Any]])?.last)
+            switch provider {
+            case .openAI:
+                XCTAssertEqual(initial.value(forHTTPHeaderField: "Authorization"), "Bearer fake-test-key")
+                XCTAssertNil(initial.value(forHTTPHeaderField: "x-api-key"))
+                XCTAssertEqual(body["tool_choice"] as? String, "none")
+                XCTAssertEqual(result["tool_call_id"] as? String, "test-id")
+                XCTAssertEqual(result["content"] as? String, "Healthy")
+            case .anthropic:
+                XCTAssertNil(initial.value(forHTTPHeaderField: "Authorization"))
+                XCTAssertEqual(initial.value(forHTTPHeaderField: "x-api-key"), "fake-test-key")
+                XCTAssertEqual(initial.value(forHTTPHeaderField: "anthropic-version"), "2023-06-01")
+                XCTAssertEqual((body["tool_choice"] as? [String: String])?["type"], "none")
+                let block = try XCTUnwrap((result["content"] as? [[String: Any]])?.first)
+                XCTAssertEqual(block["tool_use_id"] as? String, "test-id")
+                XCTAssertEqual(block["content"] as? String, "Healthy")
+            }
+        }
+    }
+
+    func testOpenAIAssemblesSplitToolInputAndRejectsExtraArgumentsOrCalls() throws {
+        let frames = [
+            #"{"choices":[{"delta":{"content":"One check. ","tool_calls":[{"index":0,"id":"test-id","type":"function","function":{"name":"propose_site_action","arguments":"{\"act"}}]}}]}"#,
+            #"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ion\":\"refresh_health\"}"}}]},"finish_reason":"tool_calls"}]}"#
+        ]
+        var decoder = AssistantResponseDecoder(provider: .openAI)
+        for frame in frames { _ = try decoder.consumeEvent(frame) }
+        _ = try decoder.consumeEvent("[DONE]")
+        XCTAssertEqual(try decoder.reply(allowsProposal: true).text, "One check. ")
+        XCTAssertEqual(try decoder.reply(allowsProposal: true).proposal?.action, .refreshHealth)
+        XCTAssertThrowsError(try decoder.reply(allowsProposal: false))
+
+        let extra = #"{"choices":[{"message":{"tool_calls":[{"id":"test-id","type":"function","function":{"name":"propose_site_action","arguments":"{\"action\":\"restart\",\"site\":\"other\"}"}}]},"finish_reason":"tool_calls"}]}"#
+        var invalid = AssistantResponseDecoder(provider: .openAI)
+        try invalid.consumeJSON(Data(extra.utf8))
+        XCTAssertThrowsError(try invalid.reply(allowsProposal: true))
+
+        let multiple = #"{"choices":[{"message":{"tool_calls":[{"id":"one","function":{"name":"propose_site_action","arguments":"{\"action\":\"start\"}"}},{"id":"two","function":{"name":"propose_site_action","arguments":"{\"action\":\"stop\"}"}}]},"finish_reason":"tool_calls"}]}"#
+        var repeated = AssistantResponseDecoder(provider: .openAI)
+        try repeated.consumeJSON(Data(multiple.utf8))
+        XCTAssertThrowsError(try repeated.reply(allowsProposal: true))
+    }
+
+    func testAnthropicRequiresCompleteStreamBeforeProposingAction() throws {
+        let input = """
+        : keep-alive\r
+        event: content_block_start\r
+        data: {"type":"content_block_start","index":2,\r
+        data: "content_block":{"type":"tool_use","id":"t1","name":"propose_site_action","input":{}}}\r
+        \r
+        data: {"type":"content_block_delta","index":2,"delta":{"type":"input_json_delta","partial_json":"{\\"action\\":\\"restart\\"}"}}\r
+        \r
+        data: {"type":"message_delta","delta":{"stop_reason":"tool_use"}}\r
+        \r
+
+        """
+        var parser = AssistantEventStream()
+        var decoder = AssistantResponseDecoder(provider: .anthropic)
+        for byte in input.utf8 {
+            if let event = parser.append(byte) { _ = try decoder.consumeEvent(event) }
+        }
+        XCTAssertThrowsError(try decoder.reply(allowsProposal: true))
+        _ = try decoder.consumeEvent(#"{"type":"message_stop"}"#)
+        XCTAssertEqual(try decoder.reply(allowsProposal: true).proposal?.action, .restart)
+    }
+
+    func testLoopbackHTTPAcceptsSSEAndJSONAndRejectsRedirectsAndProviderErrors() async throws {
+        let server = try AssistantMockServer()
+        defer { server.stop() }
+
+        for provider in AssistantProvider.allCases {
+            var profile = AssistantProfile(provider: provider)
+            profile.baseURL = server.baseURL + "/stream/v1"
+            profile.model = "mock"
+            let client = try AssistantClient(provider: provider, profile: profile, apiKey: nil)
+            var deltas: [String] = []
+            let reply = try await client.reply(messages: [.user("hello")], allowActions: false) { deltas.append($0) }
+            XCTAssertEqual(deltas, ["Hel", "lo"])
+            XCTAssertEqual(reply.text, "Hello")
+
+            profile.streaming = false
+            profile.baseURL = server.baseURL + "/json/v1"
+            let plainClient = try AssistantClient(provider: provider, profile: profile, apiKey: nil)
+            let plain = try await plainClient.reply(messages: [.user("hello")], allowActions: false) { _ in }
+            XCTAssertEqual(plain.text, "JSON reply")
+        }
+
+        var profile = AssistantProfile(provider: .openAI)
+        profile.model = "mock"
+        let outcomes: [(String, AssistantError)] = [
+            ("auth", .httpStatus(401)), ("quota", .httpStatus(429)), ("reject", .incompatible),
+            ("redirect", .httpStatus(302)), ("malformed", .invalidResponse)
+        ]
+        for (route, error) in outcomes {
+            profile.baseURL = server.baseURL + "/" + route
+            let client = try AssistantClient(provider: .openAI, profile: profile, apiKey: nil)
+            do {
+                _ = try await client.reply(messages: [.user("hello")], allowActions: true) { _ in }
+                XCTFail("Expected \(error) from \(route)")
+            } catch let observed as AssistantError {
+                XCTAssertEqual(observed, error)
+            }
+        }
+    }
+
+    func testCancellingAnActiveStream() async throws {
+        let server = try AssistantMockServer()
+        defer { server.stop() }
+        var profile = AssistantProfile(provider: .openAI)
+        profile.baseURL = server.baseURL + "/slow"
+        profile.model = "mock"
+        let client = try AssistantClient(provider: .openAI, profile: profile, apiKey: nil)
+        let started = expectation(description: "Received first event")
+        let task = Task {
+            try await client.reply(messages: [.user("hello")], allowActions: true) { _ in started.fulfill() }
+        }
+        defer { task.cancel() }
+        await fulfillment(of: [started], timeout: 5)
+        task.cancel()
+        do {
+            _ = try await task.value
+            XCTFail("Cancellation returned a successful completion")
+        } catch {
+            XCTAssertTrue(error is CancellationError || (error as? URLError)?.code == .cancelled)
+        }
+    }
+
+    func testLogExcerptKeepsRecentSiteLinesWithinBothLimits() {
+        let entries = [
+            LogEntry(source: "A", stream: .stderr, message: (1...45).map { "line \($0)" }.joined(separator: "\n")),
+            LogEntry(source: "B", message: "other site's log")
+        ]
+        let excerpt = AssistantLogExcerpt.make(from: entries, siteID: "A")
+        XCTAssertTrue(AssistantLogExcerpt.fits(excerpt))
+        XCTAssertEqual(excerpt.split(separator: "\n").count, 40)
+        XCTAssertTrue(excerpt.hasPrefix("[stderr] line 6\n"))
+        XCTAssertTrue(excerpt.hasSuffix("[stderr] line 45"))
+        XCTAssertFalse(excerpt.contains("other site"))
+        let wide = AssistantLogExcerpt.make(from: [LogEntry(source: "A", message: String(repeating: "🐾", count: 3000))], siteID: "A")
+        XCTAssertTrue(AssistantLogExcerpt.fits(wide))
+        XCTAssertFalse(wide.contains("�"))
+    }
+
+    private func payload(_ request: URLRequest) throws -> [String: Any] {
+        try XCTUnwrap(JSONSerialization.jsonObject(with: try XCTUnwrap(request.httpBody)) as? [String: Any])
+    }
+}
+
+final class AssistantMockServer {
+    private let process = Process()
+    let baseURL: String
+
+    init() throws {
+        let output = Pipe()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
+        process.arguments = ["-rsocket", "-rjson", "-e", #"""
+        server = TCPServer.new('127.0.0.1', 0)
+        STDOUT.syswrite(server.addr[1].to_s)
+        loop do
+          client = server.accept
+          begin
+            path = client.gets.split[1]
+            headers = {}
+            while (line = client.gets) && line != "\r\n"
+              key, value = line.split(':', 2)
+              headers[key.downcase] = value.strip
+            end
+            request = JSON.parse(client.read(headers.fetch('content-length').to_i))
+            route = path.split('/')[1]
+            openai = path.end_with?('/chat/completions')
+            if route == 'stream' || route == 'slow'
+              client.write("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n")
+              ['Hel', 'lo'].each do |part|
+                object = openai ? {choices: [{delta: {content: part}}]} : {type: 'content_block_delta', delta: {type: 'text_delta', text: part}}
+                client.write('data: ' + JSON.generate(object) + "\n\n")
+                sleep 30 if route == 'slow'
+              end
+              event = openai ? '[DONE]' : JSON.generate(type: 'message_stop')
+              client.write("data: #{event}\n\n")
+              next
+            end
+            status = { 'auth' => 401, 'quota' => 429, 'reject' => 400, 'redirect' => 302 }.fetch(route, 200)
+            location = route == 'redirect' ? "Location: /json/v1/chat/completions\r\n" : ""
+            object = openai ? {choices: [{message: {content: 'JSON reply'}, finish_reason: 'stop'}]} : {content: [{type: 'text', text: 'JSON reply'}], stop_reason: 'end_turn'}
+            if ['actions', 'summary-error'].include?(route) && openai
+              last = request.fetch('messages').last
+              if last['role'] == 'tool'
+                status = 400 unless request['tool_choice'] == 'none'
+                status = 503 if route == 'summary-error'
+                object[:choices][0][:message][:content] = "Observed: #{last['content']}"
+              elsif request['tools'] && (action = JSON.parse(last['content'])['user_message'][/\Apropose (\w+)\z/, 1])
+                call = {id: 'mock-call', type: 'function', function: {name: 'propose_site_action', arguments: JSON.generate(action: action)}}
+                object = {choices: [{message: {content: nil, tool_calls: [call]}, finish_reason: 'tool_calls'}]}
+              end
+            end
+            if route == 'privacy' && openai
+              messages = request.fetch('messages')
+              current = JSON.parse(messages.last['content'])
+              if current['site_process_logs']
+                object[:choices][0][:message][:content] = current['site_process_logs']
+              elsif JSON.generate(messages).include?('SENTINEL')
+                status = 400
+              end
+            end
+            body = route == 'malformed' ? "{" : JSON.generate(object)
+            client.write("HTTP/1.1 #{status} Response\r\n#{location}Content-Type: application/json\r\nContent-Length: #{body.bytesize}\r\nConnection: close\r\n\r\n#{body}")
+          rescue EOFError, IOError, SystemCallError
+          ensure
+            client.close
+          end
+        end
+        """#]
+        process.standardOutput = output
+        try process.run()
+        let portData = output.fileHandleForReading.availableData
+        guard let port = Int(String(decoding: portData, as: UTF8.self)) else {
+            process.terminate()
+            throw URLError(.cannotConnectToHost)
+        }
+        baseURL = "http://127.0.0.1:\(port)"
+    }
+
+    func stop() {
+        if process.isRunning { process.terminate() }
+        process.waitUntilExit()
+    }
+}

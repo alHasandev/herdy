@@ -1,0 +1,300 @@
+import Foundation
+import HerdyCore
+import SwiftUI
+
+struct AssistantSite: Hashable {
+    let id: String
+    let path: String
+
+    init(_ site: DetectedSite) {
+        id = site.id
+        path = site.path
+    }
+}
+
+struct AssistantActionResult {
+    let message: String
+    let providerMessage: String
+    var isError = false
+
+    init(_ message: String, providerMessage: String? = nil, isError: Bool = false) {
+        self.message = message
+        self.providerMessage = providerMessage ?? message
+        self.isError = isError
+    }
+}
+
+@MainActor
+final class AssistantViewModel: ObservableObject {
+    struct Session: Hashable {
+        let site: AssistantSite?
+        let provider: AssistantProvider
+        let baseURL: String
+        let model: String
+    }
+
+    struct Turn: Identifiable {
+        let id = UUID()
+        let user: String
+        let usedLogs: Bool
+        var answer = ""
+        var outcome: AssistantActionResult?
+        var summary = ""
+        var error: String?
+        var completed = false
+
+        var history: [AssistantMessage] {
+            guard completed, !usedLogs else { return [] }
+            let text = [answer, outcome?.providerMessage ?? "", summary].filter { !$0.isEmpty }.joined(separator: "\n")
+            return text.isEmpty ? [] : [.user(user), .assistant(text)]
+        }
+    }
+
+    struct Confirmation: Identifiable {
+        let id: UUID
+        let site: AssistantSite
+        let siteName: String
+        let proposal: AssistantProposal
+    }
+
+    private struct PendingAction {
+        let confirmation: Confirmation
+        let client: AssistantClient
+        let messages: [AssistantMessage]
+        let reply: AssistantReply
+    }
+
+    @Published private(set) var settings = AssistantSettings()
+    @Published private(set) var settingsError: String?
+    @Published private(set) var site: AssistantSite?
+    @Published private(set) var turns: [Turn] = []
+    @Published private(set) var isWorking = false
+    @Published private(set) var confirmation: Confirmation?
+    @Published private(set) var sendError: String?
+
+    private let store: AssistantSettingsStore
+    private var savedSessions: [Session: [Turn]] = [:]
+    private var pendingAction: PendingAction?
+    private var task: Task<Void, Never>?
+    private var activeTurn: UUID?
+
+    var profile: AssistantProfile { settings[settings.activeProvider] }
+
+    var session: Session {
+        let baseURL = (try? AssistantEndpoint(profile.baseURL).baseURL.absoluteString) ?? profile.baseURL
+        return Session(site: site, provider: settings.activeProvider, baseURL: baseURL, model: profile.model)
+    }
+
+    init(paths: HerdyPaths) {
+        store = AssistantSettingsStore(file: paths.rootDir.appendingPathComponent("assistant.json"))
+        do {
+            settings = try store.load()
+        } catch {
+            settingsError = "Could not load AI Assistant settings. \(error.localizedDescription)"
+        }
+    }
+
+    func selectSite(_ site: AssistantSite?) {
+        guard self.site != site else { return }
+        let previous = session
+        stop()
+        self.site = site
+        loadSession(after: previous)
+    }
+
+    func useProvider(_ provider: AssistantProvider) throws {
+        guard settings.activeProvider != provider else { return }
+        let previous = session
+        var updated = settings
+        updated.activeProvider = provider
+        try store.save(updated)
+        stop()
+        settings = updated
+        settingsError = nil
+        loadSession(after: previous)
+    }
+
+    func hasKey(for provider: AssistantProvider, baseURL: String) throws -> Bool {
+        let endpoint = try AssistantEndpoint(baseURL)
+        return try store.key(for: provider, endpoint: endpoint) != nil
+    }
+
+    func save(_ profile: AssistantProfile, for provider: AssistantProvider, key input: String) throws {
+        let endpoint = try AssistantEndpoint(profile.baseURL)
+        var normalized = profile
+        normalized.baseURL = endpoint.baseURL.absoluteString
+        normalized.model = profile.model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalized.model.isEmpty else { throw AssistantError.missingModel }
+        let key = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.unicodeScalars.contains(where: CharacterSet.controlCharacters.contains) else {
+            throw AssistantError.invalidKey
+        }
+
+        let previous = session
+        var updated = settings
+        updated[provider] = normalized
+        let oldKey = key.isEmpty ? nil : try store.key(for: provider, endpoint: endpoint)
+        if !key.isEmpty { try store.setKey(key, for: provider, endpoint: endpoint) }
+        do {
+            try store.save(updated)
+        } catch {
+            if !key.isEmpty { try store.setKey(oldKey, for: provider, endpoint: endpoint) }
+            throw error
+        }
+        if provider == settings.activeProvider { stop() }
+        settings = updated
+        settingsError = nil
+        loadSession(after: previous)
+    }
+
+    func removeKey(for provider: AssistantProvider, baseURL: String) throws {
+        let endpoint = try AssistantEndpoint(baseURL)
+        try store.setKey(nil, for: provider, endpoint: endpoint)
+        if provider == settings.activeProvider, endpoint.baseURL.absoluteString == session.baseURL { stop() }
+    }
+
+    func newChat() {
+        stop()
+        turns = []
+        savedSessions[session] = nil
+        sendError = nil
+    }
+
+    func send(_ text: String, context: String?, siteName: String?, logs: String?) -> Bool {
+        guard !isWorking, confirmation == nil, (site == nil || (context != nil && siteName != nil)) else { return false }
+        let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return false }
+        sendError = nil
+        if let logs, site == nil || !AssistantLogExcerpt.fits(logs) {
+            sendError = "Attach up to 40 lines and 8 KiB of logs from the selected site."
+            return false
+        }
+
+        let client: AssistantClient
+        do {
+            let provider = settings.activeProvider
+            let endpoint = try AssistantEndpoint(profile.baseURL)
+            client = try AssistantClient(provider: provider, profile: profile, apiKey: store.key(for: provider, endpoint: endpoint))
+        } catch {
+            sendError = error.localizedDescription
+            return false
+        }
+
+        let turn = Turn(user: text, usedLogs: logs != nil)
+        let history = turns.suffix(20).flatMap(\.history)
+        let fields: [String: String] = [
+            "user_message": text, "site_context": context, "site_process_logs": logs
+        ].compactMapValues { $0 }
+        guard let data = try? JSONEncoder().encode(fields) else { return false }
+        let messages = history + [.user(String(decoding: data, as: UTF8.self))]
+        turns.append(turn)
+        let target = site
+        activeTurn = turn.id
+        isWorking = true
+        task = Task { [weak self] in
+            do {
+                let reply = try await client.reply(messages: messages, allowActions: target != nil) { delta in
+                    self?.update(turn.id) { $0.answer += delta }
+                }
+                guard let self, self.activeTurn == turn.id else { return }
+                if let proposal = reply.proposal, let target, let siteName {
+                    let confirmation = Confirmation(id: turn.id, site: target, siteName: siteName, proposal: proposal)
+                    self.pendingAction = PendingAction(confirmation: confirmation, client: client, messages: messages, reply: reply)
+                    self.confirmation = confirmation
+                    self.isWorking = false
+                } else {
+                    self.finish(turn.id)
+                }
+            } catch {
+                self?.finish(turn.id, error: Self.displayError(error))
+            }
+        }
+        return true
+    }
+
+    func resolve(
+        _ confirmation: Confirmation, approved: Bool,
+        perform: @escaping @MainActor (AssistantSiteAction, AssistantSite) async -> AssistantActionResult
+    ) {
+        guard let action = pendingAction, action.confirmation.id == confirmation.id,
+              activeTurn == confirmation.id, site == confirmation.site else { return }
+        pendingAction = nil
+        self.confirmation = nil
+        isWorking = true
+        let id = confirmation.id
+        task = Task { [weak self] in
+            guard !Task.isCancelled else { return }
+            let result: AssistantActionResult
+            if approved {
+                result = await perform(confirmation.proposal.action, confirmation.site)
+            } else {
+                result = AssistantActionResult("You declined the action.", isError: true)
+            }
+            guard let self else { return }
+            // An approved health check may finish after the model request is stopped.
+            // Record the observed outcome in its own session without restarting the request.
+            self.recordOutcome(result, turnID: id)
+            guard self.activeTurn == id, !Task.isCancelled else { return }
+            do {
+                _ = try await action.client.summarize(
+                    messages: action.messages, reply: action.reply, result: result.providerMessage, isError: result.isError
+                ) { delta in
+                    self.update(id) { $0.summary += delta }
+                }
+                self.finish(id)
+            } catch {
+                self.finish(id, error: Self.displayError(error))
+            }
+        }
+    }
+
+    func stop() {
+        if let id = activeTurn {
+            update(id) { $0.error = confirmation == nil ? "Response stopped." : "Action dismissed." }
+        }
+        activeTurn = nil
+        task?.cancel()
+        task = nil
+        pendingAction = nil
+        confirmation = nil
+        isWorking = false
+    }
+
+    private func loadSession(after previous: Session) {
+        guard session != previous else { return }
+        savedSessions[previous] = turns
+        turns = savedSessions.removeValue(forKey: session) ?? []
+        sendError = nil
+    }
+
+    private func update(_ id: UUID, _ change: (inout Turn) -> Void) {
+        guard activeTurn == id, turns.last?.id == id else { return }
+        change(&turns[turns.count - 1])
+    }
+
+    private func recordOutcome(_ result: AssistantActionResult, turnID: UUID) {
+        if let index = turns.lastIndex(where: { $0.id == turnID }) {
+            turns[index].outcome = result
+        } else if let session = savedSessions.first(where: { $0.value.contains(where: { $0.id == turnID }) })?.key,
+                  let index = savedSessions[session]?.firstIndex(where: { $0.id == turnID }) {
+            savedSessions[session]?[index].outcome = result
+        }
+    }
+
+    private func finish(_ id: UUID, error: String? = nil) {
+        guard activeTurn == id else { return }
+        update(id) {
+            $0.error = error
+            $0.completed = error == nil || $0.outcome != nil
+        }
+        activeTurn = nil
+        isWorking = false
+        task = nil
+    }
+
+    private static func displayError(_ error: Error) -> String {
+        if let error = error as? AssistantError { return error.localizedDescription }
+        if let error = error as? URLError, error.code == .timedOut { return "Provider request timed out." }
+        return "Could not complete the request. Check the provider URL and connection."
+    }
+}

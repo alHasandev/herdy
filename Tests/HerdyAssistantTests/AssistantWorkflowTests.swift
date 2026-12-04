@@ -1,0 +1,175 @@
+import XCTest
+import HerdyCore
+@testable import HerdyApp
+
+final class AssistantWorkflowTests: XCTestCase {
+    @MainActor
+    func testConfirmedActionsUseTheExistingSiteLifecycleExactlyOnce() async throws {
+        let server = try AssistantMockServer()
+        defer { server.stop() }
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = HerdyPaths(rootDir: root.appendingPathComponent("state"))
+        let project = root.appendingPathComponent("demo")
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        try Data(#"{"scripts":{"dev":"vite"},"devDependencies":{"vite":"*"} }"#.utf8)
+            .write(to: project.appendingPathComponent("package.json"))
+        try Data("command = \"exec /bin/sleep 60\"\nhealth_route = \"\"\nport = 0\n".utf8)
+            .write(to: project.appendingPathComponent("herdy.toml"))
+        let configuration = ConfigStore(paths: paths)
+        _ = try configuration.link(name: "demo", path: project.path)
+        let engine = try HerdyEngine(paths: paths)
+        let app = AppViewModel(engine: engine)
+        defer { app.shutdown() }
+        let site = try XCTUnwrap(app.sites.first)
+        let assistant = app.assistant
+        try configure(assistant, baseURL: server.baseURL + "/actions")
+        app.openAssistant(for: site)
+        XCTAssertEqual(app.selectedTab, .assistant)
+        XCTAssertEqual(assistant.site, AssistantSite(site))
+
+        func propose(_ action: AssistantSiteAction) async throws -> AssistantViewModel.Confirmation {
+            XCTAssertTrue(assistant.send("propose \(action.rawValue)", context: app.assistantContext(for: site), siteName: site.name, logs: nil))
+            try await waitUntil { assistant.confirmation != nil }
+            return try XCTUnwrap(assistant.confirmation)
+        }
+
+        let declined = try await propose(.start)
+        assistant.resolve(declined, approved: false) { _, _ in
+            XCTFail("A declined action reached the Herdy executor")
+            return AssistantActionResult("Unexpected")
+        }
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertEqual(engine.supervisor.state(for: site.id), .stopped)
+        XCTAssertEqual(assistant.turns.last?.outcome?.message, "You declined the action.")
+
+        var executions: [AssistantSiteAction] = []
+        for action: AssistantSiteAction in [.start, .restart, .refreshHealth, .stop] {
+            let confirm = try await propose(action)
+            XCTAssertEqual(confirm.proposal.action, action)
+            XCTAssertEqual(confirm.site, AssistantSite(site))
+            let priorState = engine.supervisor.state(for: site.id)
+            for _ in 0..<2 {
+                assistant.resolve(confirm, approved: true) { action, target in
+                    executions.append(action)
+                    return await app.performAssistantAction(action, on: target)
+                }
+            }
+            try await waitUntil { !assistant.isWorking }
+            let outcome = try XCTUnwrap(assistant.turns.last?.outcome)
+            XCTAssertFalse(outcome.isError, outcome.message)
+            XCTAssertTrue(assistant.turns.last?.summary.hasPrefix("Observed:") == true)
+            let state = engine.supervisor.state(for: site.id)
+            switch action {
+            case .start, .restart:
+                XCTAssertTrue(state.isRunning)
+                XCTAssertNotEqual(state, priorState)
+            case .refreshHealth:
+                XCTAssertEqual(outcome.message, "Health checks disabled")
+                XCTAssertEqual(state, priorState)
+            case .stop:
+                XCTAssertEqual(state, .stopped)
+            }
+        }
+        XCTAssertEqual(executions, [.start, .restart, .refreshHealth, .stop])
+
+        let stale = try await propose(.start)
+        assistant.selectSite(nil)
+        assistant.resolve(stale, approved: true) { _, _ in
+            XCTFail("A confirmation from a different session reached the Herdy executor")
+            return AssistantActionResult("Unexpected")
+        }
+        XCTAssertNil(assistant.confirmation)
+        XCTAssertEqual(engine.supervisor.state(for: site.id), .stopped)
+
+        app.openAssistant(for: site)
+        try configure(assistant, baseURL: server.baseURL + "/summary-error")
+        let failingSummary = try await propose(.start)
+        assistant.resolve(failingSummary, approved: true) { action, target in
+            executions.append(action)
+            return await app.performAssistantAction(action, on: target)
+        }
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertEqual(executions, [.start, .restart, .refreshHealth, .stop, .start])
+        XCTAssertTrue(engine.supervisor.state(for: site.id).isRunning)
+        XCTAssertEqual(assistant.turns.last?.outcome?.isError, false)
+        XCTAssertEqual(assistant.turns.last?.error, "Provider returned HTTP 503.")
+
+        let removed = try await propose(.stop)
+        _ = try configuration.unlink(name: site.name)
+        engine.refresh()
+        assistant.resolve(removed, approved: true) { action, target in
+            await app.performAssistantAction(action, on: target)
+        }
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertEqual(assistant.turns.last?.outcome?.message, "The selected site is no longer available.")
+        XCTAssertTrue(engine.supervisor.state(for: site.id).isRunning)
+    }
+
+    @MainActor
+    func testLogTurnsStayLocalAndSessionTracksProviderEndpointAndSite() async throws {
+        let server = try AssistantMockServer()
+        defer { server.stop() }
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let assistant = AssistantViewModel(paths: HerdyPaths(rootDir: root))
+        let site = DetectedSite(id: "demo", name: "demo", domain: "demo.test", path: "/demo",
+                                runtime: .staticSite, documentRoot: "/demo")
+        assistant.selectSite(AssistantSite(site))
+        try configure(assistant, baseURL: server.baseURL + "/privacy")
+        XCTAssertTrue(assistant.send("SENTINEL prompt", context: "Demo", siteName: "demo", logs: "SENTINEL log"))
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertTrue(assistant.turns.last?.answer.contains("SENTINEL log") == true)
+        XCTAssertTrue(assistant.send("Next question", context: "Demo", siteName: "demo", logs: nil))
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertEqual(assistant.turns.last?.answer, "JSON reply")
+        XCTAssertNil(assistant.turns.last?.error)
+
+        assistant.selectSite(nil)
+        XCTAssertTrue(assistant.turns.isEmpty)
+        assistant.selectSite(AssistantSite(site))
+        XCTAssertEqual(assistant.turns.count, 2)
+
+        try configure(assistant, baseURL: server.baseURL + "/json")
+        XCTAssertTrue(assistant.turns.isEmpty)
+        try configure(assistant, baseURL: server.baseURL + "/privacy")
+        XCTAssertEqual(assistant.turns.count, 2)
+        try assistant.useProvider(.anthropic)
+        XCTAssertTrue(assistant.turns.isEmpty)
+        try assistant.useProvider(.openAI)
+        XCTAssertEqual(assistant.turns.count, 2)
+
+        let relaunched = AssistantViewModel(paths: HerdyPaths(rootDir: root))
+        relaunched.selectSite(AssistantSite(site))
+        XCTAssertTrue(relaunched.turns.isEmpty)
+        XCTAssertEqual(relaunched.profile.baseURL, server.baseURL + "/privacy")
+        assistant.newChat()
+        XCTAssertTrue(assistant.turns.isEmpty)
+    }
+
+    @MainActor
+    private func configure(_ assistant: AssistantViewModel, baseURL: String) throws {
+        var profile = AssistantProfile(provider: .openAI)
+        profile.baseURL = baseURL
+        profile.model = "mock"
+        profile.streaming = false
+        try assistant.save(profile, for: .openAI, key: "")
+    }
+
+    @MainActor
+    private func waitUntil(_ condition: () -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !condition(), ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        if !condition() {
+            throw NSError(domain: "AssistantWorkflowTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Timed out waiting for Assistant state"])
+        }
+    }
+
+    private func testDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        return directory
+    }
+}
