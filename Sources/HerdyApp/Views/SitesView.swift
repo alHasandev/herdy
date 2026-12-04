@@ -240,7 +240,7 @@ private struct SiteDetailView: View {
                 HStack {
                     Text((viewModel.siteHealth[site.id] ?? .pending).label)
                     Spacer()
-                    Text(site.healthRoute ?? "/up").font(.caption.monospaced())
+                    Text(site.healthRoute ?? "/up → /").font(.caption.monospaced())
                     Button {
                         viewModel.refreshSiteHealth(site.id)
                     } label: {

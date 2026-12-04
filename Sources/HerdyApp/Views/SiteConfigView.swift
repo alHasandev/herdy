@@ -69,7 +69,7 @@ struct SiteConfigView: View {
                 set: { draft.healthRoute = $0 }
             ))
             .font(.body.monospaced())
-            Text("Default: /up. Leave empty to disable. Checks run on app launch, runtime start/restart/stop, or manual refresh; HTTP 2xx is healthy.")
+            Text("By default, Herdy checks /up, then / if /up returns 404 or 410. Clear the field to disable checks. HTTP 2xx is healthy.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

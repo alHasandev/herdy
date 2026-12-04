@@ -47,13 +47,27 @@ public enum SiteHealthChecker {
         configuration.urlCache = nil
         let session = URLSession(configuration: configuration, delegate: HealthResponseDelegate(), delegateQueue: nil)
         defer { session.invalidateAndCancel() }
+
+        let explicitlyConfigured = site.healthRoute != nil
+        let primary = await probe(url, using: session, explicitlyConfigured: explicitlyConfigured)
+        guard !explicitlyConfigured, case .unavailable = primary, !Task.isCancelled,
+              let root = URL(string: "/", relativeTo: url)?.absoluteURL else { return primary }
+
+        let fallback = await probe(root, using: session, explicitlyConfigured: false)
+        if case .unavailable = fallback {
+            return .unavailable("No health route at /up or /")
+        }
+        return fallback
+    }
+
+    private static func probe(_ url: URL, using session: URLSession, explicitlyConfigured: Bool) async -> SiteHealthStatus {
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
         request.httpMethod = "GET"
         do {
             // Only the HTTP response is needed; do not buffer a health endpoint's body.
             let (_, response) = try await session.bytes(for: request)
             guard let http = response as? HTTPURLResponse else { return .unhealthy("Invalid HTTP response") }
-            return status(for: http.statusCode, explicitlyConfigured: site.healthRoute != nil)
+            return status(for: http.statusCode, explicitlyConfigured: explicitlyConfigured)
         } catch {
             return .unhealthy(error.localizedDescription)
         }

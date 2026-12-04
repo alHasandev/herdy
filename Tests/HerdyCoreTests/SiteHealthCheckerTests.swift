@@ -2,6 +2,46 @@ import XCTest
 @testable import HerdyCore
 
 final class SiteHealthCheckerTests: XCTestCase {
+    func testDefaultHealthCheckFallsBackToRootWhenUpIsMissing() async throws {
+        let server = Process()
+        let output = Pipe()
+        server.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
+        server.arguments = ["-rsocket", "-e", """
+            server = TCPServer.new('127.0.0.1', 0)
+            STDOUT.syswrite(server.addr[1].to_s)
+            loop do
+              client = server.accept
+              begin
+                path = client.gets.split[1]
+                while (line = client.gets) && line != "\\r\\n"; end
+                status = path == '/' ? '204 No Content' : '404 Not Found'
+                client.write("HTTP/1.1 #{status}\\r\\nContent-Length: 0\\r\\nConnection: close\\r\\n\\r\\n")
+              ensure
+                client.close
+              end
+            end
+            """]
+        server.standardOutput = output
+        try server.run()
+        defer {
+            if server.isRunning { server.terminate() }
+            server.waitUntilExit()
+        }
+        let port = try XCTUnwrap(Int(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)))
+        func check(route: String?) async -> SiteHealthStatus {
+            let site = DetectedSite(id: "app", name: "app", domain: "127.0.0.1", path: "/tmp",
+                                    runtime: .staticSite, documentRoot: ".", https: false, healthRoute: route)
+            return await SiteHealthChecker.check(site: site, httpPort: port, httpsPort: 443)
+        }
+
+        let automatic = await check(route: nil)
+        let explicit = await check(route: "/up")
+        let disabled = await check(route: "")
+        XCTAssertEqual(automatic, .healthy)
+        XCTAssertEqual(explicit, .unhealthy("HTTP 404"))
+        XCTAssertEqual(disabled, .unavailable("Health checks disabled"))
+    }
+
     func testHealthStatusDistinguishesMissingDefaultFromConfiguredFailure() {
         for code in [200, 204, 299] {
             XCTAssertEqual(SiteHealthChecker.status(for: code, explicitlyConfigured: false), .healthy)
