@@ -356,6 +356,7 @@ public final class HerdyDBViewModel: ObservableObject {
     // Per-tab state storage
     private var tableDataStates: [UUID: TableDataTabState] = [:]
     private var relationshipDiagramStates: [UUID: DBRelationshipDiagramState] = [:]
+    private var relationshipDiagramCache: [HerdyDBTabKind: (connection: DatabaseConnectionConfig, diagram: DatabaseRelationshipDiagram)] = [:]
     private var tableDesignStates: [UUID: TableDesignTabState] = [:]
     private var sqlQueryStates: [UUID: SQLQueryTabState] = [:]
     private var redisWorkspaceStates: [UUID: RedisWorkspaceTabState] = [:]
@@ -753,6 +754,7 @@ public final class HerdyDBViewModel: ObservableObject {
         let kind = HerdyDBTabKind.relationshipDiagram(connectionID: connection.id, database: database, schema: scope)
         if let existing = tabs.first(where: { $0.kind == kind }) {
             activeTabID = existing.id
+            loadRelationshipDiagram(tabID: existing.id, connection: connection, database: database, schema: scope)
             return
         }
         let tab = HerdyDBTab(
@@ -771,14 +773,34 @@ public final class HerdyDBViewModel: ObservableObject {
         relationshipDiagramStates[tabID]
     }
 
+    func clearRelationshipDiagramCache() {
+        for state in relationshipDiagramStates.values {
+            state.loadTask?.cancel()
+        }
+        relationshipDiagramStates.removeAll()
+        relationshipDiagramCache.removeAll()
+    }
+
     func loadRelationshipDiagram(tabID: UUID, connection: DatabaseConnectionConfig, database: String, schema: String?) {
-        guard let state = relationshipDiagramStates[tabID], state.loadTask == nil else { return }
+        guard connection.engine.isRelational, let state = relationshipDiagramStates[tabID] else { return }
+        let schema = connection.engine == .postgresql ? (schema ?? "public") : nil
+        let kind = HerdyDBTabKind.relationshipDiagram(connectionID: connection.id, database: database, schema: schema)
+        if state.connection != connection {
+            state.loadTask?.cancel()
+            state.loadTask = nil
+            state.connection = connection
+            let cached = relationshipDiagramCache[kind]
+            state.diagram = cached?.connection == connection ? cached?.diagram : nil
+        }
+        guard state.loadTask == nil else { return }
         state.isLoading = true
         state.error = nil
         state.loadTask = Task {
             defer {
-                state.isLoading = false
-                state.loadTask = nil
+                if !Task.isCancelled {
+                    state.isLoading = false
+                    state.loadTask = nil
+                }
             }
             do {
                 let scope = schema ?? database
@@ -806,7 +828,9 @@ public final class HerdyDBViewModel: ObservableObject {
                     tables.append(table)
                 }
                 try Task.checkCancellation()
-                state.diagram = DatabaseRelationshipDiagram(scope: scope, tables: tables)
+                let diagram = DatabaseRelationshipDiagram(scope: scope, tables: tables)
+                relationshipDiagramCache[kind] = (connection, diagram)
+                state.diagram = diagram
                 if let selected = state.selectedTable, !tables.contains(where: { $0.tableName == selected }) {
                     state.selectedTable = nil
                 }

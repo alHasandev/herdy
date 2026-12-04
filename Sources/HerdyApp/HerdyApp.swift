@@ -4,9 +4,11 @@ import SwiftUI
 
 final class HerdyAppDelegate: NSObject, NSApplicationDelegate {
     weak var viewModel: AppViewModel?
+    weak var dbViewModel: HerdyDBViewModel?
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
+            dbViewModel?.clearRelationshipDiagramCache()
             viewModel?.shutdown()
         }
     }
@@ -78,6 +80,9 @@ struct HerdyDesktopApp: App {
         Window("Herdy DB", id: "herdy-db") {
             HerdyDBWindowView(dbViewModel: dbViewModel, appViewModel: viewModel)
                 .frame(minWidth: 1000, minHeight: 640)
+                .onAppear {
+                    appDelegate.dbViewModel = dbViewModel
+                }
         }
         .defaultSize(width: 1280, height: 820)
         .asPrincipalWindow()

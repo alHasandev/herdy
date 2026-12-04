@@ -36,6 +36,7 @@ fileprivate enum DiagramRelationshipFilter {
 @MainActor
 @Observable
 final class DBRelationshipDiagramState {
+    var connection: DatabaseConnectionConfig?
     var diagram: DatabaseRelationshipDiagram?
     var isLoading = false
     var error: String?
@@ -118,18 +119,7 @@ struct DBRelationshipDiagramView: View {
         VStack(spacing: 0) {
             toolbar(diagram: diagram)
             Divider()
-            if let error = state.error, state.diagram?.tables.isEmpty == false {
-                HStack {
-                    Label(error, systemImage: "exclamationmark.triangle")
-                        .lineLimit(2)
-                        .help(error)
-                    Spacer()
-                    Button("Retry", action: refresh)
-                }
-                .font(.callout)
-                .padding(8)
-                Divider()
-            }
+            schemaStatus
 
             diagramContent(diagram, allTablesHidden: unhiddenDiagram?.tables.isEmpty == true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -147,6 +137,36 @@ struct DBRelationshipDiagramView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(exportError ?? "")
+        }
+    }
+
+    @ViewBuilder
+    private var schemaStatus: some View {
+        if state.diagram != nil {
+            if state.isLoading {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small).accessibilityHidden(true)
+                    Text("Loading latest schema…")
+                    Spacer()
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(8)
+                Divider()
+            } else if let error = state.error {
+                HStack {
+                    Label("Stale schema", systemImage: "exclamationmark.triangle")
+                    Text(error)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .help(error)
+                    Spacer()
+                    Button("Retry", action: refresh)
+                }
+                .font(.callout)
+                .padding(8)
+                Divider()
+            }
         }
     }
 
@@ -174,6 +194,8 @@ struct DBRelationshipDiagramView: View {
                     description: Text("No tables have relationships that match the current filters.")
                 )
             }
+        } else if state.diagram != nil {
+            ContentUnavailableView("No Tables", systemImage: "tablecells", description: Text("There are no tables in this scope."))
         } else if state.isLoading {
             ProgressView("Loading schema…")
         } else if let error = state.error {
@@ -184,8 +206,6 @@ struct DBRelationshipDiagramView: View {
             } actions: {
                 Button("Retry", action: refresh)
             }
-        } else {
-            ContentUnavailableView("No Tables", systemImage: "tablecells", description: Text("There are no tables in this scope."))
         }
     }
 
@@ -225,9 +245,6 @@ struct DBRelationshipDiagramView: View {
                     Label("Export", systemImage: "square.and.arrow.up")
                 }
                 .disabled(diagram?.tables.isEmpty != false || state.isLoading)
-                if state.isLoading {
-                    ProgressView().controlSize(.small).accessibilityLabel("Loading schema")
-                }
             }
             .fixedSize(horizontal: true, vertical: false)
             .padding(8)
