@@ -283,16 +283,24 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
-    public func refreshSiteHealth(_ siteID: String) {
+    public func refreshSiteHealth(_ siteID: String, retryOnFailure: Bool = true) {
         guard let site = sites.first(where: { $0.id == siteID }) else { return }
         healthChecks[siteID]?.cancel()
         siteHealth[siteID] = .pending
         let httpPort = config.httpPort
         let httpsPort = config.httpsPort
+        let delays: [Duration] = retryOnFailure ? [.zero, .seconds(3), .seconds(6), .seconds(9)] : [.zero]
         healthChecks[siteID] = Task { [weak self] in
-            let status = await SiteHealthChecker.check(site: site, httpPort: httpPort, httpsPort: httpsPort)
-            guard !Task.isCancelled else { return }
-            self?.siteHealth[siteID] = status
+            for delay in delays {
+                if delay > .zero {
+                    try? await Task.sleep(for: delay)
+                }
+                guard !Task.isCancelled else { return }
+                let status = await SiteHealthChecker.check(site: site, httpPort: httpPort, httpsPort: httpsPort)
+                guard !Task.isCancelled else { return }
+                self?.siteHealth[siteID] = status
+                guard case .unhealthy = status else { return }
+            }
         }
     }
 

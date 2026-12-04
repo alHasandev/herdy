@@ -242,7 +242,7 @@ private struct SiteDetailView: View {
                     Spacer()
                     Text(site.healthRoute ?? "/up → /").font(.caption.monospaced())
                     Button {
-                        viewModel.refreshSiteHealth(site.id)
+                        viewModel.refreshSiteHealth(site.id, retryOnFailure: false)
                     } label: {
                         Label("Refresh Health Check", systemImage: "arrow.clockwise")
                     }
