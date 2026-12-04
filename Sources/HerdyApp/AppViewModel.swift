@@ -63,6 +63,7 @@ public final class AppViewModel: ObservableObject {
     @Published public var siteHealth: [String: SiteHealthStatus] = [:]
     private var healthChecks: [String: Task<Void, Never>] = [:]
     private var healthTargets: [String: String] = [:]
+    private var scheduledSiteHealthRefresh: Task<Void, Never>?
 
     @Published public var siteStates: [String: ProcessState] = [:]
 
@@ -144,7 +145,7 @@ public final class AppViewModel: ObservableObject {
                 if state == .starting {
                     self.healthChecks[siteId]?.cancel()
                     self.siteHealth[siteId] = .pending
-                } else {
+                } else if self.scheduledSiteHealthRefresh == nil {
                     self.refreshSiteHealth(siteId)
                 }
             }
@@ -174,6 +175,7 @@ public final class AppViewModel: ObservableObject {
     }
 
     deinit {
+        scheduledSiteHealthRefresh?.cancel()
         for task in healthChecks.values { task.cancel() }
     }
 
@@ -291,6 +293,18 @@ public final class AppViewModel: ObservableObject {
             let status = await SiteHealthChecker.check(site: site, httpPort: httpPort, httpsPort: httpsPort)
             guard !Task.isCancelled else { return }
             self?.siteHealth[siteID] = status
+        }
+    }
+
+    private func scheduleSiteHealthRefresh() {
+        scheduledSiteHealthRefresh?.cancel()
+        scheduledSiteHealthRefresh = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            guard !Task.isCancelled, let self else { return }
+            self.scheduledSiteHealthRefresh = nil
+            for site in self.sites {
+                self.refreshSiteHealth(site.id)
+            }
         }
     }
 
@@ -447,6 +461,7 @@ public final class AppViewModel: ObservableObject {
 
     public func startAllServices() {
         lastError = nil
+        defer { scheduleSiteHealthRefresh() }
         do {
             try engine.startCoreServices()
             syncServiceStates()
@@ -461,6 +476,7 @@ public final class AppViewModel: ObservableObject {
         engine.stopCoreServices()
         syncServiceStates()
         refreshDiagnostics()
+        scheduleSiteHealthRefresh()
     }
 
     public func toggleAllServices() {
