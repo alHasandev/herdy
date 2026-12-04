@@ -269,6 +269,20 @@ public final class ConsoleTabState: ObservableObject {
 
 @MainActor
 public final class HerdyDBViewModel: ObservableObject {
+    private enum DefaultTab {
+        case none
+        case automatic
+        case configured
+
+        func opensObjects(configuredDatabase: String, in databases: [String]) -> Bool {
+            switch self {
+            case .none: false
+            case .automatic: true
+            case .configured: !configuredDatabase.isEmpty && databases.contains(configuredDatabase)
+            }
+        }
+    }
+
     struct SidebarObject: Equatable {
         let connectionID: String
         let database: String
@@ -444,7 +458,7 @@ public final class HerdyDBViewModel: ObservableObject {
         inspectorTarget = .connection(connection.id)
         focusedStoppedService = nil
         Task {
-            await connect(connection, openDefaultTab: true)
+            await connect(connection, defaultTab: .configured)
         }
     }
 
@@ -562,6 +576,15 @@ public final class HerdyDBViewModel: ObservableObject {
         openDefaultTab: Bool = false,
         suppressErrorOnRetry: Bool = false
     ) async -> Bool {
+        await connect(connection, defaultTab: openDefaultTab ? .automatic : .none, suppressErrorOnRetry: suppressErrorOnRetry)
+    }
+
+    @discardableResult
+    private func connect(
+        _ connection: DatabaseConnectionConfig,
+        defaultTab: DefaultTab,
+        suppressErrorOnRetry: Bool = false
+    ) async -> Bool {
         connectingIDs.insert(connection.id)
         selectedConnectionID = connection.id
         inspectorTarget = .connection(connection.id)
@@ -586,7 +609,7 @@ public final class HerdyDBViewModel: ObservableObject {
                 if let targetDB {
                     expandedNodeIDs.insert("db:\(connection.id)::\(targetDB)")
                     try? await loadObjects(connection: connection, database: targetDB, schema: nil)
-                    if openDefaultTab {
+                    if defaultTab.opensObjects(configuredDatabase: connection.defaultDatabase, in: dbs) {
                         openObjectsTab(connection: connection, database: targetDB, schema: nil)
                     }
                 }
@@ -601,7 +624,7 @@ public final class HerdyDBViewModel: ObservableObject {
                 let targetSchema = schemas.first(where: { $0 == "public" }) ?? schemas.first ?? "public"
                 expandedNodeIDs.insert("schema:\(connection.id)::\(targetDB)::\(targetSchema)")
                 try? await loadObjects(connection: connection, database: targetDB, schema: targetSchema)
-                if openDefaultTab {
+                if defaultTab.opensObjects(configuredDatabase: connection.defaultDatabase, in: dbs) {
                     openObjectsTab(connection: connection, database: targetDB, schema: targetSchema)
                 }
 
@@ -609,7 +632,7 @@ public final class HerdyDBViewModel: ObservableObject {
                 let info = try await dbManager.redis.fetchServerInfo(connection)
                 redisServerInfoByConnection[connection.id] = info
                 redisDatabasesByConnection[connection.id] = info.databases
-                if openDefaultTab {
+                if defaultTab != .none {
                     openRedisWorkspace(connection: connection, dbIndex: connection.redisDB, mode: .allKeys)
                 }
             }
