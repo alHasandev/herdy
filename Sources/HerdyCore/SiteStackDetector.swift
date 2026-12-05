@@ -28,6 +28,8 @@ public struct SiteStackRelation: Identifiable, Equatable, Sendable {
         case runsOn = "Runs on"
         case integratesWith = "Integrates with"
         case definesService = "Defines service"
+        case usesImage = "Uses image"
+        case managesPackage = "Manages"
     }
 
     public var id: String { "\(source.id) → \(target.id): \(kind.rawValue)" }
@@ -76,6 +78,7 @@ public enum SiteStackDetector {
         ("filament/filament", "Filament", "Livewire", .builtOn),
         ("laravel/reverb", "Laravel Reverb", "Laravel", .integratesWith),
         ("inertiajs/inertia-laravel", "Inertia.js", "Laravel", .integratesWith),
+        ("phpunit/phpunit", "PHPUnit", "PHP", .runsOn),
         ("pestphp/pest", "Pest", "PHPUnit", .builtOn)
     ]
 
@@ -149,6 +152,8 @@ public enum SiteStackDetector {
         var findings: [String: (name: String, category: Category, evidence: Set<String>)] = [:]
         var technologiesByDirectory: [String: Set<String>] = [:]
         var relationFiles: [Relation: Set<String>] = [:]
+        var viteManifestsWithoutPackageManager = Set<String>()
+        var bunLockfilesByDirectory: [String: [String]] = [:]
         var languageSamples: [String: String] = [:]
         var frameworkSamples: [String: String] = [:]
         func directory(of file: String) -> String { (file as NSString).deletingLastPathComponent }
@@ -223,16 +228,36 @@ public enum SiteStackDetector {
                 for rule in isJavaScript ? javascriptLinks : composerLinks where declaredPackages.contains(rule.package) {
                     link(rule.source, rule.target, rule.kind, file: relative)
                 }
-                if let engines = json["engines"] as? [String: String] {
-                    for (key, technology) in [("node", "Node.js"), ("bun", "Bun")] {
-                        if let version = engines[key] { add(technology, .tooling, relative, declaration: "engines.\(key): \(version)") }
-                    }
+                let engines = json["engines"] as? [String: Any] ?? [:]
+                for (key, technology) in [("node", "Node.js"), ("bun", "Bun")] {
+                    if let version = engines[key] as? String { add(technology, .tooling, relative, declaration: "engines.\(key): \(version)") }
                 }
-                if let manager = json["packageManager"] as? String,
-                   let tool = manager.split(separator: "@").first,
-                   ["npm", "pnpm", "yarn", "bun"].contains(String(tool)) {
-                    let names = ["npm": "npm", "pnpm": "pnpm", "yarn": "Yarn", "bun": "Bun"]
-                    add(names[String(tool)]!, .tooling, relative, declaration: "packageManager: \(manager)")
+                let managerNames = ["npm": "npm", "pnpm": "pnpm", "yarn": "Yarn", "bun": "Bun"]
+                let manager = json["packageManager"] as? String
+                let tool = manager?.split(separator: "@").first.flatMap { managerNames[String($0)] }
+                if let manager, let tool {
+                    add(tool, .tooling, relative, declaration: "packageManager: \(manager)")
+                }
+                if isJavaScript, declaredPackages.contains("vite") {
+                    if tool == "Bun" {
+                        link("Bun", "Vite", .managesPackage, file: relative)
+                    } else if manager == nil {
+                        viteManifestsWithoutPackageManager.insert(relative)
+                    }
+
+                    let scripts = json["scripts"] as? [String: String] ?? [:]
+                    for (script, command) in scripts.sorted(by: { $0.key < $1.key }) {
+                        if command.range(of: #"^\s*(?:bun(?:\s+run)?|bunx)\s+--bun\s+vite(?:\s|$)"#, options: .regularExpression) != nil {
+                            add("Bun", .tooling, relative, declaration: "scripts.\(script) · Vite runs with Bun")
+                            link("Vite", "Bun", .runsOn, file: relative)
+                        }
+                        let explicitNode = command.range(of: #"^\s*node\s+(?:\./)?node_modules/vite/bin/vite\.js(?:\s|$)"#, options: .regularExpression) != nil
+                        let plainVite = command.range(of: #"^\s*vite(?:\s|$)"#, options: .regularExpression) != nil
+                        if explicitNode || (plainVite && engines["node"] is String) {
+                            add("Node.js", .tooling, relative, declaration: "scripts.\(script) · Vite runs with Node.js")
+                            link("Vite", "Node.js", .runsOn, file: relative)
+                        }
+                    }
                 }
             }
 
@@ -250,6 +275,15 @@ public enum SiteStackDetector {
                 "schema.prisma": ("Prisma", .data)
             ]
             if let marker = markers[name] { add(marker.0, marker.1, relative) }
+            if name == "bun.lock" || name == "bun.lockb" {
+                bunLockfilesByDirectory[directory(of: relative), default: []].append(relative)
+            }
+            if name == "Dockerfile", let content = read(file, size: info.fileSize) {
+                for image in dockerBaseImages(content) {
+                    add(image.technology, image.category, relative, declaration: "FROM \(image.name)")
+                    link("Docker", image.technology, .usesImage, file: relative)
+                }
+            }
             if ["vue", "svelte"].contains(file.pathExtension) {
                 let framework = file.pathExtension == "vue" ? "Vue" : "Svelte"
                 if relative < (frameworkSamples[framework] ?? "\u{10ffff}") { frameworkSamples[framework] = relative }
@@ -310,6 +344,13 @@ public enum SiteStackDetector {
                 }
             }
         }
+        for manifest in viteManifestsWithoutPackageManager {
+            let lockfiles = bunLockfilesByDirectory[directory(of: manifest), default: []]
+            if !lockfiles.isEmpty {
+                link("Bun", "Vite", .managesPackage, file: manifest)
+                for lockfile in lockfiles { link("Bun", "Vite", .managesPackage, file: lockfile) }
+            }
+        }
         for (language, relative) in languageSamples {
             add(language, language == "Sass" ? .styling : .language, relative)
         }
@@ -334,6 +375,41 @@ public enum SiteStackDetector {
             return SiteStackRelation(source: source, target: target, kind: relation.kind, files: supportingFiles.sorted())
         }.sorted { ($0.source.name, $0.target.name, $0.kind.rawValue) < ($1.source.name, $1.target.name, $1.kind.rawValue) }
         return SiteStackScan(technologies: technologies, relations: relations, isPartial: partial)
+    }
+
+    private static func dockerBaseImages(_ content: String) -> [(name: String, technology: String, category: Category)] {
+        let known: [String: (String, Category)] = ["node": ("Node.js", .tooling), "oven/bun": ("Bun", .tooling), "php": ("PHP", .language)]
+        var stages = Set<String>()
+        var images: [(String, String, Category)] = []
+        var instruction = ""
+        for line in content.components(separatedBy: .newlines) {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") { continue }
+            if trimmed.hasSuffix("\\") {
+                instruction += trimmed.dropLast() + " "
+                continue
+            }
+            let words = (instruction + trimmed).split(whereSeparator: \.isWhitespace)
+            instruction = ""
+            // Stop at a heredoc, where a line beginning with FROM could be its body.
+            if words.dropFirst().contains(where: { $0.hasPrefix("<<") }) { break }
+            guard words.first?.uppercased() == "FROM" else { continue }
+            let arguments = words.dropFirst().drop(while: { $0.hasPrefix("--platform=") })
+            guard let image = arguments.first else { continue }
+            let isStage = stages.contains(image.lowercased())
+            if arguments.dropFirst().first?.uppercased() == "AS", let alias = arguments.dropFirst(2).first {
+                stages.insert(alias.lowercased())
+            }
+            guard !isStage else { continue }
+            var name = image.prefix { $0 != "@" }
+            if let tag = name.lastIndex(of: ":"), !name[tag...].contains("/") { name = name[..<tag] }
+            if name.hasPrefix("docker.io/") { name = name.dropFirst("docker.io/".count) }
+            if name.hasPrefix("library/") { name = name.dropFirst("library/".count) }
+            if let (technology, category) = known[String(name)] {
+                images.append((String(name), technology, category))
+            }
+        }
+        return images
     }
 
     private static func dependencyNames(_ content: String, manifest: String) -> Set<String> {

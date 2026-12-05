@@ -3,6 +3,22 @@ import XCTest
 @testable import HerdyApp
 
 final class TechnologyRelationsLayoutTests: XCTestCase {
+    func testReciprocalBunAndViteLinksHaveDistinctLabels() throws {
+        let project = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: project) }
+        try #"{"packageManager":"bun@1.2.0","devDependencies":{"vite":"*"},"scripts":{"dev":"bun run --bun vite"}}"#
+            .write(to: project.appendingPathComponent("package.json"), atomically: true, encoding: .utf8)
+
+        let scan = SiteStackDetector.scan(path: project.path)
+        let component = try XCTUnwrap(TechnologyRelationsLayout(relations: scan.relations).components.first)
+        let manages = try XCTUnwrap(component.links.first { $0.relation.kind == .managesPackage })
+        let runsOn = try XCTUnwrap(component.links.first { $0.relation.kind == .runsOn })
+        XCTAssertLessThan(manages.start.x, manages.end.x)
+        XCTAssertGreaterThan(runsOn.start.x, runsOn.end.x)
+        XCTAssertGreaterThanOrEqual(abs(manages.label.y - runsOn.label.y), 24)
+    }
+
     func testSharedTechnologiesAndArrowsInBothDirections() throws {
         let project = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: project, withIntermediateDirectories: true)

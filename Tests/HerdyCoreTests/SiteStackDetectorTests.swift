@@ -169,4 +169,45 @@ final class SiteStackDetectorTests: XCTestCase {
         XCTAssertFalse(updated.contains { $0.source.name == "Inertia.js" })
         XCTAssertEqual(updated.first { $0.source.name == "Next.js" }?.files, ["admin/package.json"])
     }
+
+    func testDetectsViteRuntimesBunPackageManagementAndDockerImages() throws {
+        try write("web/package.json", #"{"engines":{"node":">=22","bun":"*"},"devDependencies":{"vite":"*"},"scripts":{"dev":"vite --host","build":"bun run --bun vite build"}}"#)
+        try write("web/bun.lock", "")
+        try write("web/composer.json", #"{"require-dev":{"phpunit/phpunit":"*"}}"#)
+        try write("Dockerfile", """
+        FROM --platform=$BUILDPLATFORM docker.io/library/node:22 AS build
+        from oven/bun:1 as assets
+        FROM php:8.4-fpm
+        FROM build AS reused
+        """)
+        let relations = SiteStackDetector.scan(path: root.path).relations
+        func files(_ source: String, _ target: String, _ kind: SiteStackRelation.Kind) -> [String]? {
+            relations.first { $0.source.name == source && $0.target.name == target && $0.kind == kind }?.files
+        }
+        XCTAssertEqual(files("Vite", "Node.js", .runsOn), ["web/package.json"])
+        XCTAssertEqual(files("Vite", "Bun", .runsOn), ["web/package.json"])
+        XCTAssertEqual(files("Bun", "Vite", .managesPackage), ["web/bun.lock", "web/package.json"])
+        XCTAssertEqual(files("PHPUnit", "PHP", .runsOn), ["web/composer.json"])
+        for target in ["Node.js", "Bun", "PHP"] {
+            XCTAssertEqual(files("Docker", target, .usesImage), ["Dockerfile"])
+        }
+    }
+
+    func testToolsAloneDoNotImplyViteRuntimeOrContainerImages() throws {
+        try write("web/package.json", #"{"engines":{"node":">=22","bun":"*"},"packageManager":"npm@10.0.0","devDependencies":{"vite":"*"},"scripts":{"dev":"bun run vite","help":"echo vite"}}"#)
+        try write("web/bun.lock", "")
+        try write("worker/package.json", #"{"packageManager":"bun@1.2.0","devDependencies":{"vite":"*"}}"#)
+        try write("Dockerfile", """
+        # FROM oven/bun:1
+        FROM alpine AS php
+        FROM php AS reused
+        FROM node:5000/custom
+        RUN <<EOF
+        FROM node:22
+        EOF
+        """)
+        let relations = SiteStackDetector.scan(path: root.path).relations
+        XCTAssertEqual(relations.map(\.kind), [.managesPackage])
+        XCTAssertEqual(relations.first?.files, ["worker/package.json"])
+    }
 }

@@ -194,6 +194,7 @@ struct TechnologyRelationsLayout {
         let incident = Dictionary(grouping: relations.flatMap { relation in
             [(relation.source.id, relation.target.id, relation.id), (relation.target.id, relation.source.id, relation.id)]
         }) { $0.0 }
+        let parallelLinks = Dictionary(grouping: relations) { [$0.source.id, $0.target.id].sorted() }
 
         func port(of node: SiteTechnology.ID, toward other: SiteTechnology.ID, for relation: SiteStackRelation.ID) -> CGPoint {
             let frame = frames[node, default: .zero]
@@ -212,6 +213,9 @@ struct TechnologyRelationsLayout {
 
         var outsideLanes: [Int: Int] = [:]
         let links = relations.map { relation in
+            let pair = [relation.source.id, relation.target.id].sorted()
+            let parallel = parallelLinks[pair, default: []].sorted { $0.id < $1.id }
+            let lane = CGFloat(parallel.firstIndex { $0.id == relation.id } ?? 0) - CGFloat(parallel.count - 1) / 2
             let sourceColumn = columns[relation.source.id, default: 0]
             let targetColumn = columns[relation.target.id, default: 0]
             let sourceFrame = frames[relation.source.id, default: .zero]
@@ -221,8 +225,9 @@ struct TechnologyRelationsLayout {
             var start = port(of: relation.source.id, toward: relation.target.id, for: relation.id)
             var end = port(of: relation.target.id, toward: relation.source.id, for: relation.id)
             if isVertical {
-                start = CGPoint(x: sourceFrame.midX, y: verticalDistance > 0 ? sourceFrame.maxY + 1 : sourceFrame.minY - 1)
-                end = CGPoint(x: targetFrame.midX, y: verticalDistance > 0 ? targetFrame.minY - 1 : targetFrame.maxY + 1)
+                let x = sourceFrame.midX + lane * 88
+                start = CGPoint(x: x, y: verticalDistance > 0 ? sourceFrame.maxY + 1 : sourceFrame.minY - 1)
+                end = CGPoint(x: x, y: verticalDistance > 0 ? targetFrame.minY - 1 : targetFrame.maxY + 1)
             }
             let label: CGPoint
             var path = Path()
@@ -240,9 +245,19 @@ struct TechnologyRelationsLayout {
                 label = CGPoint(x: rail, y: (start.y + end.y) / 2)
             } else {
                 let middle = (start.x + end.x) / 2
-                path.addCurve(to: end, control1: CGPoint(x: middle, y: start.y),
-                              control2: CGPoint(x: middle, y: end.y))
-                label = CGPoint(x: middle, y: (start.y + end.y) / 2)
+                let offset = lane * 20
+                label = CGPoint(x: middle, y: (start.y + end.y) / 2 + offset)
+                if offset == 0 {
+                    path.addCurve(to: end, control1: CGPoint(x: middle, y: start.y),
+                                  control2: CGPoint(x: middle, y: end.y))
+                } else {
+                    // Separate reciprocal labels while keeping the arrow tangent horizontal.
+                    let quarter = (middle - start.x) / 2
+                    path.addCurve(to: label, control1: CGPoint(x: start.x + quarter, y: start.y),
+                                  control2: CGPoint(x: label.x - quarter, y: label.y))
+                    path.addCurve(to: end, control1: CGPoint(x: label.x + quarter, y: label.y),
+                                  control2: CGPoint(x: end.x - quarter, y: end.y))
+                }
             }
             let arrow = Path { triangle in
                 triangle.move(to: end)

@@ -42,7 +42,7 @@ struct SiteStackView: View {
                         if section == .info {
                             technologyInfo
                         } else if let scan {
-                            relations(scan.relations)
+                            relations(scan)
                         }
                         if scan?.isPartial == true {
                             Label("Partial scan: some files were unreadable or exceeded scan limits.", systemImage: "info.circle")
@@ -108,12 +108,26 @@ struct SiteStackView: View {
     }
 
     @ViewBuilder
-    private func relations(_ relations: [SiteStackRelation]) -> some View {
-        if relations.isEmpty {
+    private func relations(_ scan: SiteStackScan) -> some View {
+        if scan.relations.isEmpty {
             Text("No supported relationships identified in the project files.")
                 .foregroundStyle(.secondary)
         } else {
-            TechnologyRelationsDiagram(relations: relations)
+            TechnologyRelationsDiagram(relations: scan.relations)
+        }
+        let connected = Set(scan.relations.flatMap { [$0.source.id, $0.target.id] })
+        let unlinked = scan.technologies.filter { !connected.contains($0.id) }
+        if !unlinked.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Detected without a relationship")
+                    .font(.subheadline.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                LazyVGrid(columns: columns, spacing: 8) {
+                    ForEach(unlinked) { technology in
+                        TechnologyCard(technology: technology)
+                    }
+                }
+            }
         }
     }
 }
