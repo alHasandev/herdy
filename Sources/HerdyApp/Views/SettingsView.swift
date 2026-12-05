@@ -18,9 +18,9 @@ struct SettingsView: View {
                 Text("Settings")
                     .font(.title2.bold())
 
+                SourceUpdateView(updater: viewModel.sourceUpdater)
                 AssistantSettingsView(assistant: viewModel.assistant)
                 DecisionModelSettingsView(assistant: viewModel.assistant)
-                SourceUpdateView(updater: viewModel.sourceUpdater)
 
                 // Parked Directories
                 GroupBox("Parked Directories") {
