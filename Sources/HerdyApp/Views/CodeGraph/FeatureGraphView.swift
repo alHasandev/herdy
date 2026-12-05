@@ -18,19 +18,32 @@ struct ProjectExplorerWindowView: View {
     }
 
     var body: some View {
-        TabView(selection: $tab) {
-            ScrollView {
-                SiteStackView(path: site.path)
-                    .padding(20)
+        VStack(spacing: 0) {
+            Label {
+                Text(verbatim: site.name)
+                    .lineLimit(1)
+            } icon: {
+                Image(systemName: "folder")
             }
-            .tabItem { Label("Technology Stack", systemImage: "square.stack.3d.up") }
-            .tag(Tab.stack)
-            CodeGraphWindowView(site: site, index: index)
-                .tabItem { Label("Code Graph", systemImage: "point.3.connected.trianglepath.dotted") }
-                .tag(Tab.code)
-            FeatureGraphView(model: featureGraph) { tab = .code }
-                .tabItem { Label("Feature Graph", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
-                .tag(Tab.feature)
+            .font(.headline)
+            .accessibilityAddTraits(.isHeader)
+            .help(site.name)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+
+            Divider()
+
+            TabView(selection: $tab) {
+                SiteStackView(path: site.path)
+                    .tabItem { Label("Technology Stack", systemImage: "square.stack.3d.up") }
+                    .tag(Tab.stack)
+                CodeGraphWindowView(site: site, index: index)
+                    .tabItem { Label("Code Graph", systemImage: "point.3.connected.trianglepath.dotted") }
+                    .tag(Tab.code)
+                FeatureGraphView(model: featureGraph) { tab = .code }
+                    .tabItem { Label("Feature Graph", systemImage: "point.topleft.down.to.point.bottomright.curvepath") }
+                    .tag(Tab.feature)
+            }
         }
         .onDisappear { featureGraph.cancel() }
     }

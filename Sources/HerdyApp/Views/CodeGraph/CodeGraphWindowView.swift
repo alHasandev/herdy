@@ -4,8 +4,6 @@ import SwiftUI
 
 @MainActor
 struct CodeGraphWindowView: View {
-    let site: DetectedSite
-
     @StateObject private var model: CodeGraphWindowModel
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.controlActiveState) private var windowState
@@ -14,7 +12,6 @@ struct CodeGraphWindowView: View {
     private let exportFormats: [DiagramExportFormat] = [.png, .jpg, .webp, .markdown]
 
     init(site: DetectedSite, index: CodeGraphIndex) {
-        self.site = site
         _model = StateObject(wrappedValue: CodeGraphWindowModel(index: index, sitePath: site.path))
     }
 
@@ -98,18 +95,14 @@ struct CodeGraphWindowView: View {
 
     private var toolbar: some View {
         HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(site.name)
-                    .font(.headline)
-                if let root = model.root {
-                    Text(root.path)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .help(root.path)
-                        .accessibilityLabel("Git worktree \(root.path)")
-                }
+            if let root = model.root {
+                Text(root.path)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(root.path)
+                    .accessibilityLabel("Git worktree \(root.path)")
             }
             Spacer()
             if let status = model.status, status.isAvailable {
@@ -196,7 +189,7 @@ struct CodeGraphWindowView: View {
                             model.focus(symbol)
                         } label: {
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(symbol.name).lineLimit(1)
+                                Text(verbatim: symbol.displayName).lineLimit(1)
                                 Text(symbol.path)
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -207,7 +200,7 @@ struct CodeGraphWindowView: View {
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .accessibilityLabel("\(symbol.name), \(symbol.kind), \(symbol.path)")
+                        .accessibilityLabel("\(symbol.displayName), \(symbol.kind), \(symbol.path)")
                         .accessibilityAddTraits(model.graph?.focus.id == symbol.id ? .isSelected : [])
                         .help(symbol.path)
                     }
@@ -241,7 +234,7 @@ struct CodeGraphWindowView: View {
                 .help("Forward")
                 .accessibilityLabel("Forward")
                 if let graph = model.graph {
-                    Text(graph.focus.name)
+                    Text(verbatim: graph.focus.displayName)
                         .font(.headline)
                         .lineLimit(1)
                 }
@@ -326,7 +319,7 @@ struct CodeGraphWindowView: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("Symbol Details").font(.headline)
             if let symbol = model.selected, let root = model.root {
-                Text(symbol.name)
+                Text(verbatim: symbol.displayName)
                     .font(.title3.weight(.medium))
                     .textSelection(.enabled)
                 Text(symbol.kind)
@@ -515,6 +508,21 @@ private final class CodeGraphWindowModel: ObservableObject {
 
     private func reloadQueries() {
         searchRevision += 1
+        if history.contains(where: \.hasIndexLocalID) || graph?.focus.hasIndexLocalID == true {
+            // Internal node IDs can change when GitNexus rebuilds the index.
+            graphTask?.cancel()
+            history = []
+            historyPosition = -1
+            isLoadingGraph = false
+            if let focus = graph?.focus, !focus.hasIndexLocalID {
+                loadGraph(focus, historyTarget: nil)
+            } else {
+                graph = nil
+                selected = nil
+                graphError = nil
+            }
+            return
+        }
         if let graph {
             loadGraph(graph.focus, historyTarget: historyPosition, preserveSelection: true)
         }

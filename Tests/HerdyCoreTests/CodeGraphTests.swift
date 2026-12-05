@@ -3,6 +3,17 @@ import XCTest
 @testable import HerdyCore
 
 final class CodeGraphTests: XCTestCase {
+    func testSvelteKitHandlersDisplayTheirRoute() {
+        func displayName(_ name: String, _ path: String) -> String {
+            CodeGraphSymbol(id: "function", name: name, path: path, kind: "Function", line: nil).displayName
+        }
+
+        XCTAssertEqual(displayName("GET", "apps/web/src/routes/(private)/employees/[id]/+server.ts"), "GET /employees/[id]")
+        XCTAssertEqual(displayName("POST", "src/routes/+server.js"), "POST /")
+        XCTAssertEqual(displayName("GET", "src/routes/employees/client.ts"), "GET")
+        XCTAssertEqual(displayName("load", "src/routes/employees/+server.ts"), "load")
+    }
+
     func testExportsMermaidWithTableReferencesAndRecursiveCalls() {
         let focus = CodeGraphSymbol(id: "focus", name: "save\"", path: "src/a.php", kind: "Method", line: 42)
         let neighbor = CodeGraphSymbol(id: "neighbor", name: "save", path: "src/b.php", kind: "Method", line: nil)
@@ -225,6 +236,8 @@ final class CodeGraphTests: XCTestCase {
         export function approve() { return 3; }
         """, to: nested.appendingPathComponent("planning.ts"))
         try write("export function show() { return 1; }", to: nested.appendingPathComponent("a | \"b\".ts"))
+        try write("export const GET = () => 'employees';", to: nested.appendingPathComponent("src/routes/employees/+server.ts"))
+        try write("export const GET = () => 'reports';", to: nested.appendingPathComponent("src/routes/reports/+server.ts"))
 
         let declarations = (0..<55).map { "function overflowPart\($0)() { return \($0); }" }
         let calls = (0..<22).map { "overflowPart\($0)();" }
@@ -253,6 +266,14 @@ final class CodeGraphTests: XCTestCase {
         XCTAssertEqual(initialFocus.name, "overflowRoot")
         let initialGraph = try await index.calls(for: initialFocus.id, in: root)
         XCTAssertFalse(initialGraph.callees.symbols.isEmpty)
+
+        let handlers = try await index.search("GET", in: root).symbols.filter { $0.name == "GET" }
+        XCTAssertEqual(handlers.map(\.displayName), ["GET /employees", "GET /reports"])
+        XCTAssertEqual(Set(handlers.map(\.id)).count, 2)
+        for handler in handlers {
+            let graph = try await index.calls(for: handler.id, in: root)
+            XCTAssertEqual(graph.focus, handler)
+        }
 
         let php = try await index.search("SHOW", in: root)
         XCTAssertEqual(php.symbols.map(\.name), ["show", "show"])

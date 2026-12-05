@@ -40,7 +40,7 @@ final class FeatureGraphTests: XCTestCase {
 
         let scope = try CodeGraphQuery.featureScope(site: site, root: root)
         let query = try CodeGraphQuery.search("checkout flow", limit: 20, scope: scope)
-        XCTAssertTrue(query.contains(#"n.filePath STARTS WITH "apps/web/""#))
+        XCTAssertTrue(query.contains(#"sourcePath STARTS WITH "apps/web/""#))
         XCTAssertLessThan(try XCTUnwrap(query.range(of: scope)).lowerBound,
                           try XCTUnwrap(query.range(of: "LIMIT 20")).lowerBound)
         XCTAssertNil(FeatureGraphEvidence(symbol: symbol("apps/shared.ts"), site: site, worktree: root))

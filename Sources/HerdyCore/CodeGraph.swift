@@ -6,6 +6,19 @@ public struct CodeGraphSymbol: Codable, Equatable, Identifiable, Sendable {
     public let path: String
     public let kind: String
     public let line: Int?
+
+    public var displayName: String {
+        guard ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "fallback"].contains(name),
+              let routes = path.range(of: "src/routes/", options: .backwards),
+              routes.lowerBound == path.startIndex || path[path.index(before: routes.lowerBound)] == "/",
+              let filename = path.split(separator: "/").last,
+              filename == "+server.ts" || filename == "+server.js" else { return name }
+        let route = path[routes.upperBound...].split(separator: "/").dropLast()
+            .filter { !($0.hasPrefix("(") && $0.hasSuffix(")")) }
+        return "\(name) /\(route.joined(separator: "/"))"
+    }
+
+    public var hasIndexLocalID: Bool { id.hasPrefix(CodeGraphQuery.indexLocalIDPrefix) }
 }
 
 public struct CodeGraphResults: Equatable, Sendable {
@@ -148,8 +161,9 @@ public actor CodeGraphIndex {
             OPTIONAL MATCH (n)-[r:CodeRelation]->(callee)
             WHERE r.type = "CALLS" AND \(CodeGraphQuery.callable("callee"))
             WITH n, count(callee) AS outgoing
+            \(CodeGraphQuery.sourcePath(preserving: ", outgoing"))
             \(CodeGraphQuery.projection())
-            ORDER BY CASE WHEN outgoing > 0 THEN 0 ELSE 1 END, n.name, n.filePath, n.id
+            ORDER BY CASE WHEN outgoing > 0 THEN 0 ELSE 1 END, lower(n.name), sourcePath, symbol.id
             LIMIT \(limit + 1)
             """, in: root)
         return CodeGraphResults(rows, limit: limit)
@@ -174,26 +188,30 @@ public actor CodeGraphIndex {
             let values = try ids.prefix(16).map(CodeGraphQuery.literal).joined(separator: ", ")
             statement = """
                 MATCH (focus)-[r:CodeRelation]-(n)
-                WHERE focus.id IN [\(values)] AND r.type = "CALLS" AND \(CodeGraphQuery.callable())\(scope)
+                WHERE \(CodeGraphQuery.symbolID("focus")) IN [\(values)] AND r.type = "CALLS" AND \(CodeGraphQuery.callable())
                 WITH DISTINCT n
+                \(CodeGraphQuery.sourcePath())
+                WITH n, sourcePath WHERE true\(scope)
                 \(CodeGraphQuery.projection())
-                ORDER BY n.filePath, n.startLine, n.id LIMIT \(limit + 1)
+                ORDER BY sourcePath, n.startLine, symbol.id LIMIT \(limit + 1)
                 """
         } else if !term.isEmpty {
             statement = try CodeGraphQuery.search(term, limit: limit + 1, scope: scope)
         } else {
             statement = """
                 MATCH (n)
-                WHERE \(CodeGraphQuery.callable())\(scope)
+                WHERE \(CodeGraphQuery.callable())
+                \(CodeGraphQuery.sourcePath())
+                WITH n, sourcePath WHERE true\(scope)
                 OPTIONAL MATCH (n)-[r:CodeRelation]->(callee)
                 WHERE r.type = "CALLS" AND \(CodeGraphQuery.callable("callee"))
-                WITH n, count(callee) AS outgoing
+                WITH n, sourcePath, count(callee) AS outgoing
                 \(CodeGraphQuery.projection())
                 ORDER BY CASE
-                    WHEN lower(n.filePath) CONTAINS "route" OR lower(n.filePath) CONTAINS "controller" THEN 0
+                    WHEN lower(sourcePath) CONTAINS "route" OR lower(sourcePath) CONTAINS "controller" THEN 0
                     WHEN lower(n.name) IN ["main", "init", "start", "run", "body"] THEN 1
                     WHEN outgoing > 0 THEN 2 ELSE 3 END,
-                    n.filePath, n.startLine, n.id LIMIT \(limit + 1)
+                    sourcePath, n.startLine, symbol.id LIMIT \(limit + 1)
                 """
         }
         return CodeGraphResults(try await query(statement, in: root), limit: limit)
@@ -203,7 +221,8 @@ public actor CodeGraphIndex {
         let value = try CodeGraphQuery.literal(id)
         let limit = 20
         async let focus = indexedQuery("""
-            MATCH (n) WHERE n.id = \(value) AND \(CodeGraphQuery.callable())
+            MATCH (n) WHERE \(CodeGraphQuery.symbolID("n")) = \(value) AND \(CodeGraphQuery.callable())
+            \(CodeGraphQuery.sourcePath())
             \(CodeGraphQuery.projection(includeContent: true)) LIMIT 1
             """, in: root)
         async let callers = neighbors(pattern: "(n)-[r:CodeRelation]->(focus)", focus: value, limit: limit, in: root)
@@ -239,10 +258,11 @@ public actor CodeGraphIndex {
     ) async throws -> [CodeGraphQuery.IndexedSymbol] {
         try await indexedQuery("""
             MATCH \(pattern)
-            WHERE focus.id = \(focus) AND r.type = "CALLS" AND \(CodeGraphQuery.callable())
+            WHERE \(CodeGraphQuery.symbolID("focus")) = \(focus) AND r.type = "CALLS" AND \(CodeGraphQuery.callable())
             WITH DISTINCT n
+            \(CodeGraphQuery.sourcePath())
             \(CodeGraphQuery.projection(includeContent: includeContent))
-            ORDER BY n.name, n.filePath, n.id LIMIT \(limit + 1)
+            ORDER BY n.name, sourcePath, symbol.id LIMIT \(limit + 1)
             """, in: root)
     }
 
@@ -333,6 +353,21 @@ public actor CodeGraphIndex {
 }
 
 enum CodeGraphQuery {
+    static let indexLocalIDPrefix = "lbug:"
+
+    static func symbolID(_ node: String) -> String {
+        // Some GitNexus indexes omit the external ID even though the graph edges still resolve.
+        #"coalesce(nullif(\#(node).id, ""), "\#(indexLocalIDPrefix)" + CAST(id(\#(node)) AS STRING))"#
+    }
+
+    static func sourcePath(preserving columns: String = "") -> String {
+        """
+        OPTIONAL MATCH (source:File)-[definition:CodeRelation]->(n)
+        WHERE definition.type = "DEFINES" AND (n.filePath = "" OR n.filePath IS NULL)
+        WITH n\(columns), coalesce(nullif(n.filePath, ""), min(source.filePath), "") AS sourcePath
+        """
+    }
+
     struct IndexedSymbol {
         let symbol: CodeGraphSymbol
         let content: String?
@@ -341,7 +376,7 @@ enum CodeGraphQuery {
 
     static func projection(includeContent: Bool = false) -> String {
         let content = includeContent ? ", content: n.content, endLine: n.endLine" : ""
-        return "RETURN {id: n.id, name: n.name, path: n.filePath, kind: labels(n), line: n.startLine\(content)} AS symbol"
+        return "RETURN {id: \(symbolID("n")), name: n.name, path: sourcePath, kind: labels(n), line: n.startLine\(content)} AS symbol"
     }
 
     private static let ignoredSearchWords: Set<String> = [
@@ -377,7 +412,7 @@ enum CodeGraphQuery {
         guard siteComponents.starts(with: rootComponents) else { throw CodeGraphError.projectUnavailable }
         let relative = siteComponents.dropFirst(rootComponents.count).joined(separator: "/")
         guard !relative.isEmpty else { return "" }
-        return " AND n.filePath STARTS WITH \(try literal(relative + "/"))"
+        return " AND sourcePath STARTS WITH \(try literal(relative + "/"))"
     }
 
     static func search(_ term: String, limit: Int, scope: String = "") throws -> String {
@@ -385,7 +420,7 @@ enum CodeGraphQuery {
         let value = try literal(term)
         let directRank = """
             CASE WHEN lower(n.name) = \(value) THEN 0
-                 WHEN lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value) THEN 1
+                 WHEN lower(n.name) CONTAINS \(value) OR lower(sourcePath) CONTAINS \(value) THEN 1
                  ELSE 2 END
             """
 
@@ -398,9 +433,12 @@ enum CodeGraphQuery {
         guard !isPath, isFeatureQuery, !keywords.isEmpty else {
             return """
                 MATCH (n)
-                WHERE \(callable())\(scope) AND (lower(n.name) CONTAINS \(value) OR lower(n.filePath) CONTAINS \(value))
+                WHERE \(callable())
+                \(sourcePath())
+                WITH n, sourcePath
+                WHERE (lower(n.name) CONTAINS \(value) OR lower(sourcePath) CONTAINS \(value))\(scope)
                 \(projection())
-                ORDER BY CASE WHEN lower(n.name) = \(value) THEN 0 ELSE 1 END, n.name, n.filePath, n.id
+                ORDER BY CASE WHEN lower(n.name) = \(value) THEN 0 ELSE 1 END, n.name, sourcePath, symbol.id
                 LIMIT \(limit)
                 """
         }
@@ -421,7 +459,7 @@ enum CodeGraphQuery {
             }
             return """
                 CASE WHEN \(matches("symbolName", caseSensitive: "n.name")) THEN \(scorePerMatch + 3)
-                     WHEN \(matches("filePath", caseSensitive: "n.filePath")) THEN \(scorePerMatch + 2)
+                     WHEN \(matches("filePath", caseSensitive: "sourcePath")) THEN \(scorePerMatch + 2)
                      WHEN \(matches("description", caseSensitive: "n.description"))
                           OR \(matches("content", caseSensitive: "n.content")) THEN \(scorePerMatch + 1)
                      ELSE 0 END
@@ -429,14 +467,16 @@ enum CodeGraphQuery {
         }
         let minimumScore = scorePerMatch * min(keywords.count, 2)
         return """
-            MATCH (n) WHERE \(callable())\(scope)
-            WITH n, \(directRank) AS directRank,
-                 lower(n.name) AS symbolName, lower(n.filePath) AS filePath,
+            MATCH (n) WHERE \(callable())
+            \(sourcePath())
+            WITH n, sourcePath WHERE true\(scope)
+            WITH n, sourcePath, \(directRank) AS directRank,
+                 lower(n.name) AS symbolName, lower(sourcePath) AS filePath,
                  lower(n.description) AS description, lower(n.content) AS content
-            WITH n, directRank, CASE WHEN directRank < 2 THEN 0 ELSE \(scores.joined(separator: " + ")) END AS featureScore
+            WITH n, sourcePath, directRank, CASE WHEN directRank < 2 THEN 0 ELSE \(scores.joined(separator: " + ")) END AS featureScore
             WHERE directRank < 2 OR featureScore >= \(minimumScore)
             \(projection())
-            ORDER BY directRank, featureScore DESC, n.name, n.filePath, n.id
+            ORDER BY directRank, featureScore DESC, n.name, sourcePath, symbol.id
             LIMIT \(limit)
             """
     }

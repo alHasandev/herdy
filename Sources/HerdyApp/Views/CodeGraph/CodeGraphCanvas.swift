@@ -84,7 +84,7 @@ struct CodeGraphCanvas: View {
         let titleHeight: CGFloat = 32
         let size = CGSize(width: layout.size.width + margin * 2, height: layout.size.height + titleHeight + margin * 2)
         let content = VStack(alignment: .leading, spacing: 0) {
-            Text(graph.focus.name)
+            Text(verbatim: graph.focus.displayName)
                 .font(.headline)
                 .lineLimit(1)
                 .frame(width: layout.size.width, height: titleHeight, alignment: .topLeading)
@@ -146,7 +146,7 @@ struct CodeGraphCanvas: View {
             selection = symbol
         } label: {
             VStack(alignment: .leading, spacing: 3) {
-                Text(symbol.name)
+                Text(verbatim: symbol.displayName)
                     .font(.callout.weight(card.role == .focus ? .bold : .semibold))
                     .lineLimit(1)
                 Text(symbol.path)
@@ -174,10 +174,10 @@ struct CodeGraphCanvas: View {
         .contextMenu {
             Button("Focus Symbol") { focus(symbol) }
         }
-        .accessibilityLabel("\(card.role.rawValue), \(symbol.name), \(symbol.path)")
+        .accessibilityLabel("\(card.role.rawValue), \(symbol.displayName), \(symbol.path)")
         .accessibilityAddTraits(isSelected ? .isSelected : [])
         .accessibilityAction(named: "Focus Symbol") { focus(symbol) }
-        .help("\(symbol.name) · \(symbol.path)")
+        .help("\(symbol.displayName) · \(symbol.path)")
     }
 
     private func controls(base: DiagramViewport, current: DiagramViewport, fitted: DiagramViewport, size: CGSize) -> some View {

@@ -144,4 +144,29 @@ final class SiteStackDetectorTests: XCTestCase {
         XCTAssertTrue(updated.technologies.contains { $0.name == "Vue" })
         XCTAssertFalse(updated.technologies.contains { $0.name == "React" })
     }
+
+    func testRelationsUseDeclarationsInTheSameSubproject() throws {
+        try write("web/package.json", #"{"dependencies":{"next":"*","react":"*","vue":"*","@inertiajs/react":"*"}}"#)
+        try write("admin/package.json", #"{"dependencies":{"next":"*","react":"*"}}"#)
+        try write("worker/package.json", #"{"dependencies":{"nuxt":"*"}}"#)
+        try write("legacy/composer.json", #"{"require":{"laravel/framework":"*"}}"#)
+        try write("legacy/package.json", #"{"devDependencies":{"laravel-vite-plugin":"*","vite":"*"}}"#)
+        try write("api/requirements.txt", "fastapi>=1")
+        try write("infra/compose.yml", "services:\n  db:\n    image: postgres:17")
+
+        let relations = SiteStackDetector.scan(path: root.path).relations
+        let links = relations.map { "\($0.source.name) → \($0.target.name)" }
+        XCTAssertEqual(links, [
+            "Docker Compose → PostgreSQL", "FastAPI → Python", "Inertia.js → React",
+            "Laravel → PHP", "Laravel → Vite", "Next.js → React"
+        ])
+        let next = try XCTUnwrap(relations.last)
+        XCTAssertEqual(next.kind, .builtOn)
+        XCTAssertEqual(next.files, ["admin/package.json", "web/package.json"])
+
+        try write("web/package.json", #"{"dependencies":{"next":"*","vue":"*"}}"#)
+        let updated = SiteStackDetector.scan(path: root.path).relations
+        XCTAssertFalse(updated.contains { $0.source.name == "Inertia.js" })
+        XCTAssertEqual(updated.first { $0.source.name == "Next.js" }?.files, ["admin/package.json"])
+    }
 }

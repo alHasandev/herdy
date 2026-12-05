@@ -18,7 +18,23 @@ public struct SiteTechnology: Identifiable, Equatable, Sendable {
 
 public struct SiteStackScan: Equatable, Sendable {
     public let technologies: [SiteTechnology]
+    public let relations: [SiteStackRelation]
     public let isPartial: Bool
+}
+
+public struct SiteStackRelation: Identifiable, Equatable, Sendable {
+    public enum Kind: String, Sendable {
+        case builtOn = "Built on"
+        case runsOn = "Runs on"
+        case integratesWith = "Integrates with"
+        case definesService = "Defines service"
+    }
+
+    public var id: String { "\(source.id) → \(target.id): \(kind.rawValue)" }
+    public let source: SiteTechnology
+    public let target: SiteTechnology
+    public let kind: Kind
+    public let files: [String]
 }
 
 /// Reads project files only. Findings describe declared/configured technologies, not running services.
@@ -29,6 +45,39 @@ public enum SiteStackDetector {
         let category: Category
         let packages: [String]
     }
+
+    private struct Relation: Hashable {
+        let source: String
+        let target: String
+        let kind: SiteStackRelation.Kind
+    }
+
+    // The package supplies the integration or is built on the target technology.
+    private static let javascriptLinks: [(package: String, source: String, target: String, kind: SiteStackRelation.Kind)] = [
+        ("next", "Next.js", "React", .builtOn),
+        ("nuxt", "Nuxt", "Vue", .builtOn),
+        ("@sveltejs/kit", "SvelteKit", "Svelte", .builtOn),
+        ("@mui/material", "Material UI", "React", .builtOn),
+        ("daisyui", "DaisyUI", "Tailwind CSS", .builtOn),
+        ("vitest", "Vitest", "Vite", .builtOn),
+        ("@inertiajs/react", "Inertia.js", "React", .integratesWith),
+        ("@inertiajs/vue3", "Inertia.js", "Vue", .integratesWith),
+        ("@inertiajs/svelte", "Inertia.js", "Svelte", .integratesWith),
+        ("laravel-vite-plugin", "Laravel", "Vite", .integratesWith),
+        ("@vitejs/plugin-react", "Vite", "React", .integratesWith),
+        ("@vitejs/plugin-react-swc", "Vite", "React", .integratesWith),
+        ("@vitejs/plugin-vue", "Vite", "Vue", .integratesWith),
+        ("@sveltejs/vite-plugin-svelte", "Vite", "Svelte", .integratesWith),
+        ("@tailwindcss/vite", "Tailwind CSS", "Vite", .integratesWith)
+    ]
+
+    private static let composerLinks: [(package: String, source: String, target: String, kind: SiteStackRelation.Kind)] = [
+        ("livewire/livewire", "Livewire", "Laravel", .builtOn),
+        ("filament/filament", "Filament", "Livewire", .builtOn),
+        ("laravel/reverb", "Laravel Reverb", "Laravel", .integratesWith),
+        ("inertiajs/inertia-laravel", "Inertia.js", "Laravel", .integratesWith),
+        ("pestphp/pest", "Pest", "PHPUnit", .builtOn)
+    ]
 
     private static let javascript: [Rule] = [
         Rule(name: "React", category: .framework, packages: ["react"]),
@@ -98,12 +147,21 @@ public enum SiteStackDetector {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey]
         var partial = false
         var findings: [String: (name: String, category: Category, evidence: Set<String>)] = [:]
+        var technologiesByDirectory: [String: Set<String>] = [:]
+        var relationFiles: [Relation: Set<String>] = [:]
         var languageSamples: [String: String] = [:]
         var frameworkSamples: [String: String] = [:]
-        func add(_ name: String, _ category: Category, _ evidence: String) {
+        func directory(of file: String) -> String { (file as NSString).deletingLastPathComponent }
+        func add(_ name: String, _ category: Category, _ file: String, declaration: String? = nil) {
             let key = "\(category.rawValue):\(name)"
             if findings[key] == nil { findings[key] = (name, category, []) }
+            let evidence = declaration.map { "\(file) · \($0)" } ?? file
             findings[key]?.evidence.insert(evidence)
+            technologiesByDirectory[directory(of: file), default: []].insert(name)
+        }
+        func link(_ source: String, _ target: String, _ kind: SiteStackRelation.Kind, file: String) {
+            let relation = Relation(source: source, target: target, kind: kind)
+            relationFiles[relation, default: []].insert(file)
         }
         func read(_ file: URL, size: Int?) -> String? {
             guard let size, size <= 524_288 else { partial = true; return nil }
@@ -113,7 +171,7 @@ public enum SiteStackDetector {
         guard let files = FileManager.default.enumerator(
             at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles],
             errorHandler: { _, _ in partial = true; return true }
-        ) else { return SiteStackScan(technologies: [], isPartial: true) }
+        ) else { return SiteStackScan(technologies: [], relations: [], isPartial: true) }
         var visited = 0
         for case let file as URL in files {
             visited += 1
@@ -144,28 +202,37 @@ public enum SiteStackDetector {
                     partial = true
                     continue
                 }
-                let sections = name == "package.json" ? ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] : ["require", "require-dev"]
+                let isJavaScript = name == "package.json"
+                let sections = isJavaScript ? ["dependencies", "devDependencies", "peerDependencies", "optionalDependencies"] : ["require", "require-dev"]
+                var declaredPackages = Set<String>()
                 for section in sections {
                     guard let dependencies = json[section] as? [String: Any] else { continue }
-                    for rule in name == "package.json" ? javascript : composer {
+                    declaredPackages.formUnion(dependencies.compactMap { $0.value is String ? $0.key : nil })
+                    for rule in isJavaScript ? javascript : composer {
                         for package in rule.packages {
                             if let version = dependencies[package] as? String {
-                                add(rule.name, rule.category, "\(relative) · \(section): \(package) \(version)")
+                                add(rule.name, rule.category, relative, declaration: "\(section): \(package) \(version)")
+                                if !isJavaScript && rule.category == .framework {
+                                    link(rule.name, "PHP", .runsOn, file: relative)
+                                }
                             }
                         }
                     }
                 }
-                if name == "composer.json" { add("PHP", .language, relative) }
+                if !isJavaScript { add("PHP", .language, relative) }
+                for rule in isJavaScript ? javascriptLinks : composerLinks where declaredPackages.contains(rule.package) {
+                    link(rule.source, rule.target, rule.kind, file: relative)
+                }
                 if let engines = json["engines"] as? [String: String] {
                     for (key, technology) in [("node", "Node.js"), ("bun", "Bun")] {
-                        if let version = engines[key] { add(technology, .tooling, "\(relative) · engines.\(key): \(version)") }
+                        if let version = engines[key] { add(technology, .tooling, relative, declaration: "engines.\(key): \(version)") }
                     }
                 }
                 if let manager = json["packageManager"] as? String,
                    let tool = manager.split(separator: "@").first,
                    ["npm", "pnpm", "yarn", "bun"].contains(String(tool)) {
                     let names = ["npm": "npm", "pnpm": "pnpm", "yarn": "Yarn", "bun": "Bun"]
-                    add(names[String(tool)]!, .tooling, "\(relative) · packageManager: \(manager)")
+                    add(names[String(tool)]!, .tooling, relative, declaration: "packageManager: \(manager)")
                 }
             }
 
@@ -198,31 +265,37 @@ public enum SiteStackDetector {
 
             // Match dependency declarations, not arbitrary substring mentions in docs or scripts.
             let textRules: [(String, String, Category)]
+            let manifestLanguage: String?
             if name == "requirements.txt" || name == "pyproject.toml" {
+                manifestLanguage = "Python"
                 textRules = [("django", "Django", .framework), ("fastapi", "FastAPI", .framework),
                              ("flask", "Flask", .framework), ("sqlalchemy", "SQLAlchemy", .data),
                              ("redis", "Redis client", .data), ("psycopg", "PostgreSQL client", .data),
                              ("psycopg2", "PostgreSQL client", .data), ("pymongo", "MongoDB client", .data),
                              ("pytest", "pytest", .tooling)]
             } else if name == "Cargo.toml" {
+                manifestLanguage = "Rust"
                 textRules = [("axum", "Axum", .framework), ("actix-web", "Actix Web", .framework),
                              ("rocket", "Rocket", .framework), ("leptos", "Leptos", .framework),
                              ("diesel", "Diesel", .data), ("sqlx", "SQLx", .data), ("tokio", "Tokio", .tooling)]
             } else if name == "Gemfile" {
+                manifestLanguage = "Ruby"
                 textRules = [("rails", "Rails", .framework), ("sinatra", "Sinatra", .framework),
                              ("pg", "PostgreSQL client", .data), ("mysql2", "MySQL client", .data),
                              ("redis", "Redis client", .data), ("rspec", "RSpec", .tooling)]
             } else if name == "go.mod" {
+                manifestLanguage = "Go"
                 textRules = [("github.com/gin-gonic/gin", "Gin", .framework),
                              ("github.com/labstack/echo/v4", "Echo", .framework),
                              ("github.com/gofiber/fiber/v2", "Fiber", .framework),
                              ("gorm.io/gorm", "GORM", .data)]
-            } else { textRules = [] }
-            if !textRules.isEmpty, let content = read(file, size: info.fileSize) {
+            } else { textRules = []; manifestLanguage = nil }
+            if let manifestLanguage, let content = read(file, size: info.fileSize) {
                 let dependencies = dependencyNames(content, manifest: name)
                 for (package, technology, category) in textRules {
                     if dependencies.contains(package) {
-                        add(technology, category, "\(relative) · \(package)")
+                        add(technology, category, relative, declaration: package)
+                        if category == .framework { link(technology, manifestLanguage, .runsOn, file: relative) }
                     }
                 }
             }
@@ -231,7 +304,8 @@ public enum SiteStackDetector {
                 for (image, technology) in [("postgres", "PostgreSQL"), ("mysql", "MySQL"), ("mariadb", "MariaDB"), ("redis", "Redis"), ("mongo", "MongoDB"), ("getmeili/meilisearch", "Meilisearch"), ("typesense/typesense", "Typesense"), ("minio/minio", "MinIO")] {
                     let escaped = NSRegularExpression.escapedPattern(for: image)
                     if content.range(of: "(?m)^\\s*image:\\s*[\"']?(?:docker\\.io/)?\(escaped)(?=[:@\\s\"']|$)", options: .regularExpression) != nil {
-                        add(technology, .data, "\(relative) · image: \(image)")
+                        add(technology, .data, relative, declaration: "image: \(image)")
+                        link("Docker Compose", technology, .definesService, file: relative)
                     }
                 }
             }
@@ -248,7 +322,18 @@ public enum SiteStackDetector {
             }
             return lhs.name < rhs.name
         }
-        return SiteStackScan(technologies: technologies, isPartial: partial)
+        let technologyByName = Dictionary(grouping: technologies, by: \.name)
+        let relations = relationFiles.compactMap { relation, files -> SiteStackRelation? in
+            guard let source = technologyByName[relation.source]?.first,
+                  let target = technologyByName[relation.target]?.first else { return nil }
+            let supportingFiles = files.filter { file in
+                let local = technologiesByDirectory[directory(of: file), default: []]
+                return local.contains(source.name) && local.contains(target.name)
+            }
+            guard !supportingFiles.isEmpty else { return nil }
+            return SiteStackRelation(source: source, target: target, kind: relation.kind, files: supportingFiles.sorted())
+        }.sorted { ($0.source.name, $0.target.name, $0.kind.rawValue) < ($1.source.name, $1.target.name, $1.kind.rawValue) }
+        return SiteStackScan(technologies: technologies, relations: relations, isPartial: partial)
     }
 
     private static func dependencyNames(_ content: String, manifest: String) -> Set<String> {
