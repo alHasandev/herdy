@@ -113,64 +113,7 @@ struct SiteStackView: View {
             Text("No supported relationships identified in the project files.")
                 .foregroundStyle(.secondary)
         } else {
-            LazyVStack(spacing: 12) {
-                ForEach(relations) { relation in
-                    TechnologyRelationRow(relation: relation)
-                }
-            }
-        }
-    }
-}
-
-private struct TechnologyRelationRow: View {
-    let relation: SiteStackRelation
-
-    var body: some View {
-        VStack(spacing: 6) {
-            HStack(spacing: 0) {
-                node(relation.source)
-                VStack(spacing: 4) {
-                    Text(relation.kind.rawValue)
-                        .font(.caption.weight(.medium))
-                    RelationArrow()
-                        .stroke(.secondary, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-                        .frame(height: 12)
-                        .accessibilityHidden(true)
-                }
-                .frame(minWidth: 120, maxWidth: 220)
-                node(relation.target)
-            }
-            Text(relation.files.joined(separator: ", "))
-                .font(.caption.monospaced())
-                .foregroundStyle(.secondary)
-                .textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .accessibilityElement(children: .combine)
-    }
-
-    private func node(_ technology: SiteTechnology) -> some View {
-        HStack(spacing: 8) {
-            TechnologyLogo(technology: technology)
-            Text(technology.name)
-                .font(.subheadline.weight(.medium))
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(8)
-        .background(.background, in: RoundedRectangle(cornerRadius: 10))
-        .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.separator) }
-    }
-}
-
-private struct RelationArrow: Shape {
-    func path(in rect: CGRect) -> Path {
-        let tip = CGPoint(x: rect.maxX - 2, y: rect.midY)
-        return Path { path in
-            path.move(to: CGPoint(x: rect.minX + 2, y: tip.y))
-            path.addLine(to: tip)
-            path.move(to: CGPoint(x: tip.x - 6, y: tip.y - 4))
-            path.addLine(to: tip)
-            path.addLine(to: CGPoint(x: tip.x - 6, y: tip.y + 4))
+            TechnologyRelationsDiagram(relations: relations)
         }
     }
 }
