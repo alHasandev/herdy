@@ -117,10 +117,10 @@ struct CLI {
                 try handleExposeCommand(args: Array(args.dropFirst()), paths: paths)
 
             case "serve":
-                try runForegroundServer(paths: paths, targetSite: args.dropFirst().first)
+                try await runForegroundServer(paths: paths, targetSite: args.dropFirst().first)
 
             case "start":
-                try runSingleSiteForeground(paths: paths, siteArg: args.dropFirst().first)
+                try await runSingleSiteForeground(paths: paths, siteArg: args.dropFirst().first)
 
             case "stop":
                 let engine = try HerdyEngine(paths: paths)
@@ -445,7 +445,7 @@ struct CLI {
         }
     }
 
-    private static func runForegroundServer(paths: HerdyPaths, targetSite: String?) throws {
+    private static func runForegroundServer(paths: HerdyPaths, targetSite: String?) async throws {
         let engine = try HerdyEngine(paths: paths)
         engine.onLogAppended = { entry in
             print("[\(entry.source)] \(entry.message)")
@@ -460,23 +460,25 @@ struct CLI {
 
         print("Herdy is running. Press Ctrl+C to stop.")
         signal(SIGINT, SIG_IGN)
+        let (shutdown, completion) = AsyncStream<Void>.makeStream()
         let sigSource = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
-        sigSource.setEventHandler {
-            print("\nShutting down Herdy...")
-            engine.shutdown()
-            Foundation.exit(0)
-        }
+        sigSource.setEventHandler { completion.finish() }
         sigSource.resume()
-        dispatchMain()
+        defer { sigSource.cancel() }
+        var iterator = shutdown.makeAsyncIterator()
+        _ = await iterator.next()
+        print("\nShutting down Herdy...")
+        engine.shutdown()
     }
 
-    private static func runSingleSiteForeground(paths: HerdyPaths, siteArg: String?) throws {
+    private static func runSingleSiteForeground(paths: HerdyPaths, siteArg: String?) async throws {
         let engine = try HerdyEngine(paths: paths)
         engine.onLogAppended = { entry in
             print("[\(entry.source)] \(entry.message)")
         }
 
         let site = try resolveSite(siteArg, in: engine)
+        let (results, completion) = AsyncStream<Int32>.makeStream(bufferingPolicy: .bufferingOldest(1))
         let signals: [Int32] = [SIGINT, SIGTERM]
         let handlers = signals.map { number in
             signal(number, SIG_IGN)
@@ -484,15 +486,17 @@ struct CLI {
             handler.setEventHandler {
                 do {
                     try engine.supervisor.stopIfOwned(site.id)
-                    Foundation.exit(0)
+                    completion.yield(0)
                 } catch {
                     fputs("Error: \(error.localizedDescription)\n", stderr)
-                    Foundation.exit(1)
+                    completion.yield(1)
                 }
+                completion.finish()
             }
             handler.resume()
             return handler
         }
+        defer { handlers.forEach { $0.cancel() } }
         guard try engine.startSite(site.id) else {
             print("\(site.name): \(engine.supervisor.state(for: site.id).label)")
             return
@@ -505,12 +509,18 @@ struct CLI {
             let state = engine.supervisor.state(for: site.id)
             if case .failed = state {
                 fputs("\(site.name): \(state.label)\n", stderr)
-                Foundation.exit(1)
+                completion.yield(1)
+            } else {
+                completion.yield(0)
             }
-            Foundation.exit(0)
+            completion.finish()
         }
         monitor.resume()
-        withExtendedLifetime((handlers, monitor)) { dispatchMain() }
+        defer { monitor.cancel() }
+        var iterator = results.makeAsyncIterator()
+        if let status = await iterator.next(), status != 0 {
+            Foundation.exit(status)
+        }
     }
 
     private static func resolveSite(_ argument: String?, in engine: HerdyEngine) throws -> DetectedSite {
