@@ -7,14 +7,18 @@ Native macOS desktop app (SwiftUI + Menu Bar) and CLI (`herdy`) for **zero-confi
 - **Zero-config PHP & Laravel**: Auto-detects Laravel, Symfony, WordPress, and plain PHP projects inside parked directories; manages isolated on-demand `php-fpm` Unix sockets per PHP version (`8.1`, `8.2`, `8.4`, etc.) with per-site PHP version switching.
 - **Auto-HTTPS (`https://<site>.test`)**: Generates a Caddyfile using Caddy's built-in `tls internal` local CA and live-reloads via Caddy's Admin API without restarting processes.
 - **Polyglot Dev Server Supervisor**: Auto-detects and supervises Vite, Next.js, Nuxt, Astro, Bun, Node.js, Django, FastAPI/Uvicorn, Flask, Rust (`cargo run`), Trunk, Leptos, and Static HTML, assigning deterministic upstream ports and proxying them behind `https://<site>.test`.
+- **External Dev Servers**. In **Sites**, use **Take Over** when Herdy recognizes a dev server already running for the project. **Detach** leaves the server running and ends tracking. **Stop** ends the server process. **Restart** starts it again under Herdy using the configured dev command.
 - **Managed Services (1-Click)**: Isolated multi-instance lifecycle & `.env` snippets for **MySQL**, **PostgreSQL**, **Redis**, **Laravel Reverb** (project-linked & standalone), **Centrifugo**, **Meilisearch**, **Typesense**, **MinIO**, and **RustFS**.
+- **Herdy DB**. Open **Herdy DB** from the app toolbar or menu bar to connect to MySQL, PostgreSQL, or Redis. Browse tables, run SQL queries, and inspect relationships in MySQL and PostgreSQL, or explore keys in the Redis workspace.
+- **Online Storage (S3)**. In **Add Service**, select **Online Storage (S3)** to configure a remote storage profile, test its connection, and get a project `.env` snippet. Supported providers include Amazon S3, Cloudflare R2, and custom S3-compatible endpoints.
 - **Managed Service Uninstall**: Open **Add Service** (or edit a stopped service), select the installed service/version, and click **Uninstall**. Herdy stops instances of that service type and disables their auto-start while retaining service data and instance settings. Supports Homebrew formulas, binaries in Herdy's bin directory, and the standalone Reverb runtime; uninstalling standalone Reverb keeps PHP and project-linked Reverb. Homebrew removal also affects other apps using the same installation. Use the original installer for other installation sources.
 - **Logs Hub**: Unified viewer for live process output and auto-discovered application log files (`storage/logs/*.log`, `php-fpm-*.log`, custom `log_files` in `herdy.toml`) with Laravel/Monolog parsing, severity filters, and stack traces.
 - **Expose (Site Sharing)**: Share any local site via **Cloudflare Tunnel** (`cloudflared` Quick/Named Tunnel) or **Tailscale** (`serve` private / `funnel` public) with QR code support for mobile testing.
 - **Embedded Wildcard DNS (`*.test`)**: Built-in RFC 1035 UDP DNS responder (`127.0.0.1:10053`) implemented directly with Apple `Network.framework`.
 - **Coexistence Mode**: Detects port conflicts on `80/443` (e.g., if Laravel Herd is currently running) and lets you switch to `8080/8443` in one click.
 - **Per-Project `herdy.toml` Overrides**: Optional config file inside any project folder.
-- **Technology Stack**: Select a site and open **Site Actions → Project Explorer… → Technology Stack** to inspect languages, frameworks, styling/UI, data clients/services, and tooling detected statically across the project and its subprojects. Expand a technology to see relative file evidence and dependency version declarations; use **Rescan** after editing files. Supports common JavaScript/TypeScript, PHP, Python, Rust, Go, Ruby, and Docker Compose stacks. Findings indicate declarations/configuration, not active services or installed versions. Scanning runs in the background, skips hidden/dependency/build directories and nested symlinks, and reports partial results when files are unreadable or limits are reached (20,000 entries, eight directory levels, 512 KiB per manifest).
+- **Technology Stack**. Select a site and open **Site Actions → Project Explorer… → Technology Stack**. Under **Info**, inspect detected languages, frameworks, styling/UI, data clients/services, and tooling across the project and its subprojects. Expand a technology to see source files and dependency version declarations. Open **Relations** for a diagram of connections between detected technologies. Use **Rescan** after editing files. The scanner reads project declarations and configuration for common JavaScript/TypeScript, PHP, Python, Rust, Go, Ruby, and Docker Compose stacks. It runs in the background, skips hidden, dependency, and build directories and nested symlinks, and reports partial results when files are unreadable or limits are reached (20,000 entries, eight directory levels, 512 KiB per manifest).
+- **Code Graph**. Open **Site Actions → Project Explorer… → Code Graph** and select **Build Index…** to index the Git worktree locally. Install GitNexus and its required Node.js runtime separately. The index supports symbol search and call graphs, and provides source context for **Feature Graph**.
 
 ## AI Assistant (BYOK)
 
@@ -57,7 +61,7 @@ Existing `herdy.toml` settings still take precedence. If you set `SERVER_PORT` i
 
 ## Quick Install (Idempotent — Skips Already Installed Tools)
 
-Jalankan installer berikut untuk memeriksa `caddy` dan `php-fpm` (hanya menginstall yang belum terpasang via Homebrew, lalu memasang `Herdy.app` dan CLI `herdy`):
+Jalankan installer dari checkout repo. Skrip memeriksa `caddy` dan `php-fpm` serta memakai Homebrew untuk memasang dependency yang belum tersedia.
 
 ```bash
 # Preview tindakan tanpa mengubah sistem
@@ -67,9 +71,15 @@ Jalankan installer berikut untuk memeriksa `caddy` dan `php-fpm` (hanya menginst
 ./scripts/install.sh
 ```
 
+Installer menggunakan `dist/Herdy.app` jika bundle sudah tersedia. Jika bundle belum ada atau Anda memakai `--rebuild`, installer membangunnya dari checkout saat ini dan memerlukan toolchain Swift yang dijelaskan di bagian **Build & Run**.
+
+Lokasi instalasi default adalah `/Applications/Herdy.app`. Gunakan `--user` untuk memasang ke `~/Applications`. Jika direktori CLI tidak bisa ditulis, installer mencetak perintah `sudo ln -sf` untuk menautkan `herdy` secara manual. Gunakan `--setup-dns` untuk mengonfigurasi resolver `*.test` lewat installer.
+
 Jika Anda langsung menjalankan `Herdy.app` tanpa lewat skrip, **Herdy Setup Assistant** juga akan otomatis mendeteksi dependency yang belum ada pada peluncuran pertama dan menyediakan tombol **"Install Missing Requirements"** (serta tombol untuk `/etc/resolver/test` dan `caddy trust`).
 
 ## Prerequisites (macOS)
+
+Herdy requires macOS 14 or later.
 
 1. Install Caddy (otomatis jika lewat `./scripts/install.sh` / Setup Assistant, atau manual):
    ```bash
@@ -116,17 +126,15 @@ Dari **Setup Assistant** atau **Settings**, buka bagian **Herdy Updates** lalu p
 
 Herdy akan mengunduh `.dmg` resmi, memverifikasi checksum SHA-256 serta `codesign` + metadata `Info.plist` sebelum menutup aplikasi, lalu mengganti bundle `Herdy.app` secara atomik dengan rollback otomatis bila gagal dan membuka ulang aplikasi. Klik **Start Services** setelah Herdy terbuka untuk menyalakan kembali layanan lokal.
 
-Jika Anda ingin membangun ulang langsung dari checkout source lokal lewat terminal (memerlukan Git dan toolchain Swift lokal):
+Untuk memperbarui `dist/Herdy.app` dari source lewat terminal, jalankan `./scripts/quick-update.sh`. Skrip memerlukan bundle `dist/Herdy.app` yang sudah ada, Git, akses ke `origin`, dan toolchain Swift lokal. Skrip mengkloning branch default dari `origin`, membangun bundle baru, lalu mengganti bundle di `dist/`.
 
-```bash
-./scripts/quick-update.sh
-```
+Untuk membangun dari checkout lokal saat ini, jalankan `./scripts/bundle-app.sh`.
 
 ## Versi Rilis dan Nomor Build
 
 - Ubah `VERSION` hanya ketika merilis versi baru, misalnya dari `0.1.0` ke `0.2.0`. Versi ini masuk ke `CFBundleShortVersionString` dan tampil di panel update bersama nomor build.
 - Nomor build (`CFBundleVersion`) dihitung otomatis dari jumlah commit yang dapat dijangkau dari commit yang dibangun. Setiap push yang menambahkan commit ke `main` menaikkan nomor build. Gunakan riwayat Git penuh dan pertahankan riwayat `main` agar nomor selalu bertambah. Commit yang sama menghasilkan nomor build yang sama.
-- GitHub Actions menjalankan tes, membangun DMG + `herdy-release.json` pada setiap push ke `main`, memverifikasi versi, nomor build, commit, dan SHA-256, mengunggah artefak (`Herdy-0.1.0-build-7`), serta menerbitkan GitHub Release (`v<version>-build.<build>`).
+- Workflow GitHub Actions dipicu oleh push ke `main` atau secara manual. Saat berjalan, workflow menjalankan tes, membangun DMG, memverifikasi versi, nomor build, commit, dan SHA-256, mengunggah artefak (`Herdy-<version>-build-<build>`), serta menerbitkan GitHub Release (`v<version>-build.<build>`).
 
 ## Build `.dmg` for Distribution (Other Macs)
 
@@ -136,7 +144,7 @@ Untuk membuat file `.dmg` yang bisa dipindahkan dan di-install di Mac lain:
 ./scripts/build-dmg.sh
 ```
 
-Hasilnya berada di `dist/Herdy-0.1.0.dmg` beserta checksum `.sha256`.
+Skrip menghasilkan `dist/Herdy-<version>.dmg`, `dist/Herdy-<version>.dmg.sha256`, dan `dist/herdy-release.json`. Nama DMG mengikuti versi di bundle yang dikemas.
 
 - Untuk distribusi dengan Developer ID certificate Anda:
   ```bash
