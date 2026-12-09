@@ -174,53 +174,46 @@ private struct ConnectionTreeNodeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 6) {
-                Button {
-                    toggleExpand()
-                } label: {
+            Button(action: selectAndToggle) {
+                HStack(spacing: 6) {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(.secondary)
                         .frame(width: 14, height: 14)
+
+                    Image(systemName: connection.engine.symbolName)
+                        .font(.caption)
+                        .foregroundStyle(isConnected ? engineTint : .secondary)
+
+                    Text(connection.name)
+                        .font(.callout.weight(isConnected ? .semibold : .regular))
+                        .lineLimit(1)
+
+                    Spacer()
+
+                    if isConnecting {
+                        ProgressView().controlSize(.mini)
+                    } else if let running = isRunningManaged {
+                        Circle()
+                            .fill(isConnected ? Color.green : (running ? Color.mint : Color.secondary.opacity(0.35)))
+                            .frame(width: 7, height: 7)
+                            .help(isConnected ? "Connected" : (running ? "Service Running (click to connect)" : "Service Stopped"))
+                    } else if isConnected {
+                        Circle()
+                            .fill(Color.green)
+                            .frame(width: 7, height: 7)
+                    }
                 }
-                .buttonStyle(.plain)
-
-                Image(systemName: connection.engine.symbolName)
-                    .font(.caption)
-                    .foregroundStyle(isConnected ? engineTint : .secondary)
-
-                Text(connection.name)
-                    .font(.callout.weight(isConnected ? .semibold : .regular))
-                    .lineLimit(1)
-
-                Spacer()
-
-                if isConnecting {
-                    ProgressView().controlSize(.mini)
-                } else if let running = isRunningManaged {
-                    Circle()
-                        .fill(isConnected ? Color.green : (running ? Color.mint : Color.secondary.opacity(0.35)))
-                        .frame(width: 7, height: 7)
-                        .help(isConnected ? "Connected" : (running ? "Service Running (double-click to connect)" : "Service Stopped"))
-                } else if isConnected {
-                    Circle()
-                        .fill(Color.green)
-                        .frame(width: 7, height: 7)
-                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(
+                    dbViewModel.selectedConnectionID == connection.id ? Color.accentColor.opacity(0.14) : Color.clear,
+                    in: RoundedRectangle(cornerRadius: 5)
+                )
+                .contentShape(Rectangle())
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(dbViewModel.selectedConnectionID == connection.id ? Color.accentColor.opacity(0.14) : Color.clear)
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
-                handleDoubleClick()
-            }
-            .onTapGesture(count: 1) {
-                dbViewModel.selectedConnectionID = connection.id
-                dbViewModel.inspectorTarget = .connection(connection.id)
-                dbViewModel.clickedSidebarObject = nil
-            }
+            .buttonStyle(.plain)
+            .sidebarClick(single: selectAndToggle, double: selectAndToggle)
             .contextMenu {
                 connectionContextMenu
             }
@@ -360,24 +353,22 @@ private struct ConnectionTreeNodeView: View {
         }
     }
 
-    private func toggleExpand() {
-        if isExpanded {
+    private func selectAndToggle() {
+        dbViewModel.selectedConnectionID = connection.id
+        dbViewModel.inspectorTarget = .connection(connection.id)
+        dbViewModel.clickedSidebarObject = nil
+
+        if isConnected && isExpanded {
             dbViewModel.expandedNodeIDs.remove(nodeID)
         } else {
             dbViewModel.expandedNodeIDs.insert(nodeID)
-            if !isConnected {
-                handleDoubleClick()
+            if !isConnected && !isConnecting {
+                if isRunningManaged == false {
+                    dbViewModel.startAndConnectManagedService(connection)
+                } else {
+                    Task { await dbViewModel.connect(connection, openDefaultTab: true) }
+                }
             }
-        }
-    }
-
-    private func handleDoubleClick() {
-        if isRunningManaged == false {
-            dbViewModel.startAndConnectManagedService(connection)
-        } else if !isConnected {
-            Task { await dbViewModel.connect(connection, openDefaultTab: true) }
-        } else {
-            toggleExpand()
         }
     }
 }
@@ -392,34 +383,14 @@ private struct MySQLDatabaseNodeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 6) {
-                Button {
-                    if isExpanded {
-                        dbViewModel.expandedNodeIDs.remove(nodeID)
-                    } else {
-                        dbViewModel.expandedNodeIDs.insert(nodeID)
-                        Task { try? await dbViewModel.loadObjects(connection: connection, database: database, schema: nil) }
-                    }
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 12, height: 12)
-                }
-                .buttonStyle(.plain)
-
-                Image(systemName: "cylinder.split.1x2")
-                    .font(.caption2)
-                    .foregroundStyle(.blue)
-                Text(database)
-                    .font(.caption)
-                    .lineLimit(1)
-                Spacer()
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
+            DatabaseDisclosureRow(
+                title: database,
+                systemImage: "cylinder.split.1x2",
+                tint: .blue,
+                isExpanded: isExpanded,
+                isHighlighted: dbViewModel.isShowingObjects(connectionID: connection.id, database: database),
+                toggle: toggleExpand
+            ) {
                 dbViewModel.expandedNodeIDs.insert(nodeID)
                 dbViewModel.openObjectsTab(connection: connection, database: database, schema: nil)
             }
@@ -460,6 +431,15 @@ private struct MySQLDatabaseNodeView: View {
             }
         }
     }
+
+    private func toggleExpand() {
+        if isExpanded {
+            dbViewModel.expandedNodeIDs.remove(nodeID)
+        } else {
+            dbViewModel.expandedNodeIDs.insert(nodeID)
+            Task { try? await dbViewModel.loadObjects(connection: connection, database: database, schema: nil) }
+        }
+    }
 }
 
 private struct PostgresDatabaseNodeView: View {
@@ -475,34 +455,14 @@ private struct PostgresDatabaseNodeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 6) {
-                Button {
-                    if isExpanded {
-                        dbViewModel.expandedNodeIDs.remove(nodeID)
-                    } else {
-                        dbViewModel.expandedNodeIDs.insert(nodeID)
-                        Task { try? await dbViewModel.loadSchemas(connection: connection, database: database) }
-                    }
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 12, height: 12)
-                }
-                .buttonStyle(.plain)
-
-                Image(systemName: "cylinder")
-                    .font(.caption2)
-                    .foregroundStyle(.indigo)
-                Text(database)
-                    .font(.caption)
-                    .lineLimit(1)
-                Spacer()
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 3)
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
+            DatabaseDisclosureRow(
+                title: database,
+                systemImage: "cylinder",
+                tint: .indigo,
+                isExpanded: isExpanded,
+                isHighlighted: dbViewModel.isShowingObjects(connectionID: connection.id, database: database),
+                toggle: toggleExpand
+            ) {
                 dbViewModel.expandedNodeIDs.insert(nodeID)
                 Task {
                     try? await dbViewModel.loadSchemas(connection: connection, database: database)
@@ -543,6 +503,15 @@ private struct PostgresDatabaseNodeView: View {
             }
         }
     }
+
+    private func toggleExpand() {
+        if isExpanded {
+            dbViewModel.expandedNodeIDs.remove(nodeID)
+        } else {
+            dbViewModel.expandedNodeIDs.insert(nodeID)
+            Task { try? await dbViewModel.loadSchemas(connection: connection, database: database) }
+        }
+    }
 }
 
 private struct PostgresSchemaNodeView: View {
@@ -556,34 +525,14 @@ private struct PostgresSchemaNodeView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            HStack(spacing: 6) {
-                Button {
-                    if isExpanded {
-                        dbViewModel.expandedNodeIDs.remove(nodeID)
-                    } else {
-                        dbViewModel.expandedNodeIDs.insert(nodeID)
-                        Task { try? await dbViewModel.loadObjects(connection: connection, database: database, schema: schema) }
-                    }
-                } label: {
-                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 12, height: 12)
-                }
-                .buttonStyle(.plain)
-
-                Image(systemName: "folder")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                Text(schema)
-                    .font(.caption)
-                    .lineLimit(1)
-                Spacer()
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) {
+            DatabaseDisclosureRow(
+                title: schema,
+                systemImage: "folder",
+                tint: .secondary,
+                isExpanded: isExpanded,
+                verticalPadding: 2,
+                toggle: toggleExpand
+            ) {
                 dbViewModel.expandedNodeIDs.insert(nodeID)
                 dbViewModel.openObjectsTab(connection: connection, database: database, schema: schema)
             }
@@ -616,6 +565,69 @@ private struct PostgresSchemaNodeView: View {
                 .padding(.leading, 14)
             }
         }
+    }
+
+    private func toggleExpand() {
+        if isExpanded {
+            dbViewModel.expandedNodeIDs.remove(nodeID)
+        } else {
+            dbViewModel.expandedNodeIDs.insert(nodeID)
+            Task { try? await dbViewModel.loadObjects(connection: connection, database: database, schema: schema) }
+        }
+    }
+}
+
+private struct DatabaseDisclosureRow: View {
+    let title: String
+    let systemImage: String
+    let tint: Color
+    let isExpanded: Bool
+    var isHighlighted = false
+    var verticalPadding: CGFloat = 3
+    let toggle: () -> Void
+    let openObjects: () -> Void
+
+    var body: some View {
+        Button(action: toggle) {
+            HStack(spacing: 6) {
+                Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 12, height: 12)
+                    .accessibilityHidden(true)
+                Image(systemName: systemImage)
+                    .font(.caption2)
+                    .foregroundStyle(tint)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.caption)
+                    .lineLimit(1)
+                Spacer()
+            }
+            .padding(.horizontal, 6)
+            .padding(.vertical, verticalPadding)
+            .background(
+                isHighlighted ? Color.accentColor.opacity(0.22) : Color.clear,
+                in: RoundedRectangle(cornerRadius: 5)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .sidebarClick(single: toggle, double: openObjects)
+        .accessibilityAddTraits(isHighlighted ? .isSelected : [])
+    }
+}
+
+private extension View {
+    func sidebarClick(single: @escaping () -> Void, double: @escaping () -> Void) -> some View {
+        highPriorityGesture(
+            TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { click in
+                switch click {
+                case .first: double()
+                case .second: single()
+                }
+            }
+        )
     }
 }
 

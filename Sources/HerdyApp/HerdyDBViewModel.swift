@@ -314,6 +314,11 @@ public final class HerdyDBViewModel: ObservableObject {
     @Published public var expandedNodeIDs: Set<String> = []
     @Published var clickedSidebarObject: SidebarObject?
 
+    func isShowingObjects(connectionID: String, database: String) -> Bool {
+        guard case let .objects(activeConnectionID, activeDatabase, _) = activeTab?.kind else { return false }
+        return activeConnectionID == connectionID && activeDatabase == database
+    }
+
     var highlightedSidebarObject: SidebarObject? {
         if let clickedSidebarObject { return clickedSidebarObject }
         switch activeTab?.kind {
