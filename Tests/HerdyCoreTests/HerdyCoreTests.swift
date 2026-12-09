@@ -142,7 +142,7 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertTrue(attached.isRunning)
         XCTAssertEqual(observer.state(for: site.id), attached)
         XCTAssertFalse(try observer.start(site: site))
-        try observer.stop(siteId: site.id)
+        try observer.detachSite(site.id)
         XCTAssertEqual(observer.state(for: site.id), .stopped)
         XCTAssertTrue(web.isRunning)
         XCTAssertTrue(api.isRunning)
@@ -158,6 +158,74 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertEqual(observer.state(for: site.id), .stopped)
         XCTAssertTrue(web.isRunning)
         XCTAssertThrowsError(try supervisor.attach(site: site))
+
+        let (replacementAPI, replacementOutput) = try startListener(in: workspace)
+        let replacementPort = try readPort(replacementOutput)
+        let siteWithReplacementAPI = DetectedSite(
+            id: site.id, name: site.name, domain: site.domain, path: site.path,
+            runtime: site.runtime, documentRoot: site.documentRoot, command: site.command,
+            port: site.port, apiPort: replacementPort
+        )
+        try supervisor.attach(site: siteWithReplacementAPI)
+        try observer.stop(siteId: site.id)
+        XCTAssertEqual(observer.state(for: site.id), .stopped)
+        XCTAssertNil(Diagnostics.checkPortConflict(port: try XCTUnwrap(site.port), ipv4Address: "127.0.0.1"))
+        XCTAssertNil(Diagnostics.checkPortConflict(port: replacementPort, ipv4Address: "127.0.0.1"))
+        replacementAPI.waitUntilExit()
+    }
+
+    func testRestartReplacesAnExternalDevServerWithAHerdyProcess() throws {
+        let project = tempRoot.appendingPathComponent("external-site")
+        try createFiles(in: project, files: [
+            "listen.rb": """
+                require 'socket'
+                server = TCPServer.new('127.0.0.1', Integer(ENV.fetch('PORT', '0')))
+                STDOUT.syswrite(server.addr[1].to_s)
+                sleep 30
+                """
+        ])
+        let external = Process()
+        external.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
+        external.arguments = ["listen.rb"]
+        external.environment = [:]
+        external.currentDirectoryURL = project
+        let output = Pipe()
+        external.standardOutput = output
+        try external.run()
+        defer {
+            if external.isRunning { external.terminate() }
+            external.waitUntilExit()
+        }
+        let port = try XCTUnwrap(Int(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)))
+        try createFiles(in: project, files: [
+            "herdy.toml": """
+                runtime = "node"
+                port = \(port)
+                command = "exec /usr/bin/ruby listen.rb"
+                """
+        ])
+        let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy"))
+        let engine = try HerdyEngine(paths: paths)
+        defer { engine.supervisor.stopAll() }
+        try engine.link(name: "external-site", path: project.path)
+
+        XCTAssertThrowsError(try engine.startSite("external-site"))
+        try engine.attachSite("external-site")
+        XCTAssertEqual(engine.supervisor.state(for: "external-site"), .runningExternally(pid: external.processIdentifier))
+        try engine.restartSite("external-site")
+        guard case let .running(pid) = engine.supervisor.state(for: "external-site") else {
+            return XCTFail("Expected a Herdy-managed process after restart")
+        }
+        XCTAssertNotEqual(pid, external.processIdentifier)
+        let deadline = Date().addingTimeInterval(3)
+        var listener = Diagnostics.checkPortConflict(port: port, ipv4Address: "127.0.0.1")
+        while listener?.pid != pid, Date() < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+            listener = Diagnostics.checkPortConflict(port: port, ipv4Address: "127.0.0.1")
+        }
+        XCTAssertEqual(listener?.pid, pid)
+        try engine.stopSite("external-site")
+        XCTAssertEqual(engine.supervisor.state(for: "external-site"), .stopped)
     }
 
     func testBunMonorepoDetectsAndOverridesItsLocalAPIPort() throws {

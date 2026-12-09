@@ -10,6 +10,8 @@ struct SiteProcessRegistry {
         let generation: UUID
         var state: ProcessState
         var stopRequested = false
+        var externalStopRequested: Bool?
+        var externalStopError: String?
     }
 
     private let directory: URL

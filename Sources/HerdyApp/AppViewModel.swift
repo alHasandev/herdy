@@ -372,7 +372,7 @@ public final class AppViewModel: ObservableObject {
 
         let state = engine.supervisor.state(for: site.id)
         if case .runningExternally = state {
-            return AssistantActionResult("Use the original terminal to control this external dev server.", isError: true)
+            return AssistantActionResult("Use the controls in Sites to manage this external dev server.", isError: true)
         }
         guard site.runtime.usesReverseProxy, state != .starting,
               (action == .start && !state.isRunning) || (action != .start && state.isRunning) else {
@@ -627,8 +627,19 @@ public final class AppViewModel: ObservableObject {
 
     public func stopSite(_ siteId: String) {
         lastError = nil
+        defer { siteStates[siteId] = engine.supervisor.state(for: siteId) }
         do {
             try engine.stopSite(siteId)
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    public func detachSite(_ siteId: String) {
+        lastError = nil
+        defer { siteStates[siteId] = engine.supervisor.state(for: siteId) }
+        do {
+            try engine.supervisor.detachSite(siteId)
         } catch {
             lastError = error.localizedDescription
         }
@@ -646,6 +657,7 @@ public final class AppViewModel: ObservableObject {
 
     public func restartSite(_ siteId: String) {
         lastError = nil
+        defer { siteStates[siteId] = engine.supervisor.state(for: siteId) }
         do {
             try engine.restartSite(siteId)
         } catch {

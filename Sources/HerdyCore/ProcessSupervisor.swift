@@ -234,15 +234,34 @@ public final class ProcessSupervisor {
     }
 
     public func stop(siteId: String) throws {
-        if try stopIfOwned(siteId) { return }
+        if try stopManagedIfOwned(siteId) { return }
+        try requestStop(siteId, detachOnly: false)
+    }
+
+    public func detachSite(_ siteId: String) throws {
+        try requestStop(siteId, detachOnly: true)
+    }
+
+    private func requestStop(_ siteId: String, detachOnly: Bool) throws {
         let generation = try registry.withLock { () -> UUID? in
             guard var record = try registry.read(siteId) else { return nil }
             switch try registry.state(for: record) {
-            case .starting, .running, .runningExternally:
+            case .runningExternally:
+                if record.stopRequested || record.externalStopRequested == true {
+                    throw externalStopError("Another action is already in progress for this external dev server.")
+                }
+                record.stopRequested = detachOnly
+                record.externalStopRequested = detachOnly ? nil : true
+                record.externalStopError = nil
+                try registry.write(record)
+                return record.generation
+            case .starting, .running:
+                guard !detachOnly else { return nil }
                 record.stopRequested = true
                 try registry.write(record)
                 return record.generation
             case .failed, .attachablePortConflict:
+                guard !detachOnly else { return nil }
                 record.state = .stopped
                 try registry.write(record)
             case .stopped:
@@ -255,6 +274,7 @@ public final class ProcessSupervisor {
         repeat {
             let pending = try registry.withLock {
                 guard let record = try registry.read(siteId), record.generation == generation else { return false }
+                if let message = record.externalStopError { throw externalStopError(message) }
                 let state = try registry.state(for: record)
                 return state == .starting || state.isRunning
             }
@@ -264,6 +284,14 @@ public final class ProcessSupervisor {
         throw NSError(domain: "HerdySupervisor", code: 2, userInfo: [
             NSLocalizedDescriptionKey: "Timed out waiting for the Herdy instance running \(siteId) to stop."
         ])
+    }
+
+    private func stopManagedIfOwned(_ siteId: String) throws -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard managed[siteId] != nil else { return false }
+        try stopOwned(siteId)
+        return true
     }
 
     @discardableResult
@@ -326,6 +354,10 @@ public final class ProcessSupervisor {
         }
         guard let cwd, !cwd.isEmpty, belongsToProject(canonicalPath(cwd), projectPath: projectPath) else { return nil }
 
+        return listenerIdentity(pid: pid)
+    }
+
+    private func listenerIdentity(pid: Int32) -> Listener? {
         var info = proc_bsdinfo()
         let infoSize = Int32(MemoryLayout.size(ofValue: info))
         guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, infoSize) == infoSize,
@@ -359,6 +391,52 @@ public final class ProcessSupervisor {
         guard let entry = attached.removeValue(forKey: siteID) else { return }
         try finish(entry.record, lease: entry.lease, state: .stopped)
         onLog?(LogEntry(source: siteID, stream: .system, message: "Detached from external dev server"))
+    }
+
+    private func stopExternal(_ siteID: String, entry: AttachedSite) throws {
+        let ports = Array(entry.listeners.keys)
+        let listeners = Set(entry.listeners.values.map(\.pid))
+        guard !listeners.contains(getpid()),
+              projectListeners(upstreamConflicts(ports), projectPath: entry.projectPath) == entry.listeners else {
+            throw externalStopError("The external listeners changed. Verify the dev server with Take Over again before stopping it.")
+        }
+        for pid in listeners.sorted() {
+            guard let listener = projectListener(pid: pid, projectPath: entry.projectPath),
+                  entry.listeners.values.contains(listener) else { continue }
+            if Darwin.kill(pid, SIGTERM) != 0, errno != ESRCH {
+                throw externalStopError("Could not send SIGTERM to the external process (PID \(pid)).")
+            }
+        }
+
+        let deadline = DispatchTime.now() + .seconds(2)
+        repeat {
+            let current = upstreamConflicts(ports)
+            let stillListening = entry.listeners.contains { port, listener in
+                current[port]?.contains { $0.pid == listener.pid } == true &&
+                    listenerIdentity(pid: listener.pid) == listener
+            }
+            if !stillListening {
+                let occupiedPorts = ports.filter { current[$0]?.isEmpty == false }.sorted()
+                if occupiedPorts.isEmpty {
+                    try finish(entry.record, lease: entry.lease, state: .stopped)
+                } else {
+                    let portList = occupiedPorts.map(String.init).joined(separator: ", ")
+                    let message = "The original dev server released its ports, but another process is now listening on \(portList)."
+                    let state: ProcessState = projectListeners(current, projectPath: entry.projectPath) != nil
+                        ? .attachablePortConflict(message) : .failed(message)
+                    try finish(entry.record, lease: entry.lease, state: state, externalStopError: message)
+                }
+                attached.removeValue(forKey: siteID)
+                onLog?(LogEntry(source: siteID, stream: .system, message: "Stopped external dev server"))
+                return
+            }
+            usleep(50_000)
+        } while DispatchTime.now() < deadline
+        throw externalStopError("The external dev server is still listening after SIGTERM.")
+    }
+
+    private func externalStopError(_ message: String) -> NSError {
+        NSError(domain: "HerdySupervisor", code: 6, userInfo: [NSLocalizedDescriptionKey: message])
     }
 
     private func stopOwned(_ siteID: String) throws {
@@ -420,12 +498,16 @@ public final class ProcessSupervisor {
         onLog?(LogEntry(source: siteID, stream: .system, message: "Process exited (status \(code))"))
     }
 
-    private func finish(_ record: SiteProcessRegistry.Record, lease: FileHandle, state: ProcessState) throws {
+    private func finish(
+        _ record: SiteProcessRegistry.Record, lease: FileHandle,
+        state: ProcessState, externalStopError: String? = nil
+    ) throws {
         try registry.withLock {
             defer { try? lease.close() }
-            let requested = try registry.read(record.siteID)?.stopRequested == true
+            let current = try registry.read(record.siteID)
             var finished = record
-            finished.state = requested ? .stopped : state
+            finished.state = current?.stopRequested == true ? .stopped : state
+            finished.externalStopError = externalStopError ?? current?.externalStopError
             try registry.write(finished)
         }
     }
@@ -438,13 +520,30 @@ public final class ProcessSupervisor {
     private func poll() {
         lock.lock()
         let requested = try? registry.withLock {
-            try (Array(managed.keys) + attached.keys).filter { try registry.read($0)?.stopRequested == true }
+            try (Array(managed.keys) + attached.keys).compactMap { siteID -> SiteProcessRegistry.Record? in
+                guard let record = try registry.read(siteID),
+                      record.stopRequested || record.externalStopRequested == true else { return nil }
+                return record
+            }
         }
-        for siteID in requested ?? [] {
-            if attached[siteID] != nil {
-                try? detach(siteID)
+        for record in requested ?? [] {
+            if let entry = attached[record.siteID] {
+                if record.externalStopRequested == true {
+                    do {
+                        try stopExternal(record.siteID, entry: entry)
+                    } catch {
+                        try? registry.withLock {
+                            var failed = record
+                            failed.externalStopRequested = nil
+                            failed.externalStopError = error.localizedDescription
+                            try registry.write(failed)
+                        }
+                    }
+                } else {
+                    try? detach(record.siteID)
+                }
             } else {
-                try? stopOwned(siteID)
+                try? stopOwned(record.siteID)
             }
         }
         if !attached.isEmpty, DispatchTime.now() >= nextAttachmentCheck {

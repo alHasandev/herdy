@@ -336,13 +336,19 @@ public final class HerdyEngine {
     }
 
     public func restartSite(_ siteId: String) throws {
-        if case .runningExternally = supervisor.state(for: siteId) {
+        guard let site = sites.first(where: { $0.id == siteId }) else { return }
+        if case .runningExternally = supervisor.state(for: siteId),
+           site.command?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty != false {
             throw NSError(domain: "HerdyEngine", code: 1, userInfo: [
-                NSLocalizedDescriptionKey: "Restart this dev server in the terminal where it was launched."
+                NSLocalizedDescriptionKey: "Configure a dev command before restarting this external dev server."
             ])
         }
         try stopSite(siteId)
-        try startSite(siteId)
+        guard try startSite(siteId) else {
+            throw NSError(domain: "HerdyEngine", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Another Herdy instance started tracking this site before it could be restarted."
+            ])
+        }
     }
 
     public func park(path: String) throws {

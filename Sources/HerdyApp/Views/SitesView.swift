@@ -374,10 +374,11 @@ private struct SiteDetailView: View {
                     HStack(spacing: 8) {
                         if case .runningExternally = procState {
                             Button("Detach") {
-                                viewModel.stopSite(site.id)
+                                viewModel.detachSite(site.id)
                             }
-                            .help("Stop tracking this dev server in Herdy. The server keeps running in its terminal.")
-                        } else if procState.isRunning {
+                            .help("Stop tracking this dev server in Herdy. The external server keeps running.")
+                        }
+                        if procState.isRunning {
                             Button("Restart") {
                                 viewModel.restartSite(site.id)
                             }
