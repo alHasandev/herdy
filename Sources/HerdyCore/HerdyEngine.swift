@@ -167,6 +167,10 @@ public final class HerdyEngine {
             installations: runtimeInstallations[.python] ?? []
         )?.binDir
 
+        if site.runtime == .laravelRust {
+            return [nodeBinDir].compactMap { $0 }
+        }
+
         switch site.runtime.category {
         case .javascript:
             let usesBun = site.runtime == .bun || (site.command?.contains("bun ") == true)

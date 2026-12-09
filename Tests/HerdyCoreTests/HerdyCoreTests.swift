@@ -468,6 +468,87 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: tempRoot.appendingPathComponent(plan.wrapperPath).path))
     }
 
+    func testLaravelRustStarterProxiesTheBackendAndRunsTheFullDevScript() throws {
+        try createFiles(in: tempRoot, files: [
+            "Cargo.toml": """
+                [package]
+                name = "example-app"
+                [dependencies]
+                laravel-rust = { version = "0.1", features = ["database-postgres"] }
+                """,
+            "package.json": #"{"scripts":{"dev":"concurrently npm:dev:server npm:dev:queue npm:dev:vite"},"dependencies":{"vite":"npm:@voidzero-dev/vite-plus-core@8.3.8001"}}"#,
+            "vite.config.ts": "export default {}"
+        ])
+        var config = HerdyConfig()
+        config.httpPort = 8080
+        let site = ProjectDetector.detectProject(
+            name: "example-app", path: tempRoot.path, config: config, installedPHPs: [], assignedPort: 4699
+        )
+
+        XCTAssertEqual(site.runtime, .laravelRust)
+        XCTAssertEqual(site.command, "npm run dev")
+        XCTAssertEqual(site.port, 4699)
+        XCTAssertEqual(site.env["SERVER_HOST"], "127.0.0.1")
+        XCTAssertEqual(site.env["SERVER_PORT"], "4699")
+        XCTAssertEqual(site.env["APP_URL"], "http://example-app.test:8080")
+        XCTAssertFalse(site.https)
+        let phpManager = PHPManager(paths: HerdyPaths(rootDir: tempRoot))
+        let caddyfile = CaddyManager.generateCaddyfile(config: config, sites: [site], phpManager: phpManager)
+        XCTAssertTrue(caddyfile.contains("http://example-app.test {"))
+        XCTAssertTrue(caddyfile.contains("reverse_proxy 127.0.0.1:4699"))
+    }
+
+    func testLaravelRustCargoFallbackAndExistingOverrides() throws {
+        try createFiles(in: tempRoot, files: [
+            "Cargo.toml": "[dependencies.laravel-rust]\nversion = \"0.1\"",
+            "package.json": #"{"scripts":{"build":"vp build"}}"#
+        ])
+        func detect() -> DetectedSite {
+            ProjectDetector.detectProject(
+                name: "example-app", path: tempRoot.path, config: HerdyConfig(), installedPHPs: [], assignedPort: 4699
+            )
+        }
+        XCTAssertEqual(detect().command, "cargo run")
+        try createFiles(in: tempRoot, files: [
+            "herdy.toml": """
+                domain = "rust-app.test"
+                https = true
+                port = 8000
+                command = "laravel dev"
+                [env]
+                APP_URL = "https://custom.test"
+                SERVER_PORT = "8000"
+                """
+        ])
+        let site = detect()
+        XCTAssertEqual(site.runtime, .laravelRust)
+        XCTAssertEqual(site.command, "laravel dev")
+        XCTAssertTrue(site.https)
+        XCTAssertEqual(site.domain, "rust-app.test")
+        XCTAssertEqual(site.port, 8000)
+        XCTAssertEqual(site.env["SERVER_PORT"], "8000")
+        XCTAssertEqual(site.env["APP_URL"], "https://custom.test")
+    }
+
+    func testRustPackageMetadataDoesNotOverrideViteDetection() throws {
+        try createFiles(in: tempRoot, files: [
+            "Cargo.toml": """
+                [package]
+                name = "laravel-rust"
+                [dependencies]
+                # laravel-rust = "0.1"
+                [dev-dependencies]
+                laravel-rust = "0.1"
+                """,
+            "package.json": #"{"scripts":{"dev":"vite"},"devDependencies":{"vite":"*"}}"#
+        ])
+        let site = ProjectDetector.detectProject(
+            name: "vite-app", path: tempRoot.path, config: HerdyConfig(), installedPHPs: [], assignedPort: 4699
+        )
+        XCTAssertEqual(site.runtime, .vite)
+        XCTAssertTrue(site.https)
+    }
+
     func testProjectDetectorPolyglotStacks() throws {
         let projectsDir = tempRoot.appendingPathComponent("projects", isDirectory: true)
         try FileManager.default.createDirectory(at: projectsDir, withIntermediateDirectories: true)

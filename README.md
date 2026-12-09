@@ -47,6 +47,14 @@ Quick Config mengenali skrip Vite langsung (`vite`, `vite dev`, atau `vite serve
 
 Untuk monorepo Bun yang menjalankan SvelteKit dan Elysia dengan `bun run --parallel`, Herdy menampilkan **Web Port** dan **API Port** ketika `APP_PORT` dan `API_BASE_URL` menunjuk ke port lokal yang sama. Port web menjadi tujuan domain `.test`. Saat port API diubah di Herdy, kedua variabel diteruskan ke proses saat site direstart. Kosongkan field **API Port** untuk kembali ke nilai yang terdeteksi. Untuk skrip kustom, gunakan **Command** dan pengaturan `[env]` di `herdy.toml`.
 
+## Laravel Rust Local Development
+
+Prepare the project with the [Laravel Rust installer](https://laravel.com/rust/docs/installation), configure its database in `.env`, and run `laravel migrate`. In Herdy, park or link the project directory, start core services, and click **Start Server** in the site detail.
+
+Herdy recognizes the `laravel-rust` dependency in `Cargo.toml` and runs `npm run dev` for the starter's Rust server, queue worker, and Vite Plus frontend. Projects without a `dev` script use `cargo run`. Herdy passes the upstream port as `SERVER_PORT` and sets `APP_URL` to the site's local URL. The domain uses HTTP by default to match the starter's Vite dev server. To use HTTPS with hot reload, configure TLS for Vite as well.
+
+Existing `herdy.toml` settings still take precedence. If you set `SERVER_PORT` in `[env]`, keep it equal to the site's upstream port.
+
 ## Quick Install (Idempotent — Skips Already Installed Tools)
 
 Jalankan installer berikut untuk memeriksa `caddy` dan `php-fpm` (hanya menginstall yang belum terpasang via Homebrew, lalu memasang `Herdy.app` dan CLI `herdy`):

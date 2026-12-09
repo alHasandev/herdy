@@ -111,7 +111,7 @@ public enum ProjectDetector {
             siteName: name,
             tld: config.tld
         )
-        let https = mergedOverride.https ?? true
+        let https = mergedOverride.https ?? (detected.runtime != .laravelRust)
         let command = mergedOverride.command ?? detected.command
         let docRoot = mergedOverride.documentRoot ?? detected.documentRoot
 
@@ -129,6 +129,13 @@ public enum ProjectDetector {
 
         let autoStart = mergedOverride.autoStart ?? false
         var env = mergedOverride.env ?? [:]
+        if runtime == .laravelRust {
+            env["SERVER_HOST"] = env["SERVER_HOST"] ?? "127.0.0.1"
+            env["SERVER_PORT"] = env["SERVER_PORT"] ?? String(effectivePort)
+            env["APP_URL"] = env["APP_URL"] ?? DetectedSite.urlString(
+                domain: domain, https: https, httpPort: config.httpPort, httpsPort: config.httpsPort
+            )
+        }
         let api = runtime.usesReverseProxy ? BunWebAPIPort.detect(
             in: URL(fileURLWithPath: path, isDirectory: true), command: command, webPort: effectivePort, environment: env
         ) : nil
@@ -226,6 +233,13 @@ public enum ProjectDetector {
             return InferredRuntime(runtime: .php, documentRoot: docRoot, command: nil)
         }
 
+        // Laravel Rust's starter includes Vite, but Caddy must target the Rust server.
+        if exists("Cargo.toml"), isLaravelRustProject(path: path) {
+            let scripts = readPackageManifest(path: path)["scripts"] as? [String: String]
+            let command = scripts?["dev"]?.isEmpty == false ? "npm run dev" : "cargo run"
+            return InferredRuntime(runtime: .laravelRust, documentRoot: ".", command: command)
+        }
+
         // 2. JavaScript / Node / Bun
         if exists("package.json") || exists("bunfig.toml") {
             return inferJavaScriptRuntime(path: path, port: port, exists: exists)
@@ -255,27 +269,32 @@ public enum ProjectDetector {
         return InferredRuntime(runtime: .custom, documentRoot: ".", command: nil)
     }
 
+    private static func isLaravelRustProject(path: String) -> Bool {
+        let cargoPath = (path as NSString).appendingPathComponent("Cargo.toml")
+        guard let manifest = try? String(contentsOfFile: cargoPath, encoding: .utf8) else { return false }
+        return HerdyTomlParser.lines(in: manifest).contains { line in
+            line.header == "dependencies.laravel-rust"
+                || (line.section == "dependencies" && line.key == "laravel-rust")
+        }
+    }
+
+    private static func readPackageManifest(path: String) -> [String: Any] {
+        let packageURL = URL(fileURLWithPath: path).appendingPathComponent("package.json")
+        guard let data = try? Data(contentsOf: packageURL),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return json
+    }
+
     private static func inferJavaScriptRuntime(
         path: String,
         port: Int,
         exists: (String) -> Bool
     ) -> InferredRuntime {
-        let pkgPath = (path as NSString).appendingPathComponent("package.json")
-        var scripts: [String: String] = [:]
-        var allDeps: [String: String] = [:]
-
-        if let data = try? Data(contentsOf: URL(fileURLWithPath: pkgPath)),
-           let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            if let s = json["scripts"] as? [String: String] {
-                scripts = s
-            }
-            if let deps = json["dependencies"] as? [String: String] {
-                for (k, v) in deps { allDeps[k] = v }
-            }
-            if let devDeps = json["devDependencies"] as? [String: String] {
-                for (k, v) in devDeps { allDeps[k] = v }
-            }
-        }
+        let manifest = readPackageManifest(path: path)
+        let scripts = manifest["scripts"] as? [String: String] ?? [:]
+        let dependencies = manifest["dependencies"] as? [String: String] ?? [:]
+        let devDependencies = manifest["devDependencies"] as? [String: String] ?? [:]
+        let allDeps = dependencies.merging(devDependencies) { _, devVersion in devVersion }
 
         let manager = JavaScriptPackageManager.infer(exists: exists)
         let runner = manager.rawValue

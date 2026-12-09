@@ -22,6 +22,7 @@ public enum RuntimeCategory: String, Codable, CaseIterable, Sendable {
 
 public enum RuntimeKind: String, Codable, CaseIterable, Sendable {
     case laravel
+    case laravelRust
     case symfony
     case wordpress
     case php
@@ -49,7 +50,7 @@ public enum RuntimeKind: String, Codable, CaseIterable, Sendable {
             return .javascript
         case .django, .fastapi, .flask, .python:
             return .python
-        case .rustTrunk, .rustLeptos, .rust:
+        case .laravelRust, .rustTrunk, .rustLeptos, .rust:
             return .rust
         case .staticSite:
             return .staticSite
@@ -61,6 +62,7 @@ public enum RuntimeKind: String, Codable, CaseIterable, Sendable {
     public var displayName: String {
         switch self {
         case .laravel: return "Laravel"
+        case .laravelRust: return "Laravel Rust"
         case .symfony: return "Symfony"
         case .wordpress: return "WordPress"
         case .php: return "PHP"
@@ -483,6 +485,10 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
     }
 
     public func urlString(httpPort: Int = 80, httpsPort: Int = 443) -> String {
+        Self.urlString(domain: domain, https: https, httpPort: httpPort, httpsPort: httpsPort)
+    }
+
+    static func urlString(domain: String, https: Bool, httpPort: Int, httpsPort: Int) -> String {
         if https {
             return httpsPort == 443 ? "https://\(domain)" : "https://\(domain):\(httpsPort)"
         } else {
