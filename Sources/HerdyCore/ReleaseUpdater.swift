@@ -122,6 +122,7 @@ public enum ReleaseUpdateError: LocalizedError, Equatable, Sendable {
     case invalidRepository(String)
     case noPublishedReleases(String)
     case rateLimited
+    case requestTimedOut(String)
     case httpError(Int, String)
     case invalidReleaseData(String)
     case incompatibleArchitecture(expected: String, actual: String)
@@ -136,6 +137,8 @@ public enum ReleaseUpdateError: LocalizedError, Equatable, Sendable {
             return "No published GitHub Releases found for \(repo) (if this repository is private, run 'gh auth login')."
         case .rateLimited:
             return "GitHub API rate limit exceeded. Please try again later or sign in via 'gh auth login'."
+        case .requestTimedOut(let host):
+            return "The update check timed out while contacting \(host). Check your connection to GitHub and try again."
         case .httpError(let status, let message):
             return message.isEmpty ? "GitHub API returned HTTP \(status)." : "GitHub API error (\(status)): \(message)"
         case .invalidReleaseData(let reason):
@@ -654,7 +657,7 @@ public enum GitHubReleaseClient {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
 
-        let (data, response) = try await performDataRequest(request, session: activeSession)
+        let (data, response) = try await performReleaseCheckRequest(request, session: activeSession)
         if response.statusCode == 404 {
             throw ReleaseUpdateError.noPublishedReleases(slug)
         }
@@ -669,7 +672,7 @@ public enum GitHubReleaseClient {
                 token: token,
                 timeout: 20
             )
-            let (rawManifest, manifestResp) = try await performDataRequest(manifestRequest, session: activeSession)
+            let (rawManifest, manifestResp) = try await performReleaseCheckRequest(manifestRequest, session: activeSession)
             try validateHTTPResponse(manifestResp, data: rawManifest)
             manifestData = rawManifest
         } else {
@@ -728,6 +731,26 @@ public enum GitHubReleaseClient {
 
     private static func makeEphemeralSession() -> URLSession {
         URLSession(configuration: .ephemeral, delegate: GitHubRedirectDelegate(), delegateQueue: nil)
+    }
+
+    private static func performReleaseCheckRequest(
+        _ request: URLRequest,
+        session: URLSession
+    ) async throws -> (Data, HTTPURLResponse) {
+        do {
+            return try await performDataRequest(request, session: session)
+        } catch let error as URLError where error.code == .timedOut {
+            try Task.checkCancellation()
+            // Keep the additional wait short if GitHub is still unreachable.
+            var retry = request
+            retry.timeoutInterval = 10
+            do {
+                return try await performDataRequest(retry, session: session)
+            } catch let retryError as URLError where retryError.code == .timedOut {
+                let host = retryError.failingURL?.host ?? request.url?.host ?? "GitHub"
+                throw ReleaseUpdateError.requestTimedOut(host)
+            }
+        }
     }
 
     private static func performDataRequest(_ request: URLRequest, session: URLSession) async throws -> (Data, HTTPURLResponse) {
