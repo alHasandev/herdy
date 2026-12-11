@@ -5,6 +5,13 @@ import SwiftUI
 final class HerdyAppDelegate: NSObject, NSApplicationDelegate {
     weak var viewModel: AppViewModel?
     weak var dbViewModel: HerdyDBViewModel?
+    var openWindow: OpenWindowAction?
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard !hasVisibleWindows, let openWindow else { return true }
+        openWindow(id: "dashboard")
+        return false
+    }
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
@@ -17,6 +24,7 @@ final class HerdyAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct HerdyDesktopApp: App {
     @NSApplicationDelegateAdaptor(HerdyAppDelegate.self) private var appDelegate
+    @Environment(\.openWindow) private var openWindow
     @StateObject private var viewModel: AppViewModel
     @StateObject private var dbViewModel: HerdyDBViewModel
     private let codeGraphIndex = CodeGraphIndex()
@@ -33,6 +41,7 @@ struct HerdyDesktopApp: App {
                 .frame(minWidth: 920, minHeight: 600)
                 .onAppear {
                     appDelegate.viewModel = viewModel
+                    appDelegate.openWindow = openWindow
                 }
         }
         .defaultSize(width: 1060, height: 700)
