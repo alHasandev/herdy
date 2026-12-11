@@ -155,6 +155,7 @@ final class HerdyCoreTests: XCTestCase {
         api.terminate()
         api.waitUntilExit()
         wait(for: [stopped], timeout: 5)
+        observer.onStateChange = nil
         XCTAssertEqual(observer.state(for: site.id), .stopped)
         XCTAssertTrue(web.isRunning)
         XCTAssertThrowsError(try supervisor.attach(site: site))
