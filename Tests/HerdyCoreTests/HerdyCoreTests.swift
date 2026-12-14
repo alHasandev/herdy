@@ -1625,6 +1625,77 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertNil(unauthed.value(forHTTPHeaderField: "Authorization"))
     }
 
+    func testReleaseFeedParserResolvesStandaloneManifestAndRejectsUnsafeAsset() throws {
+        let shaHex = String(repeating: "b", count: 64)
+        let manifest = """
+        {
+          "version": "0.3.5",
+          "build": 96,
+          "commit": "7720a33d36e5490bd2b5834ea5827d61bd7fb8bc",
+          "arch": "arm64",
+          "asset": "Herdy-0.3.5.dmg",
+          "sha256": "\(shaHex.uppercased())"
+        }
+        """
+
+        let pinned = try ReleaseFeedParser.resolveRelease(
+            fromManifestData: Data(manifest.utf8),
+            repository: "alHasandev/herdy",
+            tagName: "v0.3.5-build.96"
+        )
+        XCTAssertEqual(pinned.tagName, "v0.3.5-build.96")
+        XCTAssertEqual(pinned.sha256, shaHex)
+        XCTAssertEqual(
+            pinned.downloadURL.absoluteString,
+            "https://github.com/alHasandev/herdy/releases/download/v0.3.5-build.96/Herdy-0.3.5.dmg"
+        )
+        XCTAssertEqual(
+            pinned.checksumURL?.absoluteString,
+            "https://github.com/alHasandev/herdy/releases/download/v0.3.5-build.96/Herdy-0.3.5.dmg.sha256"
+        )
+        XCTAssertEqual(
+            pinned.releasePageURL?.absoluteString,
+            "https://github.com/alHasandev/herdy/releases/tag/v0.3.5-build.96"
+        )
+        XCTAssertNil(pinned.downloadAPIURL)
+        XCTAssertNil(pinned.checksumAPIURL)
+
+        let unpinned = try ReleaseFeedParser.resolveRelease(
+            fromManifestData: Data(manifest.utf8),
+            repository: "alHasandev/herdy",
+            tagName: nil
+        )
+        XCTAssertEqual(unpinned.tagName, "v0.3.5-build.96")
+        XCTAssertEqual(
+            unpinned.downloadURL.absoluteString,
+            "https://github.com/alHasandev/herdy/releases/latest/download/Herdy-0.3.5.dmg"
+        )
+        XCTAssertEqual(
+            unpinned.releasePageURL?.absoluteString,
+            "https://github.com/alHasandev/herdy/releases/latest"
+        )
+
+        for unsafeAsset in ["../evil.dmg", "dir/Herdy.dmg"] {
+            let badManifest = """
+            {
+              "version": "0.3.5",
+              "build": 96,
+              "asset": "\(unsafeAsset)"
+            }
+            """
+            XCTAssertThrowsError(
+                try ReleaseFeedParser.resolveRelease(
+                    fromManifestData: Data(badManifest.utf8),
+                    repository: "alHasandev/herdy"
+                )
+            ) { error in
+                guard case ReleaseUpdateError.invalidReleaseData = error else {
+                    return XCTFail("Expected invalidReleaseData, got \(error)")
+                }
+            }
+        }
+    }
+
     func testRuntimeManagerUninstallPlansMatchingAndSafeExecution() throws {
         let tempHome = tempRoot.appendingPathComponent("home", isDirectory: true)
         let paths = HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy-home", isDirectory: true))

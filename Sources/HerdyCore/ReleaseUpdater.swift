@@ -395,49 +395,75 @@ public enum ReleaseFeedParser {
         )
     }
 
+    private struct ValidatedManifest {
+        let version: String
+        let buildNumber: Int
+        let commit: String?
+        let arch: String?
+        let asset: String
+        let sha256: String?
+    }
+
+    private static func decodeValidatedManifest(_ data: Data) throws -> ValidatedManifest {
+        let manifest: RawManifest
+        do {
+            manifest = try JSONDecoder().decode(RawManifest.self, from: data)
+        } catch {
+            throw ReleaseUpdateError.invalidReleaseData("Could not decode herdy-release.json.")
+        }
+
+        let version = manifest.version.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else {
+            throw ReleaseUpdateError.invalidReleaseData("Manifest version '\(version)' is not major.minor.patch.")
+        }
+        guard let buildNumber = manifest.build.intValue, buildNumber > 0 else {
+            throw ReleaseUpdateError.invalidReleaseData("Manifest build number must be a positive integer.")
+        }
+        let commit = manifest.commit?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        if let commit, commit.range(of: #"^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"#, options: .regularExpression) == nil {
+            throw ReleaseUpdateError.invalidReleaseData("Manifest commit hash is invalid.")
+        }
+
+        let asset = manifest.asset.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !asset.isEmpty else {
+            throw ReleaseUpdateError.invalidReleaseData("Manifest asset filename is empty.")
+        }
+
+        var resolvedSHA: String?
+        if let manifestSHA = manifest.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
+            guard manifestSHA.range(of: #"^[0-9a-fA-F]{64}$"#, options: .regularExpression) != nil else {
+                throw ReleaseUpdateError.invalidReleaseData("Manifest SHA-256 value is invalid.")
+            }
+            resolvedSHA = manifestSHA.lowercased()
+        }
+
+        return ValidatedManifest(
+            version: version,
+            buildNumber: buildNumber,
+            commit: commit?.lowercased(),
+            arch: manifest.arch?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+            asset: asset,
+            sha256: resolvedSHA
+        )
+    }
+
     public static func resolveRelease(from release: ParsedGitHubRelease, manifestData: Data?) throws -> ReleaseBuild {
         if let manifestData {
-            let manifest: RawManifest
-            do {
-                manifest = try JSONDecoder().decode(RawManifest.self, from: manifestData)
-            } catch {
-                throw ReleaseUpdateError.invalidReleaseData("Could not decode herdy-release.json.")
-            }
-
-            let version = manifest.version.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard version.range(of: #"^[0-9]+\.[0-9]+\.[0-9]+$"#, options: .regularExpression) != nil else {
-                throw ReleaseUpdateError.invalidReleaseData("Manifest version '\(version)' is not major.minor.patch.")
-            }
-            guard let buildNumber = manifest.build.intValue, buildNumber > 0 else {
-                throw ReleaseUpdateError.invalidReleaseData("Manifest build number must be a positive integer.")
-            }
-            let commit = manifest.commit?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
-            if let commit, commit.range(of: #"^([0-9a-fA-F]{40}|[0-9a-fA-F]{64})$"#, options: .regularExpression) == nil {
-                throw ReleaseUpdateError.invalidReleaseData("Manifest commit hash is invalid.")
-            }
+            let manifest = try decodeValidatedManifest(manifestData)
 
             guard let matchedAsset = release.assets.first(where: { $0.name == manifest.asset }) else {
                 throw ReleaseUpdateError.invalidReleaseData("Release asset '\(manifest.asset)' listed in manifest was not found.")
             }
 
-            var resolvedSHA: String?
-            if let manifestSHA = manifest.sha256?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty {
-                guard manifestSHA.range(of: #"^[0-9a-fA-F]{64}$"#, options: .regularExpression) != nil else {
-                    throw ReleaseUpdateError.invalidReleaseData("Manifest SHA-256 value is invalid.")
-                }
-                resolvedSHA = manifestSHA.lowercased()
-            } else if let apiDigest = matchedAsset.sha256Digest {
-                resolvedSHA = apiDigest
-            }
-
+            let resolvedSHA = manifest.sha256 ?? matchedAsset.sha256Digest
             let checksumAsset = release.assets.first(where: { $0.name == "\(matchedAsset.name).sha256" })
 
             return ReleaseBuild(
-                version: version,
-                buildNumber: buildNumber,
-                commit: commit?.lowercased(),
+                version: manifest.version,
+                buildNumber: manifest.buildNumber,
+                commit: manifest.commit,
                 tagName: release.tagName,
-                arch: manifest.arch?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty,
+                arch: manifest.arch,
                 assetName: matchedAsset.name,
                 downloadURL: matchedAsset.downloadURL,
                 downloadAPIURL: matchedAsset.apiURL,
@@ -472,6 +498,70 @@ public enum ReleaseFeedParser {
             checksumAPIURL: checksumAsset?.apiURL,
             sha256: dmgAsset.sha256Digest,
             releasePageURL: release.htmlURL
+        )
+    }
+
+    public static func resolveRelease(
+        fromManifestData manifestData: Data,
+        repository: String,
+        tagName: String? = nil
+    ) throws -> ReleaseBuild {
+        guard let slug = ReleaseRepository.parse(repository) else {
+            throw ReleaseUpdateError.invalidRepository(repository)
+        }
+
+        let manifest = try decodeValidatedManifest(manifestData)
+        guard manifest.asset != ".",
+              manifest.asset != "..",
+              manifest.asset.range(of: #"^[A-Za-z0-9._-]+$"#, options: .regularExpression) != nil else {
+            throw ReleaseUpdateError.invalidReleaseData("Manifest asset filename '\(manifest.asset)' is invalid.")
+        }
+
+        let trimmedTag = tagName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeTag: String?
+        if let trimmedTag,
+           !trimmedTag.isEmpty,
+           trimmedTag != ".",
+           trimmedTag != "..",
+           trimmedTag.range(of: #"^[A-Za-z0-9._+-]+$"#, options: .regularExpression) != nil {
+            safeTag = trimmedTag
+        } else {
+            safeTag = nil
+        }
+
+        let resolvedTag = safeTag ?? "v\(manifest.version)-build.\(manifest.buildNumber)"
+        let baseURLString: String
+        let pageURLString: String
+        if let safeTag {
+            baseURLString = "https://github.com/\(slug)/releases/download/\(safeTag)"
+            pageURLString = "https://github.com/\(slug)/releases/tag/\(safeTag)"
+        } else {
+            baseURLString = "https://github.com/\(slug)/releases/latest/download"
+            pageURLString = "https://github.com/\(slug)/releases/latest"
+        }
+
+        guard let downloadURL = URL(string: "\(baseURLString)/\(manifest.asset)"),
+              let checksumURL = URL(string: "\(baseURLString)/\(manifest.asset).sha256"),
+              let releasePageURL = URL(string: pageURLString),
+              isAllowedDownloadURL(downloadURL),
+              isAllowedDownloadURL(checksumURL),
+              isAllowedDownloadURL(releasePageURL) else {
+            throw ReleaseUpdateError.invalidReleaseData("Could not construct valid GitHub download URLs for \(slug).")
+        }
+
+        return ReleaseBuild(
+            version: manifest.version,
+            buildNumber: manifest.buildNumber,
+            commit: manifest.commit,
+            tagName: resolvedTag,
+            arch: manifest.arch,
+            assetName: manifest.asset,
+            downloadURL: downloadURL,
+            downloadAPIURL: nil,
+            checksumURL: checksumURL,
+            checksumAPIURL: nil,
+            sha256: manifest.sha256,
+            releasePageURL: releasePageURL
         )
     }
 
@@ -552,6 +642,20 @@ public enum ReleaseChecksum {
 }
 
 private final class GitHubRedirectDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let expectedSlug: String?
+    private let lock = NSLock()
+    private var _observedReleaseTag: String?
+
+    init(expectedSlug: String? = nil) {
+        self.expectedSlug = expectedSlug
+    }
+
+    var observedReleaseTag: String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _observedReleaseTag
+    }
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -562,6 +666,21 @@ private final class GitHubRedirectDelegate: NSObject, URLSessionTaskDelegate, @u
         guard let url = request.url, ReleaseFeedParser.isAllowedDownloadURL(url) else {
             completionHandler(nil)
             return
+        }
+        if url.host?.lowercased() == "github.com" {
+            let parts = url.pathComponents
+            if parts.count == 7,
+               parts[3] == "releases",
+               parts[4] == "download",
+               parts[6] == "herdy-release.json",
+               !parts[5].isEmpty {
+                let matchesSlug = expectedSlug.map { "\($0)".caseInsensitiveCompare("\(parts[1])/\(parts[2])") == .orderedSame } ?? true
+                if matchesSlug {
+                    lock.lock()
+                    _observedReleaseTag = parts[5]
+                    lock.unlock()
+                }
+            }
         }
         var nextRequest = request
         if url.host?.lowercased() != "api.github.com" {
@@ -645,7 +764,8 @@ public enum GitHubReleaseClient {
             throw ReleaseUpdateError.invalidRepository(repository)
         }
 
-        let ownedSession = session == nil ? makeEphemeralSession() : nil
+        let redirectDelegate = session == nil ? GitHubRedirectDelegate(expectedSlug: slug) : nil
+        let ownedSession = redirectDelegate.map { makeEphemeralSession(delegate: $0) }
         defer { ownedSession?.finishTasksAndInvalidate() }
         let activeSession = session ?? ownedSession!
 
@@ -661,7 +781,15 @@ public enum GitHubReleaseClient {
         if response.statusCode == 404 {
             throw ReleaseUpdateError.noPublishedReleases(slug)
         }
-        try validateHTTPResponse(response, data: data)
+        do {
+            try validateHTTPResponse(response, data: data)
+        } catch ReleaseUpdateError.rateLimited {
+            return try await fetchLatestPublicReleaseManifest(
+                slug: slug,
+                redirectDelegate: redirectDelegate,
+                session: activeSession
+            )
+        }
 
         let parsed = try ReleaseFeedParser.parseGitHubReleaseJSON(data)
         let manifestData: Data?
@@ -729,8 +857,39 @@ public enum GitHubReleaseClient {
         try fm.moveItem(at: tempURL, to: destination)
     }
 
-    private static func makeEphemeralSession() -> URLSession {
-        URLSession(configuration: .ephemeral, delegate: GitHubRedirectDelegate(), delegateQueue: nil)
+    private static func makeEphemeralSession(delegate: GitHubRedirectDelegate = GitHubRedirectDelegate()) -> URLSession {
+        URLSession(configuration: .ephemeral, delegate: delegate, delegateQueue: nil)
+    }
+
+    private static func fetchLatestPublicReleaseManifest(
+        slug: String,
+        redirectDelegate: GitHubRedirectDelegate?,
+        session: URLSession
+    ) async throws -> ReleaseBuild {
+        guard let manifestURL = URL(string: "https://github.com/\(slug)/releases/latest/download/herdy-release.json") else {
+            throw ReleaseUpdateError.rateLimited
+        }
+
+        var manifestRequest = URLRequest(url: manifestURL)
+        manifestRequest.timeoutInterval = 20
+        manifestRequest.setValue("Herdy", forHTTPHeaderField: "User-Agent")
+
+        let rawManifest: Data
+        let manifestResp: HTTPURLResponse
+        do {
+            (rawManifest, manifestResp) = try await performReleaseCheckRequest(manifestRequest, session: session)
+        } catch {
+            throw ReleaseUpdateError.rateLimited
+        }
+        guard (200...299).contains(manifestResp.statusCode) else {
+            throw ReleaseUpdateError.rateLimited
+        }
+
+        return try ReleaseFeedParser.resolveRelease(
+            fromManifestData: rawManifest,
+            repository: slug,
+            tagName: redirectDelegate?.observedReleaseTag
+        )
     }
 
     private static func performReleaseCheckRequest(
