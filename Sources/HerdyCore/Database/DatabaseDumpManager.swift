@@ -431,7 +431,10 @@ public struct DatabaseDumpManager: Sendable {
             guard options.format != .pgCustom else {
                 throw DatabaseClientError.unsupportedOperation("PostgreSQL custom dump format is not supported for MySQL.")
             }
-            guard let dumpPath = DatabaseClientLocator.findMySQLDumpBinary(paths: paths) else {
+            guard let dumpPath = DatabaseClientLocator.findMySQLDumpBinary(
+                preferredBinDirectory: config.clientBinDirectory,
+                paths: paths
+            ) else {
                 throw DatabaseClientError.binaryNotFound(.mysql, "Install MySQL via Herdy Services or `brew install mysql-client`.")
             }
 
@@ -506,7 +509,10 @@ public struct DatabaseDumpManager: Sendable {
             }
 
         case .postgresql:
-            guard let pgDumpPath = DatabaseClientLocator.findPgDumpBinary(paths: paths) else {
+            guard let pgDumpPath = DatabaseClientLocator.findPgDumpBinary(
+                preferredBinDirectory: config.clientBinDirectory,
+                paths: paths
+            ) else {
                 throw DatabaseClientError.binaryNotFound(.postgresql, "Install PostgreSQL via Herdy Services or `brew install libpq`.")
             }
 
@@ -591,7 +597,10 @@ public struct DatabaseDumpManager: Sendable {
             guard detectedFormat != .pgCustomArchive else {
                 throw DatabaseClientError.unsupportedOperation("PostgreSQL custom archive (.dump) cannot be imported into MySQL.")
             }
-            guard let mysqlPath = DatabaseClientLocator.findMySQLBinary(paths: paths) else {
+            guard let mysqlPath = DatabaseClientLocator.findMySQLBinary(
+                preferredBinDirectory: config.clientBinDirectory,
+                paths: paths
+            ) else {
                 throw DatabaseClientError.binaryNotFound(.mysql, "Install MySQL via Herdy Services or `brew install mysql-client`.")
             }
 
@@ -692,7 +701,10 @@ public struct DatabaseDumpManager: Sendable {
             let result: StreamingRunResult
             switch detectedFormat {
             case .pgCustomArchive:
-                guard let pgRestorePath = DatabaseClientLocator.findPgRestoreBinary(paths: paths) else {
+                guard let pgRestorePath = DatabaseClientLocator.findPgRestoreBinary(
+                    preferredBinDirectory: config.clientBinDirectory,
+                    paths: paths
+                ) else {
                     throw DatabaseClientError.binaryNotFound(.postgresql, "Install PostgreSQL via Herdy Services or `brew install libpq`.")
                 }
                 let args = Self.buildPgRestoreArguments(config: config, options: options)
@@ -703,7 +715,10 @@ public struct DatabaseDumpManager: Sendable {
                 )
 
             case .plainSQL:
-                guard let psqlPath = DatabaseClientLocator.findPsqlBinary(paths: paths) else {
+                guard let psqlPath = DatabaseClientLocator.findPsqlBinary(
+                    preferredBinDirectory: config.clientBinDirectory,
+                    paths: paths
+                ) else {
                     throw DatabaseClientError.binaryNotFound(.postgresql, "Install PostgreSQL via Herdy Services or `brew install libpq`.")
                 }
                 let args = Self.buildPsqlImportArguments(config: config, options: options, useStdin: false)
@@ -714,7 +729,10 @@ public struct DatabaseDumpManager: Sendable {
                 )
 
             case .gzipSQL:
-                guard let psqlPath = DatabaseClientLocator.findPsqlBinary(paths: paths) else {
+                guard let psqlPath = DatabaseClientLocator.findPsqlBinary(
+                    preferredBinDirectory: config.clientBinDirectory,
+                    paths: paths
+                ) else {
                     throw DatabaseClientError.binaryNotFound(.postgresql, "Install PostgreSQL via Herdy Services or `brew install libpq`.")
                 }
                 let args = Self.buildPsqlImportArguments(config: config, options: options, useStdin: true)

@@ -10,121 +10,310 @@ public struct ProcessExecutionOutput: Sendable {
 public enum DatabaseClientLocator {
     public static func findMySQLBinary(
         preferredVersion: String? = nil,
+        preferredBinDirectory: String? = nil,
         paths: HerdyPaths = HerdyPaths()
     ) -> String? {
-        findMySQLFamilyTool("mysql", preferredVersion: preferredVersion, paths: paths)
+        findMySQLFamilyTool(
+            "mysql",
+            preferredVersion: preferredVersion,
+            preferredBinDirectory: preferredBinDirectory,
+            paths: paths
+        )
     }
 
     public static func findMySQLDumpBinary(
         preferredVersion: String? = nil,
+        preferredBinDirectory: String? = nil,
         paths: HerdyPaths = HerdyPaths()
     ) -> String? {
-        findMySQLFamilyTool("mysqldump", preferredVersion: preferredVersion, paths: paths)
+        findMySQLFamilyTool(
+            "mysqldump",
+            preferredVersion: preferredVersion,
+            preferredBinDirectory: preferredBinDirectory,
+            paths: paths
+        )
     }
 
     public static func findPsqlBinary(
         preferredVersion: String? = nil,
+        preferredBinDirectory: String? = nil,
         paths: HerdyPaths = HerdyPaths()
     ) -> String? {
-        findPostgreSQLFamilyTool("psql", preferredVersion: preferredVersion, paths: paths)
+        findPostgreSQLFamilyTool(
+            "psql",
+            preferredVersion: preferredVersion,
+            preferredBinDirectory: preferredBinDirectory,
+            paths: paths
+        )
     }
 
     public static func findPgDumpBinary(
         preferredVersion: String? = nil,
+        preferredBinDirectory: String? = nil,
         paths: HerdyPaths = HerdyPaths()
     ) -> String? {
-        findPostgreSQLFamilyTool("pg_dump", preferredVersion: preferredVersion, paths: paths)
+        findPostgreSQLFamilyTool(
+            "pg_dump",
+            preferredVersion: preferredVersion,
+            preferredBinDirectory: preferredBinDirectory,
+            paths: paths
+        )
     }
 
     public static func findPgRestoreBinary(
         preferredVersion: String? = nil,
+        preferredBinDirectory: String? = nil,
         paths: HerdyPaths = HerdyPaths()
     ) -> String? {
-        findPostgreSQLFamilyTool("pg_restore", preferredVersion: preferredVersion, paths: paths)
+        findPostgreSQLFamilyTool(
+            "pg_restore",
+            preferredVersion: preferredVersion,
+            preferredBinDirectory: preferredBinDirectory,
+            paths: paths
+        )
     }
 
     private static func findMySQLFamilyTool(
         _ toolName: String,
         preferredVersion: String?,
+        preferredBinDirectory: String?,
         paths: HerdyPaths
     ) -> String? {
-        let fm = FileManager.default
-        var candidates: [String] = []
-
         let discovered = ServiceCatalog.discoverVersions(for: .mysql, paths: paths)
+        var discoveredDirs: [String] = []
         if let preferredVersion, !preferredVersion.isEmpty {
             for ver in discovered where ver.version == preferredVersion {
-                candidates.append((ver.binDir as NSString).appendingPathComponent(toolName))
+                discoveredDirs.append(ver.binDir)
             }
         }
         for ver in discovered {
-            candidates.append((ver.binDir as NSString).appendingPathComponent(toolName))
+            discoveredDirs.append(ver.binDir)
         }
 
-        let optRoots = ["/opt/homebrew/opt", "/usr/local/opt"]
+        return findMySQLFamilyTool(
+            toolName,
+            preferredBinDirectory: preferredBinDirectory,
+            discoveredBinDirs: discoveredDirs,
+            runningBinDirs: {
+                LocalDatabaseDetector.detectRunningServices(paths: paths)
+                    .filter { $0.engine == .mysql }
+                    .compactMap(\.binaryDirectory)
+            }
+        )
+    }
+
+    static func findMySQLFamilyTool(
+        _ toolName: String,
+        preferredBinDirectory: String? = nil,
+        discoveredBinDirs: [String] = [],
+        optRoots: [String] = ["/opt/homebrew/opt", "/usr/local/opt"],
+        standardBinDirs: [String] = ["/opt/homebrew/bin", "/usr/local/bin"],
+        dbnginRoot: String = "/Users/Shared/DBngin",
+        mysqlInstallerRoot: String = "/usr/local",
+        mampRoot: String = "/Applications/MAMP/Library/bin",
+        herdRoot: String = NSString(string: "~/Library/Application Support/Herd").expandingTildeInPath,
+        pathEnv: String? = ProcessInfo.processInfo.environment["PATH"],
+        runningBinDirs: () -> [String] = { [] }
+    ) -> String? {
+        let fm = FileManager.default
+        let toolNames = mysqlFamilyToolAliases(for: toolName)
+        var candidateDirs: [String] = []
+
+        if let preferredBinDirectory {
+            let expanded = NSString(string: preferredBinDirectory).expandingTildeInPath
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !expanded.isEmpty {
+                candidateDirs.append(expanded)
+            }
+        }
+
+        candidateDirs.append(contentsOf: discoveredBinDirs)
+
         for root in optRoots {
-            if let entries = try? fm.contentsOfDirectory(atPath: root) {
-                for entry in entries.sorted().reversed()
-                    where entry == "mysql" || entry.hasPrefix("mysql@") || entry == "mysql-client" || entry.hasPrefix("mysql-client@") {
-                    candidates.append((root as NSString).appendingPathComponent("\(entry)/bin/\(toolName)"))
-                }
+            let entries = sortedDirectoryEntriesDescending(at: root, fileManager: fm)
+            for entry in entries
+                where entry == "mysql" || entry.hasPrefix("mysql@") || entry == "mysql-client" || entry.hasPrefix("mysql-client@") {
+                candidateDirs.append((root as NSString).appendingPathComponent("\(entry)/bin"))
+            }
+            for entry in entries where entry == "mariadb" || entry.hasPrefix("mariadb@") {
+                candidateDirs.append((root as NSString).appendingPathComponent("\(entry)/bin"))
             }
         }
 
-        candidates.append(contentsOf: [
-            "/opt/homebrew/bin/\(toolName)",
-            "/usr/local/bin/\(toolName)"
-        ])
+        candidateDirs.append(contentsOf: standardBinDirs)
 
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
+        // DBngin
+        let dbnginMySQLRoot = (dbnginRoot as NSString).appendingPathComponent("mysql")
+        for versionDir in sortedDirectoryEntriesDescending(at: dbnginMySQLRoot, fileManager: fm) {
+            candidateDirs.append((dbnginMySQLRoot as NSString).appendingPathComponent("\(versionDir)/bin"))
+        }
+        let dbnginMariaDBRoot = (dbnginRoot as NSString).appendingPathComponent("mariadb")
+        for versionDir in sortedDirectoryEntriesDescending(at: dbnginMariaDBRoot, fileManager: fm) {
+            candidateDirs.append((dbnginMariaDBRoot as NSString).appendingPathComponent("\(versionDir)/bin"))
+        }
+
+        // Official MySQL Installer
+        candidateDirs.append((mysqlInstallerRoot as NSString).appendingPathComponent("mysql/bin"))
+        for entry in sortedDirectoryEntriesDescending(at: mysqlInstallerRoot, fileManager: fm) where entry.hasPrefix("mysql-") {
+            candidateDirs.append((mysqlInstallerRoot as NSString).appendingPathComponent("\(entry)/bin"))
+        }
+
+        // MAMP
+        for entry in sortedDirectoryEntriesDescending(at: mampRoot, fileManager: fm) where entry.hasPrefix("mysql") {
+            candidateDirs.append((mampRoot as NSString).appendingPathComponent("\(entry)/bin"))
+        }
+        candidateDirs.append(mampRoot)
+
+        // Laravel Herd
+        let herdBin = (herdRoot as NSString).appendingPathComponent("bin")
+        candidateDirs.append(herdBin)
+        let herdMySQLRoot = (herdBin as NSString).appendingPathComponent("services/mysql")
+        for entry in sortedDirectoryEntriesDescending(at: herdMySQLRoot, fileManager: fm) {
+            candidateDirs.append((herdMySQLRoot as NSString).appendingPathComponent("\(entry)/bin"))
+        }
+
+        if let pathEnv {
             for dir in pathEnv.split(separator: ":") {
-                candidates.append((String(dir) as NSString).appendingPathComponent(toolName))
+                candidateDirs.append(String(dir))
             }
         }
 
-        return candidates.first { fm.isExecutableFile(atPath: $0) }
+        if let found = firstExecutable(for: toolNames, in: candidateDirs, fileManager: fm) {
+            return found
+        }
+
+        return firstExecutable(for: toolNames, in: runningBinDirs(), fileManager: fm)
     }
 
     private static func findPostgreSQLFamilyTool(
         _ toolName: String,
         preferredVersion: String?,
+        preferredBinDirectory: String?,
         paths: HerdyPaths
     ) -> String? {
-        let fm = FileManager.default
-        var candidates: [String] = []
-
         let discovered = ServiceCatalog.discoverVersions(for: .postgresql, paths: paths)
+        var discoveredDirs: [String] = []
         if let preferredVersion, !preferredVersion.isEmpty {
             for ver in discovered where ver.version == preferredVersion {
-                candidates.append((ver.binDir as NSString).appendingPathComponent(toolName))
+                discoveredDirs.append(ver.binDir)
             }
         }
         for ver in discovered {
-            candidates.append((ver.binDir as NSString).appendingPathComponent(toolName))
+            discoveredDirs.append(ver.binDir)
         }
 
-        let optRoots = ["/opt/homebrew/opt", "/usr/local/opt"]
+        return findPostgreSQLFamilyTool(
+            toolName,
+            preferredBinDirectory: preferredBinDirectory,
+            discoveredBinDirs: discoveredDirs,
+            runningBinDirs: {
+                LocalDatabaseDetector.detectRunningServices(paths: paths)
+                    .filter { $0.engine == .postgresql }
+                    .compactMap(\.binaryDirectory)
+            }
+        )
+    }
+
+    static func findPostgreSQLFamilyTool(
+        _ toolName: String,
+        preferredBinDirectory: String? = nil,
+        discoveredBinDirs: [String] = [],
+        optRoots: [String] = ["/opt/homebrew/opt", "/usr/local/opt"],
+        standardBinDirs: [String] = ["/opt/homebrew/bin", "/usr/local/bin"],
+        dbnginRoot: String = "/Users/Shared/DBngin",
+        postgresAppVersionsRoot: String = "/Applications/Postgres.app/Contents/Versions",
+        edbPostgresRoot: String = "/Library/PostgreSQL",
+        herdRoot: String = NSString(string: "~/Library/Application Support/Herd").expandingTildeInPath,
+        pathEnv: String? = ProcessInfo.processInfo.environment["PATH"],
+        runningBinDirs: () -> [String] = { [] }
+    ) -> String? {
+        let fm = FileManager.default
+        let toolNames = [toolName]
+        var candidateDirs: [String] = []
+
+        if let preferredBinDirectory {
+            let expanded = NSString(string: preferredBinDirectory).expandingTildeInPath
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !expanded.isEmpty {
+                candidateDirs.append(expanded)
+            }
+        }
+
+        candidateDirs.append(contentsOf: discoveredBinDirs)
+
         for root in optRoots {
-            if let entries = try? fm.contentsOfDirectory(atPath: root) {
-                for entry in entries.sorted().reversed()
-                    where entry == "postgresql" || entry.hasPrefix("postgresql@") || entry == "libpq" {
-                    candidates.append((root as NSString).appendingPathComponent("\(entry)/bin/\(toolName)"))
+            let entries = sortedDirectoryEntriesDescending(at: root, fileManager: fm)
+            for entry in entries
+                where entry == "postgresql" || entry.hasPrefix("postgresql@") || entry == "libpq" || entry.hasPrefix("libpq@") {
+                candidateDirs.append((root as NSString).appendingPathComponent("\(entry)/bin"))
+            }
+        }
+
+        candidateDirs.append(contentsOf: standardBinDirs)
+
+        // DBngin
+        let dbnginPostgresRoot = (dbnginRoot as NSString).appendingPathComponent("postgresql")
+        for versionDir in sortedDirectoryEntriesDescending(at: dbnginPostgresRoot, fileManager: fm) {
+            candidateDirs.append((dbnginPostgresRoot as NSString).appendingPathComponent("\(versionDir)/bin"))
+        }
+
+        // Postgres.app
+        candidateDirs.append((postgresAppVersionsRoot as NSString).appendingPathComponent("latest/bin"))
+        for versionDir in sortedDirectoryEntriesDescending(at: postgresAppVersionsRoot, fileManager: fm) where versionDir != "latest" {
+            candidateDirs.append((postgresAppVersionsRoot as NSString).appendingPathComponent("\(versionDir)/bin"))
+        }
+
+        // Official PostgreSQL Installer (EDB)
+        for versionDir in sortedDirectoryEntriesDescending(at: edbPostgresRoot, fileManager: fm) {
+            candidateDirs.append((edbPostgresRoot as NSString).appendingPathComponent("\(versionDir)/bin"))
+        }
+
+        // Laravel Herd
+        candidateDirs.append((herdRoot as NSString).appendingPathComponent("bin"))
+
+        if let pathEnv {
+            for dir in pathEnv.split(separator: ":") {
+                candidateDirs.append(String(dir))
+            }
+        }
+
+        if let found = firstExecutable(for: toolNames, in: candidateDirs, fileManager: fm) {
+            return found
+        }
+
+        return firstExecutable(for: toolNames, in: runningBinDirs(), fileManager: fm)
+    }
+
+    private static func mysqlFamilyToolAliases(for toolName: String) -> [String] {
+        switch toolName {
+        case "mysql":
+            return ["mysql", "mariadb"]
+        case "mysqldump":
+            return ["mysqldump", "mariadb-dump"]
+        default:
+            return [toolName]
+        }
+    }
+
+    private static func sortedDirectoryEntriesDescending(at root: String, fileManager: FileManager) -> [String] {
+        guard let entries = try? fileManager.contentsOfDirectory(atPath: root) else {
+            return []
+        }
+        return entries
+            .filter { !$0.hasPrefix(".") }
+            .sorted { $0.localizedStandardCompare($1) == .orderedDescending }
+    }
+
+    private static func firstExecutable(for toolNames: [String], in binDirs: [String], fileManager: FileManager) -> String? {
+        for dir in binDirs where !dir.isEmpty {
+            for toolName in toolNames {
+                let path = (dir as NSString).appendingPathComponent(toolName)
+                if fileManager.isExecutableFile(atPath: path) {
+                    return path
                 }
             }
         }
-
-        candidates.append(contentsOf: [
-            "/opt/homebrew/bin/\(toolName)",
-            "/usr/local/bin/\(toolName)"
-        ])
-
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            for dir in pathEnv.split(separator: ":") {
-                candidates.append((String(dir) as NSString).appendingPathComponent(toolName))
-            }
-        }
-
-        return candidates.first { fm.isExecutableFile(atPath: $0) }
+        return nil
     }
 
     public static func runProcessAsync(
@@ -142,8 +331,10 @@ public enum DatabaseClientLocator {
                 process.arguments = arguments
 
                 var env = ProcessInfo.processInfo.environment
+                let execDir = (executable as NSString).deletingLastPathComponent
                 let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-                env["PATH"] = "/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:\(basePath)"
+                let execPrefix = execDir.isEmpty ? "" : "\(execDir):"
+                env["PATH"] = "\(execPrefix)/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:\(basePath)"
                 for (k, v) in extraEnvironment {
                     env[k] = v
                 }

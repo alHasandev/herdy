@@ -385,7 +385,10 @@ public struct PostgreSQLClient: Sendable {
         database: String?,
         sql: String
     ) async throws -> QueryExecutionResult {
-        guard let psqlPath = DatabaseClientLocator.findPsqlBinary(paths: paths) else {
+        guard let psqlPath = DatabaseClientLocator.findPsqlBinary(
+            preferredBinDirectory: config.clientBinDirectory,
+            paths: paths
+        ) else {
             throw DatabaseClientError.binaryNotFound(.postgresql, "Install PostgreSQL via Herdy Services or `brew install libpq`.")
         }
 

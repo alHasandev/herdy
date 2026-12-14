@@ -24,6 +24,7 @@ public struct DetectedLocalDatabaseService: Identifiable, Equatable, Hashable, S
     public let source: String
     public let dataDirectory: String?
     public let socketPath: String?
+    public let binaryDirectory: String?
     public let commandLine: String
     public let isManagedByHerdy: Bool
     public let managedServiceID: String?
@@ -37,6 +38,7 @@ public struct DetectedLocalDatabaseService: Identifiable, Equatable, Hashable, S
         source: String,
         dataDirectory: String? = nil,
         socketPath: String? = nil,
+        binaryDirectory: String? = nil,
         commandLine: String = "",
         isManagedByHerdy: Bool = false,
         managedServiceID: String? = nil
@@ -49,6 +51,7 @@ public struct DetectedLocalDatabaseService: Identifiable, Equatable, Hashable, S
         self.source = source
         self.dataDirectory = dataDirectory
         self.socketPath = socketPath
+        self.binaryDirectory = binaryDirectory
         self.commandLine = commandLine
         self.isManagedByHerdy = isManagedByHerdy
         self.managedServiceID = managedServiceID
@@ -80,6 +83,7 @@ public struct DetectedLocalDatabaseService: Identifiable, Equatable, Hashable, S
             defaultDatabase: defaultDB,
             redisDB: 0,
             socketPath: nil,
+            clientBinDirectory: binaryDirectory,
             managedServiceID: nil
         )
     }
@@ -149,6 +153,8 @@ public enum LocalDatabaseDetector {
                 paths: paths
             )
 
+            let binaryDir = extractBinaryDirectory(from: cmd, engine: engine)
+
             services.append(DetectedLocalDatabaseService(
                 engine: engine,
                 processName: entry.processName,
@@ -158,6 +164,7 @@ public enum LocalDatabaseDetector {
                 source: inspected.source,
                 dataDirectory: inspected.dataDirectory,
                 socketPath: inspected.socketPath,
+                binaryDirectory: binaryDir,
                 commandLine: cmd,
                 isManagedByHerdy: inspected.isManagedByHerdy,
                 managedServiceID: inspected.managedServiceID
@@ -341,6 +348,53 @@ public enum LocalDatabaseDetector {
         }
 
         return (source, dataDir, socketPath, isManaged, matchedServiceID)
+    }
+
+    public static func extractBinaryDirectory(from commandLine: String, engine: DatabaseEngine) -> String? {
+        let trimmed = commandLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+
+        let executablePath: String?
+        if trimmed.hasPrefix("\"") || trimmed.hasPrefix("'") {
+            executablePath = tokenizeCommandLine(trimmed).first
+        } else if trimmed.hasPrefix("/") {
+            let candidate: String
+            if let flagRange = trimmed.range(of: " -") {
+                candidate = String(trimmed[..<flagRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+            } else {
+                candidate = trimmed
+            }
+            if FileManager.default.isExecutableFile(atPath: candidate) ||
+                (!candidate.contains(" /") && isServerBinaryPath(candidate, engine: engine)) {
+                executablePath = candidate
+            } else {
+                executablePath = tokenizeCommandLine(trimmed).first
+            }
+        } else {
+            executablePath = tokenizeCommandLine(trimmed).first
+        }
+
+        guard let execPath = executablePath,
+              execPath.hasPrefix("/"),
+              isServerBinaryPath(execPath, engine: engine) else {
+            return nil
+        }
+
+        let dir = (execPath as NSString).deletingLastPathComponent
+        guard !dir.isEmpty, dir != "/" else { return nil }
+        return dir
+    }
+
+    private static func isServerBinaryPath(_ path: String, engine: DatabaseEngine) -> Bool {
+        let binaryName = (path as NSString).lastPathComponent.lowercased()
+        switch engine {
+        case .mysql:
+            return binaryName.contains("mysql") || binaryName.contains("mariadb")
+        case .postgresql:
+            return binaryName.contains("postgres") || binaryName.contains("postmaster")
+        case .redis:
+            return binaryName.contains("redis") || binaryName.contains("valkey")
+        }
     }
 
     private static func parseEndpoint(_ raw: String) -> (host: String, port: Int)? {

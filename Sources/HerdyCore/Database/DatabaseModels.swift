@@ -62,6 +62,7 @@ public struct DatabaseConnectionConfig: Identifiable, Codable, Equatable, Hashab
     public var defaultDatabase: String
     public var redisDB: Int
     public var socketPath: String?
+    public var clientBinDirectory: String?
     public var managedServiceID: String?
 
     public var isManagedByHerdy: Bool {
@@ -79,6 +80,7 @@ public struct DatabaseConnectionConfig: Identifiable, Codable, Equatable, Hashab
         defaultDatabase: String = "",
         redisDB: Int = 0,
         socketPath: String? = nil,
+        clientBinDirectory: String? = nil,
         managedServiceID: String? = nil
     ) {
         self.id = id
@@ -91,6 +93,7 @@ public struct DatabaseConnectionConfig: Identifiable, Codable, Equatable, Hashab
         self.defaultDatabase = defaultDatabase
         self.redisDB = redisDB
         self.socketPath = socketPath
+        self.clientBinDirectory = clientBinDirectory
         self.managedServiceID = managedServiceID
     }
 }

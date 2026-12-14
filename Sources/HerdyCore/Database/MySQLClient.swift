@@ -339,7 +339,10 @@ public struct MySQLClient: Sendable {
         database: String?,
         sql: String
     ) async throws -> [QueryExecutionResult] {
-        guard let mysqlPath = DatabaseClientLocator.findMySQLBinary(paths: paths) else {
+        guard let mysqlPath = DatabaseClientLocator.findMySQLBinary(
+            preferredBinDirectory: config.clientBinDirectory,
+            paths: paths
+        ) else {
             throw DatabaseClientError.binaryNotFound(.mysql, "Install MySQL via Herdy Services or `brew install mysql-client`.")
         }
 

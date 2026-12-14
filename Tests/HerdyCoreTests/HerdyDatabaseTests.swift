@@ -866,4 +866,271 @@ final class HerdyDatabaseTests: XCTestCase {
             """
         )
     }
+
+    func testExtractBinaryDirectoryAndToConnectionConfigPropagatesClientBinDir() {
+        XCTAssertEqual(
+            LocalDatabaseDetector.extractBinaryDirectory(
+                from: "/Users/Shared/DBngin/mysql/8.0.33/bin/mysqld --datadir=/Users/Shared/DBngin/mysql/8.0.33/data --port=3306",
+                engine: .mysql
+            ),
+            "/Users/Shared/DBngin/mysql/8.0.33/bin"
+        )
+        XCTAssertEqual(
+            LocalDatabaseDetector.extractBinaryDirectory(
+                from: "/Users/Shared/DBngin/postgresql/16.4/bin/postgres -D /Users/Shared/DBngin/postgresql/16.4/data",
+                engine: .postgresql
+            ),
+            "/Users/Shared/DBngin/postgresql/16.4/bin"
+        )
+        XCTAssertEqual(
+            LocalDatabaseDetector.extractBinaryDirectory(
+                from: "/Users/dev/Library/Application Support/Herd/bin/mysqld --datadir=/Users/dev/Library/Application Support/Herd/data",
+                engine: .mysql
+            ),
+            "/Users/dev/Library/Application Support/Herd/bin"
+        )
+        XCTAssertEqual(
+            LocalDatabaseDetector.extractBinaryDirectory(
+                from: "\"/Users/dev/Library/Application Support/Herd/bin/mysqld\" --datadir=/tmp/data",
+                engine: .mysql
+            ),
+            "/Users/dev/Library/Application Support/Herd/bin"
+        )
+        XCTAssertNil(
+            LocalDatabaseDetector.extractBinaryDirectory(
+                from: "/Applications/Docker.app/Contents/MacOS/com.docker.backend --vm",
+                engine: .mysql
+            )
+        )
+
+        let detected = DetectedLocalDatabaseService(
+            engine: .mysql,
+            processName: "mysqld",
+            pid: 555,
+            host: "127.0.0.1",
+            port: 3306,
+            source: "DBngin",
+            dataDirectory: "/Users/Shared/DBngin/mysql/8.0.33/data",
+            binaryDirectory: "/Users/Shared/DBngin/mysql/8.0.33/bin"
+        )
+        let config = detected.toConnectionConfig()
+        XCTAssertEqual(config.clientBinDirectory, "/Users/Shared/DBngin/mysql/8.0.33/bin")
+    }
+
+    func testDatabaseClientLocatorFindsDBnginPostgresAppAndPreferredBinDirs() throws {
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory.appendingPathComponent("herdy-client-locator-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: tempRoot) }
+
+        func makeExecutable(at relativePath: String) throws -> String {
+            let fileURL = tempRoot.appendingPathComponent(relativePath)
+            try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try "#!/bin/sh\nexit 0\n".write(to: fileURL, atomically: true, encoding: .utf8)
+            try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: fileURL.path)
+            return fileURL.path
+        }
+
+        let dbnginRoot = tempRoot.appendingPathComponent("DBngin").path
+        let mysql57 = try makeExecutable(at: "DBngin/mysql/5.7.23/bin/mysql")
+        _ = try makeExecutable(at: "DBngin/mysql/8.0.33/bin/mysql")
+        let mysql84 = try makeExecutable(at: "DBngin/mysql/8.4.0/bin/mysql")
+        let mysqldump84 = try makeExecutable(at: "DBngin/mysql/8.4.0/bin/mysqldump")
+
+        let foundLatestMySQL = DatabaseClientLocator.findMySQLFamilyTool(
+            "mysql",
+            optRoots: [],
+            standardBinDirs: [],
+            dbnginRoot: dbnginRoot,
+            mysqlInstallerRoot: tempRoot.appendingPathComponent("none-mysql").path,
+            mampRoot: tempRoot.appendingPathComponent("none-mamp").path,
+            herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+            pathEnv: ""
+        )
+        XCTAssertEqual(foundLatestMySQL, mysql84)
+
+        let foundLatestDump = DatabaseClientLocator.findMySQLFamilyTool(
+            "mysqldump",
+            optRoots: [],
+            standardBinDirs: [],
+            dbnginRoot: dbnginRoot,
+            mysqlInstallerRoot: tempRoot.appendingPathComponent("none-mysql").path,
+            mampRoot: tempRoot.appendingPathComponent("none-mamp").path,
+            herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+            pathEnv: ""
+        )
+        XCTAssertEqual(foundLatestDump, mysqldump84)
+
+        // Numeric version ordering: 10.0.0 > 9.0.1
+        _ = try makeExecutable(at: "DBngin/mysql/9.0.1/bin/mysql")
+        let mysql10 = try makeExecutable(at: "DBngin/mysql/10.0.0/bin/mysql")
+        let foundNumericMax = DatabaseClientLocator.findMySQLFamilyTool(
+            "mysql",
+            optRoots: [],
+            standardBinDirs: [],
+            dbnginRoot: dbnginRoot,
+            mysqlInstallerRoot: tempRoot.appendingPathComponent("none-mysql").path,
+            mampRoot: tempRoot.appendingPathComponent("none-mamp").path,
+            herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+            pathEnv: ""
+        )
+        XCTAssertEqual(foundNumericMax, mysql10)
+
+        // Respects preferredBinDirectory first, falls back when stale
+        let preferred57Dir = (mysql57 as NSString).deletingLastPathComponent
+        let foundPreferred = DatabaseClientLocator.findMySQLFamilyTool(
+            "mysql",
+            preferredBinDirectory: preferred57Dir,
+            optRoots: [],
+            standardBinDirs: [],
+            dbnginRoot: dbnginRoot,
+            mysqlInstallerRoot: tempRoot.appendingPathComponent("none-mysql").path,
+            mampRoot: tempRoot.appendingPathComponent("none-mamp").path,
+            herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+            pathEnv: ""
+        )
+        XCTAssertEqual(foundPreferred, mysql57)
+
+        let foundAfterStalePreferred = DatabaseClientLocator.findMySQLFamilyTool(
+            "mysql",
+            preferredBinDirectory: tempRoot.appendingPathComponent("stale-bin-dir").path,
+            optRoots: [],
+            standardBinDirs: [],
+            dbnginRoot: dbnginRoot,
+            mysqlInstallerRoot: tempRoot.appendingPathComponent("none-mysql").path,
+            mampRoot: tempRoot.appendingPathComponent("none-mamp").path,
+            herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+            pathEnv: ""
+        )
+        XCTAssertEqual(foundAfterStalePreferred, mysql10)
+
+        // MariaDB fallback aliases when mysql/mysqldump are absent
+        let mariaDBRoot = tempRoot.appendingPathComponent("DBnginMaria").path
+        let mariaClient = try makeExecutable(at: "DBnginMaria/mariadb/11.4.2/bin/mariadb")
+        let mariaDump = try makeExecutable(at: "DBnginMaria/mariadb/11.4.2/bin/mariadb-dump")
+        XCTAssertEqual(
+            DatabaseClientLocator.findMySQLFamilyTool(
+                "mysql",
+                optRoots: [],
+                standardBinDirs: [],
+                dbnginRoot: mariaDBRoot,
+                mysqlInstallerRoot: tempRoot.appendingPathComponent("none-mysql").path,
+                mampRoot: tempRoot.appendingPathComponent("none-mamp").path,
+                herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+                pathEnv: ""
+            ),
+            mariaClient
+        )
+        XCTAssertEqual(
+            DatabaseClientLocator.findMySQLFamilyTool(
+                "mysqldump",
+                optRoots: [],
+                standardBinDirs: [],
+                dbnginRoot: mariaDBRoot,
+                mysqlInstallerRoot: tempRoot.appendingPathComponent("none-mysql").path,
+                mampRoot: tempRoot.appendingPathComponent("none-mamp").path,
+                herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+                pathEnv: ""
+            ),
+            mariaDump
+        )
+
+        // DBngin PostgreSQL + Postgres.app
+        let psql16 = try makeExecutable(at: "DBngin/postgresql/16.4/bin/psql")
+        let pgDump16 = try makeExecutable(at: "DBngin/postgresql/16.4/bin/pg_dump")
+        let pgRestore16 = try makeExecutable(at: "DBngin/postgresql/16.4/bin/pg_restore")
+        _ = try makeExecutable(at: "DBngin/postgresql/15.1/bin/psql")
+
+        XCTAssertEqual(
+            DatabaseClientLocator.findPostgreSQLFamilyTool(
+                "psql",
+                optRoots: [],
+                standardBinDirs: [],
+                dbnginRoot: dbnginRoot,
+                postgresAppVersionsRoot: tempRoot.appendingPathComponent("none-pgapp").path,
+                edbPostgresRoot: tempRoot.appendingPathComponent("none-edb").path,
+                herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+                pathEnv: ""
+            ),
+            psql16
+        )
+        XCTAssertEqual(
+            DatabaseClientLocator.findPostgreSQLFamilyTool(
+                "pg_dump",
+                optRoots: [],
+                standardBinDirs: [],
+                dbnginRoot: dbnginRoot,
+                postgresAppVersionsRoot: tempRoot.appendingPathComponent("none-pgapp").path,
+                edbPostgresRoot: tempRoot.appendingPathComponent("none-edb").path,
+                herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+                pathEnv: ""
+            ),
+            pgDump16
+        )
+        XCTAssertEqual(
+            DatabaseClientLocator.findPostgreSQLFamilyTool(
+                "pg_restore",
+                optRoots: [],
+                standardBinDirs: [],
+                dbnginRoot: dbnginRoot,
+                postgresAppVersionsRoot: tempRoot.appendingPathComponent("none-pgapp").path,
+                edbPostgresRoot: tempRoot.appendingPathComponent("none-edb").path,
+                herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+                pathEnv: ""
+            ),
+            pgRestore16
+        )
+
+        let pgAppLatest = try makeExecutable(at: "PostgresApp/Versions/latest/bin/psql")
+        XCTAssertEqual(
+            DatabaseClientLocator.findPostgreSQLFamilyTool(
+                "psql",
+                optRoots: [],
+                standardBinDirs: [],
+                dbnginRoot: tempRoot.appendingPathComponent("none-dbngin").path,
+                postgresAppVersionsRoot: tempRoot.appendingPathComponent("PostgresApp/Versions").path,
+                edbPostgresRoot: tempRoot.appendingPathComponent("none-edb").path,
+                herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+                pathEnv: ""
+            ),
+            pgAppLatest
+        )
+
+        // Running-service bin directory fallback
+        let customRunningMySQL = try makeExecutable(at: "CustomRuntime/bin/mysql")
+        let customRunningBinDir = (customRunningMySQL as NSString).deletingLastPathComponent
+        XCTAssertEqual(
+            DatabaseClientLocator.findMySQLFamilyTool(
+                "mysql",
+                optRoots: [],
+                standardBinDirs: [],
+                dbnginRoot: tempRoot.appendingPathComponent("none-dbngin").path,
+                mysqlInstallerRoot: tempRoot.appendingPathComponent("none-mysql").path,
+                mampRoot: tempRoot.appendingPathComponent("none-mamp").path,
+                herdRoot: tempRoot.appendingPathComponent("none-herd").path,
+                pathEnv: "",
+                runningBinDirs: { [customRunningBinDir] }
+            ),
+            customRunningMySQL
+        )
+    }
+
+    func testDatabaseConnectionConfigBackwardCompatDecodingWithoutClientBinDir() throws {
+        let legacyJSON = """
+        {
+          "id": "conn-1",
+          "name": "DBngin MySQL",
+          "engine": "mysql",
+          "host": "127.0.0.1",
+          "port": 3306,
+          "username": "root",
+          "password": "",
+          "defaultDatabase": "app",
+          "redisDB": 0
+        }
+        """
+        let decoded = try JSONDecoder().decode(DatabaseConnectionConfig.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.id, "conn-1")
+        XCTAssertEqual(decoded.name, "DBngin MySQL")
+        XCTAssertNil(decoded.clientBinDirectory)
+    }
 }

@@ -121,7 +121,9 @@ struct DBConnectionSheetView: View {
     }
 
     private func buildConfig() -> DatabaseConnectionConfig {
-        DatabaseConnectionConfig(
+        let source = existing ?? prefill
+        let sameEngine = (engine == source?.engine)
+        return DatabaseConnectionConfig(
             id: existing?.id ?? UUID().uuidString,
             name: name.trimmingCharacters(in: .whitespacesAndNewlines),
             engine: engine,
@@ -130,7 +132,9 @@ struct DBConnectionSheetView: View {
             username: username,
             password: password,
             defaultDatabase: defaultDatabase,
-            redisDB: Int(redisDBInput) ?? 0
+            redisDB: Int(redisDBInput) ?? 0,
+            socketPath: sameEngine ? source?.socketPath : nil,
+            clientBinDirectory: sameEngine ? source?.clientBinDirectory : nil
         )
     }
 
