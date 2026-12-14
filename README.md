@@ -2,63 +2,6 @@
 
 Native macOS desktop app (SwiftUI + Menu Bar) and CLI (`herdy`) for **zero-config local web development** (`https://<site>.test`) across **PHP** and **polyglot stacks** (JavaScript/TypeScript, Node.js, Bun, Python, Rust, and Static HTML).
 
-## Key Features
-
-- **Zero-config PHP & Laravel**: Auto-detects Laravel, Symfony, WordPress, and plain PHP projects inside parked directories; manages isolated on-demand `php-fpm` Unix sockets per PHP version (`8.1`, `8.2`, `8.4`, etc.) with per-site PHP version switching.
-- **Auto-HTTPS (`https://<site>.test`)**: Generates a Caddyfile using Caddy's built-in `tls internal` local CA and live-reloads via Caddy's Admin API without restarting processes.
-- **Polyglot Dev Server Supervisor**: Auto-detects and supervises Vite, Next.js, Nuxt, Astro, Bun, Node.js, Django, FastAPI/Uvicorn, Flask, Rust (`cargo run`), Trunk, Leptos, and Static HTML, assigning deterministic upstream ports and proxying them behind `https://<site>.test`.
-- **External Dev Servers**. In **Sites**, use **Take Over** when Herdy recognizes a dev server already running for the project. **Detach** leaves the server running and ends tracking. **Stop** ends the server process. **Restart** starts it again under Herdy using the configured dev command.
-- **Managed Services (1-Click)**: Isolated multi-instance lifecycle & `.env` snippets for **MySQL**, **PostgreSQL**, **Redis**, **Laravel Reverb** (project-linked & standalone), **Centrifugo**, **Meilisearch**, **Typesense**, **MinIO**, and **RustFS**.
-- **Herdy DB**. Open **Herdy DB** from the app toolbar or menu bar to connect to MySQL, PostgreSQL, or Redis. Browse tables, run SQL queries, and inspect relationships in MySQL and PostgreSQL, or explore keys in the Redis workspace.
-- **Online Storage (S3)**. In **Add Service**, select **Online Storage (S3)** to configure a remote storage profile, test its connection, and get a project `.env` snippet. Supported providers include Amazon S3, Cloudflare R2, and custom S3-compatible endpoints.
-- **Managed Service Uninstall**: Open **Add Service** (or edit a stopped service), select the installed service/version, and click **Uninstall**. Herdy stops instances of that service type and disables their auto-start while retaining service data and instance settings. Supports Homebrew formulas, binaries in Herdy's bin directory, and the standalone Reverb runtime; uninstalling standalone Reverb keeps PHP and project-linked Reverb. Homebrew removal also affects other apps using the same installation. Use the original installer for other installation sources.
-- **Logs Hub**: Unified viewer for live process output and auto-discovered application log files (`storage/logs/*.log`, `php-fpm-*.log`, custom `log_files` in `herdy.toml`) with Laravel/Monolog parsing, severity filters, and stack traces.
-- **Expose (Site Sharing)**: Share any local site via **Cloudflare Tunnel** (`cloudflared` Quick/Named Tunnel) or **Tailscale** (`serve` private / `funnel` public) with QR code support for mobile testing.
-- **Embedded Wildcard DNS (`*.test`)**: Built-in RFC 1035 UDP DNS responder (`127.0.0.1:10053`) implemented directly with Apple `Network.framework`.
-- **Coexistence Mode**: Detects port conflicts on `80/443` (e.g., if Laravel Herd is currently running) and lets you switch to `8080/8443` in one click.
-- **Per-Project `herdy.toml` Overrides**: Optional config file inside any project folder.
-- **Technology Stack**. Select a site and open **Site Actions → Project Explorer… → Technology Stack**. Under **Info**, inspect detected languages, frameworks, styling/UI, data clients/services, and tooling across the project and its subprojects. Expand a technology to see source files and dependency version declarations. Open **Relations** for a diagram of connections between detected technologies. Use **Rescan** after editing files. The scanner reads project declarations and configuration for common JavaScript/TypeScript, PHP, Python, Rust, Go, Ruby, and Docker Compose stacks. It runs in the background, skips hidden, dependency, and build directories and nested symlinks, and reports partial results when files are unreadable or limits are reached (20,000 entries, eight directory levels, 512 KiB per manifest).
-- **Code Graph**. Open **Site Actions → Project Explorer… → Code Graph** and select **Build Index…** to index the Git worktree locally. Install GitNexus and its required Node.js runtime separately. The index supports symbol search and call graphs, and provides source context for **Feature Graph**.
-
-## AI Assistant (BYOK)
-
-In **Settings → AI Assistant**, save an **OpenAI Compatible** or **Anthropic Compatible** profile with your model ID and API key, then select it as the active profile. Use the default Base URL or point to a compatible gateway. Herdy stores the key in macOS Keychain and sends requests directly to the selected endpoint. HTTP and keyless access are available on loopback endpoints. If your gateway does not support streaming or tool calling, turn off **Stream responses** or **Allow site tools and action proposals** for that profile.
-
-In **Settings → Decision Model**, use **Use Active Chat Gateway** to reuse a saved chat endpoint and credential. For 9Router, **9Router Models** offers Jev 1.14 (`openrouter/typesafe/jev-1.14`) and Clef Flash (`cf/@cf/cloudflare/clef-flash`). You can also configure TypeSafe, Cloudflare Workers AI, or a custom System One endpoint with its own credential. **Test Decision Connection** sends a synthetic choice question using the current fields. **Save Decision Model** stores the selection separately from chat.
-
-Open **Assistant** from the sidebar or use **Site Actions → Ask Assistant…** for a specific site. Chat requests include the selected site's ID and domain. The assistant can request fresh diagnosis data on demand. Select **Diagnose** to run the same check locally without an AI provider, then use **Open Site Details** on the A2UI card. You can review and edit a process log excerpt before attaching it. Conversations last until Herdy quits, and turns with attached logs stay out of future requests. Start, Stop, Restart, and Refresh Health Check proposals each require your confirmation.
-
-Open **Site Actions → Project Explorer… → Feature Graph** to map a site’s features with the active AI profile. Build the GitNexus index in the **Code Graph** tab first. Generate the Level 0 site map, then explore nodes through Level 3 for implementation details. Herdy shows the destination, selected source snippets, and any detected Technology Stack summary for review before each request. You can exclude the summary. One request per level generates both English and Indonesian. The language selector switches the diagram locally and applies to Markdown (Mermaid), PNG, and PDF exports. Older diagrams remain available in their original language and can be regenerated. Diagrams and source references stay available in Herdy’s local storage.
-
-## MCP for Codex
-
-Register the installed Herdy CLI as a local stdio MCP server.
-
-```sh
-codex mcp add herdy -- "$(command -v herdy)" mcp
-```
-
-- `list_sites` returns the ID, name, domain, and runtime of each site registered with Herdy.
-- `diagnose_site` takes a `site_id` from that list. It reports the shared process state and checks the site's configured HTTP health route at the time of the call. It works when Herdy.app is closed. The site's proxy or HTTP server still needs to be reachable for a successful probe.
-
-Both tools are read-only and return structured data. Process logs stay in the Assistant's manual attachment flow. If you use a custom Herdy home, pass the same directory to Codex with `--env HERDY_HOME=/absolute/path/to/herdy-home` before the `--` in the registration command.
-
-## Quick Config untuk Vite
-
-Setelah memarkir proyek, buka detail site lalu pilih **Quick Config…** untuk meninjau perubahan. Jika dikonfirmasi, Herdy menambahkan `.herdy-vite.config.mjs` dan mengarahkan skrip `dev` di `package.json` ke file tersebut. Konfigurasi Vite yang sudah ada tetap dipakai. Saat server dijalankan melalui Herdy, Vite memakai port upstream Herdy, hanya mendengarkan di loopback, dan berhenti jika port itu sudah dipakai.
-
-Quick Config mengenali skrip Vite langsung (`vite`, `vite dev`, atau `vite serve`) serta satu paket Vite yang diteruskan melalui `bun --cwd <path> dev` dari skrip `bun run --parallel`. Untuk toolchain lain, Herdy menggunakan opsi port yang sudah didukung detektor atau **Command** dan **Upstream Port** di detail site.
-
-Untuk monorepo Bun yang menjalankan SvelteKit dan Elysia dengan `bun run --parallel`, Herdy menampilkan **Web Port** dan **API Port** ketika `APP_PORT` dan `API_BASE_URL` menunjuk ke port lokal yang sama. Port web menjadi tujuan domain `.test`. Saat port API diubah di Herdy, kedua variabel diteruskan ke proses saat site direstart. Kosongkan field **API Port** untuk kembali ke nilai yang terdeteksi. Untuk skrip kustom, gunakan **Command** dan pengaturan `[env]` di `herdy.toml`.
-
-## Laravel Rust Local Development
-
-Prepare the project with the [Laravel Rust installer](https://laravel.com/rust/docs/installation), configure its database in `.env`, and run `laravel migrate`. In Herdy, park or link the project directory, start core services, and click **Start Server** in the site detail.
-
-Herdy recognizes the `laravel-rust` dependency in `Cargo.toml` and runs `npm run dev` for the starter's Rust server, queue worker, and Vite Plus frontend. Projects without a `dev` script use `cargo run`. Herdy passes the upstream port as `SERVER_PORT` and sets `APP_URL` to the site's local URL. The domain uses HTTP by default to match the starter's Vite dev server. To use HTTPS with hot reload, configure TLS for Vite as well.
-
-Existing `herdy.toml` settings still take precedence. If you set `SERVER_PORT` in `[env]`, keep it equal to the site's upstream port.
-
 ## Quick Install (Idempotent — Skips Already Installed Tools)
 
 Jalankan installer dari checkout repo. Skrip memeriksa `caddy` dan `php-fpm` serta memakai Homebrew untuk memasang dependency yang belum tersedia.
@@ -119,6 +62,63 @@ swift run HerdyApp
 ./scripts/bundle-app.sh
 open dist/Herdy.app
 ```
+
+## Key Features
+
+- **Zero-config PHP & Laravel**: Auto-detects Laravel, Symfony, WordPress, and plain PHP projects inside parked directories; manages isolated on-demand `php-fpm` Unix sockets per PHP version (`8.1`, `8.2`, `8.4`, etc.) with per-site PHP version switching.
+- **Auto-HTTPS (`https://<site>.test`)**: Generates a Caddyfile using Caddy's built-in `tls internal` local CA and live-reloads via Caddy's Admin API without restarting processes.
+- **Polyglot Dev Server Supervisor**: Auto-detects and supervises Vite, Next.js, Nuxt, Astro, Bun, Node.js, Django, FastAPI/Uvicorn, Flask, Rust (`cargo run`), Trunk, Leptos, and Static HTML, assigning deterministic upstream ports and proxying them behind `https://<site>.test`.
+- **External Dev Servers**. In **Sites**, use **Take Over** when Herdy recognizes a dev server already running for the project. **Detach** leaves the server running and ends tracking. **Stop** ends the server process. **Restart** starts it again under Herdy using the configured dev command.
+- **Managed Services (1-Click)**: Isolated multi-instance lifecycle & `.env` snippets for **MySQL**, **PostgreSQL**, **Redis**, **Laravel Reverb** (project-linked & standalone), **Centrifugo**, **Meilisearch**, **Typesense**, **MinIO**, and **RustFS**.
+- **Herdy DB**. Open **Herdy DB** from the app toolbar or menu bar to connect to MySQL, PostgreSQL, or Redis. Browse tables, run SQL queries, and inspect relationships in MySQL and PostgreSQL, or explore keys in the Redis workspace.
+- **Online Storage (S3)**. In **Add Service**, select **Online Storage (S3)** to configure a remote storage profile, test its connection, and get a project `.env` snippet. Supported providers include Amazon S3, Cloudflare R2, and custom S3-compatible endpoints.
+- **Managed Service Uninstall**: Open **Add Service** (or edit a stopped service), select the installed service/version, and click **Uninstall**. Herdy stops instances of that service type and disables their auto-start while retaining service data and instance settings. Supports Homebrew formulas, binaries in Herdy's bin directory, and the standalone Reverb runtime; uninstalling standalone Reverb keeps PHP and project-linked Reverb. Homebrew removal also affects other apps using the same installation. Use the original installer for other installation sources.
+- **Logs Hub**: Unified viewer for live process output and auto-discovered application log files (`storage/logs/*.log`, `php-fpm-*.log`, custom `log_files` in `herdy.toml`) with Laravel/Monolog parsing, severity filters, and stack traces.
+- **Expose (Site Sharing)**: Share any local site via **Cloudflare Tunnel** (`cloudflared` Quick/Named Tunnel) or **Tailscale** (`serve` private / `funnel` public) with QR code support for mobile testing.
+- **Embedded Wildcard DNS (`*.test`)**: Built-in RFC 1035 UDP DNS responder (`127.0.0.1:10053`) implemented directly with Apple `Network.framework`.
+- **Coexistence Mode**: Detects port conflicts on `80/443` (e.g., if Laravel Herd is currently running) and lets you switch to `8080/8443` in one click.
+- **Per-Project `herdy.toml` Overrides**: Optional config file inside any project folder.
+- **Technology Stack**. Select a site and open **Site Actions → Project Explorer… → Technology Stack**. Under **Info**, inspect detected languages, frameworks, styling/UI, data clients/services, and tooling across the project and its subprojects. Expand a technology to see source files and dependency version declarations. Open **Relations** for a diagram of connections between detected technologies. Use **Rescan** after editing files. The scanner reads project declarations and configuration for common JavaScript/TypeScript, PHP, Python, Rust, Go, Ruby, and Docker Compose stacks. It runs in the background, skips hidden, dependency, and build directories and nested symlinks, and reports partial results when files are unreadable or limits are reached (20,000 entries, eight directory levels, 512 KiB per manifest).
+- **Code Graph**. Open **Site Actions → Project Explorer… → Code Graph** and select **Build Index…** to index the Git worktree locally. Install GitNexus and its required Node.js runtime separately. The index supports symbol search and call graphs, and provides source context for **Feature Graph**.
+
+## AI Assistant (BYOK)
+
+In **Settings → AI Assistant**, save an **OpenAI Compatible** or **Anthropic Compatible** profile with your model ID and API key, then select it as the active profile. Use the default Base URL or point to a compatible gateway. Herdy stores the key in macOS Keychain and sends requests directly to the selected endpoint. HTTP and keyless access are available on loopback endpoints. If your gateway does not support streaming or tool calling, turn off **Stream responses** or **Allow site tools and action proposals** for that profile.
+
+In **Settings → Decision Model**, use **Use Active Chat Gateway** to reuse a saved chat endpoint and credential. For 9Router, **9Router Models** offers Jev 1.14 (`openrouter/typesafe/jev-1.14`) and Clef Flash (`cf/@cf/cloudflare/clef-flash`). You can also configure TypeSafe, Cloudflare Workers AI, or a custom System One endpoint with its own credential. **Test Decision Connection** sends a synthetic choice question using the current fields. **Save Decision Model** stores the selection separately from chat.
+
+Open **Assistant** from the sidebar or use **Site Actions → Ask Assistant…** for a specific site. Chat requests include the selected site's ID and domain. The assistant can request fresh diagnosis data on demand. Select **Diagnose** to run the same check locally without an AI provider, then use **Open Site Details** on the A2UI card. You can review and edit a process log excerpt before attaching it. Conversations last until Herdy quits, and turns with attached logs stay out of future requests. Start, Stop, Restart, and Refresh Health Check proposals each require your confirmation.
+
+Open **Site Actions → Project Explorer… → Feature Graph** to map a site’s features with the active AI profile. Build the GitNexus index in the **Code Graph** tab first. Generate the Level 0 site map, then explore nodes through Level 3 for implementation details. Herdy shows the destination, selected source snippets, and any detected Technology Stack summary for review before each request. You can exclude the summary. One request per level generates both English and Indonesian. The language selector switches the diagram locally and applies to Markdown (Mermaid), PNG, and PDF exports. Older diagrams remain available in their original language and can be regenerated. Diagrams and source references stay available in Herdy’s local storage.
+
+## MCP for Codex
+
+Register the installed Herdy CLI as a local stdio MCP server.
+
+```sh
+codex mcp add herdy -- "$(command -v herdy)" mcp
+```
+
+- `list_sites` returns the ID, name, domain, and runtime of each site registered with Herdy.
+- `diagnose_site` takes a `site_id` from that list. It reports the shared process state and checks the site's configured HTTP health route at the time of the call. It works when Herdy.app is closed. The site's proxy or HTTP server still needs to be reachable for a successful probe.
+
+Both tools are read-only and return structured data. Process logs stay in the Assistant's manual attachment flow. If you use a custom Herdy home, pass the same directory to Codex with `--env HERDY_HOME=/absolute/path/to/herdy-home` before the `--` in the registration command.
+
+## Quick Config untuk Vite
+
+Setelah memarkir proyek, buka detail site lalu pilih **Quick Config…** untuk meninjau perubahan. Jika dikonfirmasi, Herdy menambahkan `.herdy-vite.config.mjs` dan mengarahkan skrip `dev` di `package.json` ke file tersebut. Konfigurasi Vite yang sudah ada tetap dipakai. Saat server dijalankan melalui Herdy, Vite memakai port upstream Herdy, hanya mendengarkan di loopback, dan berhenti jika port itu sudah dipakai.
+
+Quick Config mengenali skrip Vite langsung (`vite`, `vite dev`, atau `vite serve`) serta satu paket Vite yang diteruskan melalui `bun --cwd <path> dev` dari skrip `bun run --parallel`. Untuk toolchain lain, Herdy menggunakan opsi port yang sudah didukung detektor atau **Command** dan **Upstream Port** di detail site.
+
+Untuk monorepo Bun yang menjalankan SvelteKit dan Elysia dengan `bun run --parallel`, Herdy menampilkan **Web Port** dan **API Port** ketika `APP_PORT` dan `API_BASE_URL` menunjuk ke port lokal yang sama. Port web menjadi tujuan domain `.test`. Saat port API diubah di Herdy, kedua variabel diteruskan ke proses saat site direstart. Kosongkan field **API Port** untuk kembali ke nilai yang terdeteksi. Untuk skrip kustom, gunakan **Command** dan pengaturan `[env]` di `herdy.toml`.
+
+## Laravel Rust Local Development
+
+Prepare the project with the [Laravel Rust installer](https://laravel.com/rust/docs/installation), configure its database in `.env`, and run `laravel migrate`. In Herdy, park or link the project directory, start core services, and click **Start Server** in the site detail.
+
+Herdy recognizes the `laravel-rust` dependency in `Cargo.toml` and runs `npm run dev` for the starter's Rust server, queue worker, and Vite Plus frontend. Projects without a `dev` script use `cargo run`. Herdy passes the upstream port as `SERVER_PORT` and sets `APP_URL` to the site's local URL. The domain uses HTTP by default to match the starter's Vite dev server. To use HTTPS with hot reload, configure TLS for Vite as well.
+
+Existing `herdy.toml` settings still take precedence. If you set `SERVER_PORT` in `[env]`, keep it equal to the site's upstream port.
 
 ## Quick Update dari GitHub Releases
 
