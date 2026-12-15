@@ -1187,8 +1187,8 @@ public final class AppViewModel: ObservableObject {
         runInTerminal(cmd)
     }
 
-    public func copyDatabaseConnectionEnv(_ connection: DatabaseConnectionConfig) {
-        copyToClipboard(ServiceCatalog.envSnippet(for: connection))
+    public func copyDatabaseConnectionEnv(_ connection: DatabaseConnectionConfig, activeTunnelPort: Int? = nil) {
+        copyToClipboard(ServiceCatalog.envSnippet(for: connection, activeTunnelPort: activeTunnelPort))
         showToast("Copied .env for \(connection.name) to clipboard")
     }
 

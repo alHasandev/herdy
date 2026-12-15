@@ -51,6 +51,80 @@ public enum DatabaseEngine: String, Codable, CaseIterable, Identifiable, Hashabl
     }
 }
 
+public enum SSHAuthMethod: String, Codable, CaseIterable, Identifiable, Hashable, Sendable {
+    case agent
+    case privateKey
+    case password
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .agent: return "SSH Agent / ~/.ssh/config"
+        case .privateKey: return "Private Key"
+        case .password: return "Password"
+        }
+    }
+}
+
+public struct SSHTunnelConfig: Codable, Equatable, Hashable, Sendable {
+    public var enabled: Bool
+    public var host: String
+    public var port: Int?
+    public var username: String
+    public var authMethod: SSHAuthMethod
+    public var privateKeyPath: String
+    public var jumpHost: String
+
+    public init(
+        enabled: Bool = false,
+        host: String = "",
+        port: Int? = nil,
+        username: String = "",
+        authMethod: SSHAuthMethod = .agent,
+        privateKeyPath: String = "",
+        jumpHost: String = ""
+    ) {
+        self.enabled = enabled
+        self.host = host
+        self.port = port
+        self.username = username
+        self.authMethod = authMethod
+        self.privateKeyPath = privateKeyPath
+        self.jumpHost = jumpHost
+    }
+
+    public var isActive: Bool {
+        enabled && !host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    public var expandedPrivateKeyPath: String {
+        let trimmed = privateKeyPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return "" }
+        return NSString(string: trimmed).expandingTildeInPath
+    }
+
+    public var summaryLabel: String {
+        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanUser = username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let prefix = cleanUser.isEmpty ? "" : "\(cleanUser)@"
+        if let port, port != 22 {
+            return "\(prefix)\(cleanHost):\(port)"
+        }
+        return "\(prefix)\(cleanHost)"
+    }
+}
+
+public struct SSHRuntimeSecrets: Equatable, Sendable {
+    public var password: String?
+    public var passphrase: String?
+
+    public init(password: String? = nil, passphrase: String? = nil) {
+        self.password = password
+        self.passphrase = passphrase
+    }
+}
+
 public struct DatabaseConnectionConfig: Identifiable, Codable, Equatable, Hashable, Sendable {
     public let id: String
     public var name: String
@@ -64,9 +138,32 @@ public struct DatabaseConnectionConfig: Identifiable, Codable, Equatable, Hashab
     public var socketPath: String?
     public var clientBinDirectory: String?
     public var managedServiceID: String?
+    public var sshTunnel: SSHTunnelConfig?
 
     public var isManagedByHerdy: Bool {
         managedServiceID != nil
+    }
+
+    public var usesSSHTunnel: Bool {
+        sshTunnel?.isActive == true
+    }
+
+    public func resolvedForTunnel(localPort: Int) -> DatabaseConnectionConfig {
+        DatabaseConnectionConfig(
+            id: id,
+            name: name,
+            engine: engine,
+            host: "127.0.0.1",
+            port: localPort,
+            username: username,
+            password: password,
+            defaultDatabase: defaultDatabase,
+            redisDB: redisDB,
+            socketPath: nil,
+            clientBinDirectory: clientBinDirectory,
+            managedServiceID: managedServiceID,
+            sshTunnel: nil
+        )
     }
 
     public init(
@@ -81,7 +178,8 @@ public struct DatabaseConnectionConfig: Identifiable, Codable, Equatable, Hashab
         redisDB: Int = 0,
         socketPath: String? = nil,
         clientBinDirectory: String? = nil,
-        managedServiceID: String? = nil
+        managedServiceID: String? = nil,
+        sshTunnel: SSHTunnelConfig? = nil
     ) {
         self.id = id
         self.name = name
@@ -95,6 +193,7 @@ public struct DatabaseConnectionConfig: Identifiable, Codable, Equatable, Hashab
         self.socketPath = socketPath
         self.clientBinDirectory = clientBinDirectory
         self.managedServiceID = managedServiceID
+        self.sshTunnel = sshTunnel
     }
 }
 
@@ -755,6 +854,7 @@ public struct RedisQueueJob: Identifiable, Equatable, Sendable {
 public enum DatabaseClientError: LocalizedError, Equatable, Sendable {
     case binaryNotFound(DatabaseEngine, String)
     case connectionFailed(String)
+    case sshTunnelFailed(String)
     case queryFailed(String)
     case protocolError(String)
     case timeout(String)
@@ -766,6 +866,8 @@ public enum DatabaseClientError: LocalizedError, Equatable, Sendable {
             return "\(engine.displayName) client CLI not found. \(hint)"
         case .connectionFailed(let msg):
             return "Connection failed: \(msg)"
+        case .sshTunnelFailed(let msg):
+            return "SSH tunnel failed: \(msg)"
         case .queryFailed(let msg):
             return msg
         case .protocolError(let msg):

@@ -85,6 +85,24 @@ struct DBInspectorPaneView: View {
                 }
             }
 
+            if let ssh = conn.sshTunnel, ssh.isActive {
+                InspectorGroup(title: "SSH Tunnel") {
+                    InspectorRow(label: "SSH Host", value: ssh.summaryLabel)
+                    InspectorRow(label: "Auth", value: ssh.authMethod.displayName)
+                    if ssh.authMethod == .privateKey, !ssh.privateKeyPath.isEmpty {
+                        InspectorRow(label: "Key", value: ssh.privateKeyPath)
+                    }
+                    if !ssh.jumpHost.isEmpty {
+                        InspectorRow(label: "Jump Host", value: ssh.jumpHost)
+                    }
+                    if let localPort = dbViewModel.activeSSHTunnelPorts[connID] {
+                        InspectorRow(label: "Tunnel", value: "Active (127.0.0.1:\(localPort))")
+                    } else {
+                        InspectorRow(label: "Tunnel", value: "Idle")
+                    }
+                }
+            }
+
             if conn.engine == .redis, let info = dbViewModel.redisServerInfoByConnection[connID] {
                 InspectorGroup(title: "Redis Server") {
                     InspectorRow(label: "Memory", value: info.usedMemoryHuman)

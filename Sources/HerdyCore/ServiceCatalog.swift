@@ -751,50 +751,73 @@ public enum ServiceCatalog {
         }
     }
 
-    public static func envSnippet(for connection: DatabaseConnectionConfig) -> String {
-        let host = connection.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "127.0.0.1" : connection.host
-        let user = connection.username.trimmingCharacters(in: .whitespacesAndNewlines)
-        let db = connection.defaultDatabase.trimmingCharacters(in: .whitespacesAndNewlines)
+    public static func envSnippet(for connection: DatabaseConnectionConfig, activeTunnelPort: Int? = nil) -> String {
+        let effectiveConnection: DatabaseConnectionConfig
+        let headerComment: String?
 
-        switch connection.engine {
+        if let ssh = connection.sshTunnel, ssh.isActive {
+            let remoteHost = connection.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "127.0.0.1" : connection.host
+            if let activeTunnelPort {
+                effectiveConnection = connection.resolvedForTunnel(localPort: activeTunnelPort)
+                headerComment = "# via SSH tunnel (\(ssh.summaryLabel) -> \(remoteHost):\(connection.port))"
+            } else {
+                effectiveConnection = connection
+                headerComment = "# SSH tunnel required via \(ssh.summaryLabel) (connect in Herdy DB or click Open CLI first)"
+            }
+        } else {
+            effectiveConnection = connection
+            headerComment = nil
+        }
+
+        let host = effectiveConnection.host.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "127.0.0.1" : effectiveConnection.host
+        let user = effectiveConnection.username.trimmingCharacters(in: .whitespacesAndNewlines)
+        let db = effectiveConnection.defaultDatabase.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        let body: String
+        switch effectiveConnection.engine {
         case .mysql:
             let resolvedUser = user.isEmpty ? "root" : user
             let resolvedDB = db.isEmpty ? "laravel" : db
-            return """
+            body = """
             DB_CONNECTION=mysql
             DB_HOST=\(host)
-            DB_PORT=\(connection.port)
+            DB_PORT=\(effectiveConnection.port)
             DB_DATABASE=\(resolvedDB)
             DB_USERNAME=\(resolvedUser)
-            DB_PASSWORD=\(connection.password)
+            DB_PASSWORD=\(effectiveConnection.password)
             """
 
         case .postgresql:
             let resolvedUser = user.isEmpty ? "postgres" : user
             let resolvedDB = db.isEmpty ? "postgres" : db
-            return """
+            body = """
             DB_CONNECTION=pgsql
             DB_HOST=\(host)
-            DB_PORT=\(connection.port)
+            DB_PORT=\(effectiveConnection.port)
             DB_DATABASE=\(resolvedDB)
             DB_USERNAME=\(resolvedUser)
-            DB_PASSWORD=\(connection.password)
+            DB_PASSWORD=\(effectiveConnection.password)
             """
 
         case .redis:
-            let resolvedPass = connection.password.isEmpty ? "null" : connection.password
+            let resolvedPass = effectiveConnection.password.isEmpty ? "null" : effectiveConnection.password
             var lines = [
                 "REDIS_CLIENT=phpredis",
                 "REDIS_HOST=\(host)",
                 "REDIS_PASSWORD=\(resolvedPass)",
-                "REDIS_PORT=\(connection.port)"
+                "REDIS_PORT=\(effectiveConnection.port)"
             ]
-            if connection.redisDB != 0 {
-                lines.append("REDIS_DB=\(connection.redisDB)")
+            if effectiveConnection.redisDB != 0 {
+                lines.append("REDIS_DB=\(effectiveConnection.redisDB)")
             }
             lines.append("CACHE_STORE=redis")
             lines.append("QUEUE_CONNECTION=redis")
-            return lines.joined(separator: "\n")
+            body = lines.joined(separator: "\n")
         }
+
+        if let headerComment {
+            return "\(headerComment)\n\(body)"
+        }
+        return body
     }
 }

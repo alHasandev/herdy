@@ -2,17 +2,25 @@ import Foundation
 
 public struct HerdyDatabaseManager: Sendable {
     public let paths: HerdyPaths
+    public let sshCredentials: SSHCredentialStore
+    public let sshTunnels: SSHTunnelManager
     public let mysql: MySQLClient
     public let postgresql: PostgreSQLClient
     public let redis: RedisRESPClient
     public let dump: DatabaseDumpManager
 
-    public init(paths: HerdyPaths = HerdyPaths()) {
+    public init(
+        paths: HerdyPaths = HerdyPaths(),
+        sshCredentials: SSHCredentialStore = SSHCredentialStore()
+    ) {
         self.paths = paths
-        self.mysql = MySQLClient(paths: paths)
-        self.postgresql = PostgreSQLClient(paths: paths)
-        self.redis = RedisRESPClient()
-        self.dump = DatabaseDumpManager(paths: paths)
+        self.sshCredentials = sshCredentials
+        let tunnels = SSHTunnelManager(paths: paths, credentials: sshCredentials)
+        self.sshTunnels = tunnels
+        self.mysql = MySQLClient(paths: paths, sshTunnels: tunnels)
+        self.postgresql = PostgreSQLClient(paths: paths, sshTunnels: tunnels)
+        self.redis = RedisRESPClient(sshTunnels: tunnels)
+        self.dump = DatabaseDumpManager(paths: paths, sshTunnels: tunnels)
     }
 
     public static func connectionConfig(
@@ -80,7 +88,36 @@ public struct HerdyDatabaseManager: Sendable {
         return (managed, customConnections)
     }
 
-    public func testConnection(_ config: DatabaseConnectionConfig) async throws -> String {
+    public func testConnection(
+        _ config: DatabaseConnectionConfig,
+        sshSecrets: SSHRuntimeSecrets? = nil
+    ) async throws -> String {
+        if config.usesSSHTunnel {
+            return try await sshTunnels.withEphemeralTunnel(for: config, sshSecrets: sshSecrets) { resolved in
+                try await performEngineTest(resolved)
+            }
+        }
+        return try await performEngineTest(config)
+    }
+
+    public func testConnectionUsingActiveTunnel(_ config: DatabaseConnectionConfig) async throws -> String {
+        let resolved = try await sshTunnels.resolveConnection(config)
+        return try await performEngineTest(resolved)
+    }
+
+    public func ensureSSHTunnel(for config: DatabaseConnectionConfig) async throws -> DatabaseConnectionConfig {
+        try await sshTunnels.resolveConnection(config)
+    }
+
+    public func closeSSHTunnel(for connectionID: String) async {
+        await sshTunnels.closeTunnel(for: connectionID)
+    }
+
+    public func closeAllSSHTunnelsSync() {
+        sshTunnels.closeAllSync()
+    }
+
+    private func performEngineTest(_ config: DatabaseConnectionConfig) async throws -> String {
         switch config.engine {
         case .mysql:
             let ver = try await mysql.testConnection(config)

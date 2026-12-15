@@ -98,6 +98,9 @@ public struct DetectedLocalDatabaseService: Identifiable, Equatable, Hashable, S
     }
 
     public func matchesSavedConnection(_ connection: DatabaseConnectionConfig) -> Bool {
+        guard !connection.usesSSHTunnel else {
+            return false
+        }
         guard connection.engine == engine, connection.port == port else {
             return false
         }

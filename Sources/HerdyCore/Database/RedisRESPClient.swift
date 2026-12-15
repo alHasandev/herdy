@@ -202,7 +202,16 @@ public enum RESPCodec {
 }
 
 public struct RedisRESPClient: Sendable {
-    public init() {}
+    private let sshTunnels: SSHTunnelManager?
+
+    public init(sshTunnels: SSHTunnelManager? = nil) {
+        self.sshTunnels = sshTunnels
+    }
+
+    private func resolveConfig(_ config: DatabaseConnectionConfig) async throws -> DatabaseConnectionConfig {
+        guard config.usesSSHTunnel, let sshTunnels else { return config }
+        return try await sshTunnels.resolveConnection(config)
+    }
 
     // MARK: - Low-Level Transport
 
@@ -229,6 +238,7 @@ public struct RedisRESPClient: Sendable {
         timeoutSeconds: TimeInterval = 10
     ) async throws -> [RESPValue] {
         guard !commands.isEmpty else { return [] }
+        let config = try await resolveConfig(config)
 
         var prefixCommands: [[String]] = []
         if !config.password.isEmpty {

@@ -189,6 +189,7 @@ struct ServicesView: View {
             if let conn = deleteClientConnectionCandidate {
                 Button("Remove Saved Connection", role: .destructive) {
                     dbViewModel.disconnect(conn.id)
+                    dbViewModel.deleteSSHCredentials(for: conn.id)
                     viewModel.deleteDatabaseConnection(id: conn.id)
                     deleteClientConnectionCandidate = nil
                 }
@@ -334,8 +335,16 @@ private struct ClientOnlyDatabaseCard: View {
     let onDeleteRequested: () -> Void
 
     @State private var showEnvPreview = false
+    @State private var isOpeningCLI = false
+
+    private var activeTunnelPort: Int? {
+        dbViewModel.activeSSHTunnelPorts[connection.id]
+    }
 
     private var statusDotColor: Color {
+        if connection.usesSSHTunnel {
+            return activeTunnelPort != nil ? .green : .blue
+        }
         if matchedDetected != nil {
             return .green
         }
@@ -343,6 +352,12 @@ private struct ClientOnlyDatabaseCard: View {
     }
 
     private var statusLabel: String {
+        if let ssh = connection.sshTunnel, ssh.isActive {
+            if let localPort = activeTunnelPort {
+                return "SSH Tunnel · :\(localPort)"
+            }
+            return "SSH · \(ssh.summaryLabel)"
+        }
         if let det = matchedDetected {
             return "Running · \(det.source) (PID \(det.pid))"
         }
@@ -375,6 +390,15 @@ private struct ClientOnlyDatabaseCard: View {
                                 .background(Color.mint.opacity(0.16))
                                 .foregroundStyle(.mint)
                                 .clipShape(Capsule())
+                            if connection.usesSSHTunnel {
+                                Text("SSH")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.teal.opacity(0.16))
+                                    .foregroundStyle(.teal)
+                                    .clipShape(Capsule())
+                            }
                             Text(connection.engine.displayName)
                                 .font(.caption2.monospaced())
                                 .foregroundStyle(.secondary)
@@ -390,9 +414,15 @@ private struct ClientOnlyDatabaseCard: View {
                                     .foregroundStyle(.secondary)
                             }
 
-                            Text(verbatim: "\(connection.host):\(connection.port)")
-                                .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
+                            if let ssh = connection.sshTunnel, ssh.isActive {
+                                Text(verbatim: "\(connection.host):\(connection.port) via \(ssh.summaryLabel)")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Text(verbatim: "\(connection.host):\(connection.port)")
+                                    .font(.caption.monospaced())
+                                    .foregroundStyle(.secondary)
+                            }
 
                             if let dir = matchedDetected?.dataDirectory {
                                 Text("Data: \(dir)")
@@ -430,14 +460,32 @@ private struct ClientOnlyDatabaseCard: View {
                     .help("Open in Herdy DB viewer & editor")
 
                     Button {
-                        viewModel.openDatabaseConnectionCLI(connection)
+                        if connection.usesSSHTunnel {
+                            isOpeningCLI = true
+                            Task {
+                                defer { isOpeningCLI = false }
+                                do {
+                                    let resolved = try await dbViewModel.openTunnelForCLI(connection)
+                                    viewModel.openDatabaseConnectionCLI(resolved)
+                                } catch {
+                                    viewModel.lastError = error.localizedDescription
+                                }
+                            }
+                        } else {
+                            viewModel.openDatabaseConnectionCLI(connection)
+                        }
                     } label: {
-                        Label("Open CLI", systemImage: "terminal")
+                        if isOpeningCLI {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label("Open CLI", systemImage: "terminal")
+                        }
                     }
                     .controlSize(.small)
+                    .disabled(isOpeningCLI)
 
                     CopyEnvButton {
-                        viewModel.copyDatabaseConnectionEnv(connection)
+                        viewModel.copyDatabaseConnectionEnv(connection, activeTunnelPort: activeTunnelPort)
                     }
 
                     Button(showEnvPreview ? "Hide .env" : "Preview .env") {
@@ -465,7 +513,7 @@ private struct ClientOnlyDatabaseCard: View {
                 }
 
                 if showEnvPreview {
-                    Text(ServiceCatalog.envSnippet(for: connection))
+                    Text(ServiceCatalog.envSnippet(for: connection, activeTunnelPort: activeTunnelPort))
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
                         .padding(8)

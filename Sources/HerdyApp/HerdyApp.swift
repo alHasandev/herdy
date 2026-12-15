@@ -15,7 +15,7 @@ final class HerdyAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
-            dbViewModel?.clearRelationshipDiagramCache()
+            dbViewModel?.shutdown()
             viewModel?.shutdown()
         }
     }
@@ -41,6 +41,7 @@ struct HerdyDesktopApp: App {
                 .frame(minWidth: 920, minHeight: 600)
                 .onAppear {
                     appDelegate.viewModel = viewModel
+                    appDelegate.dbViewModel = dbViewModel
                     appDelegate.openWindow = openWindow
                 }
         }

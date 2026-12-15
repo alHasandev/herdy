@@ -299,6 +299,7 @@ public final class HerdyDBViewModel: ObservableObject {
 
     @Published public var connectedIDs: Set<String> = []
     @Published public var connectingIDs: Set<String> = []
+    @Published public var activeSSHTunnelPorts: [String: Int] = [:]
     @Published public var serverVersions: [String: String] = [:]
     @Published public var databasesByConnection: [String: [String]] = [:]
     @Published public var schemasByConnDB: [String: [String]] = [:] // "\(connID)::\(db)"
@@ -369,12 +370,24 @@ public final class HerdyDBViewModel: ObservableObject {
     private var consoleStates: [UUID: ConsoleTabState] = [:]
 
     private var cancellables: Set<AnyCancellable> = []
+    private var sshStateListenerID: UUID?
     public let dbManager: HerdyDatabaseManager
 
     public init(appViewModel: AppViewModel? = nil) {
         self.appViewModel = appViewModel
         let paths = appViewModel?.herdyPaths ?? HerdyPaths()
-        self.dbManager = HerdyDatabaseManager(paths: paths)
+        let manager = HerdyDatabaseManager(paths: paths)
+        self.dbManager = manager
+        Task { [weak self] in
+            let listenerID = await manager.sshTunnels.addStateListener { [weak self] snapshot in
+                Task { @MainActor in
+                    self?.activeSSHTunnelPorts = snapshot
+                }
+            }
+            await MainActor.run {
+                self?.sshStateListenerID = listenerID
+            }
+        }
         if let appViewModel {
             bind(to: appViewModel)
         }
@@ -599,9 +612,17 @@ public final class HerdyDBViewModel: ObservableObject {
             errorBanner = nil
         }
 
+        let wasConnected = connectedIDs.contains(connection.id)
         do {
             let start = CFAbsoluteTimeGetCurrent()
-            let version = try await dbManager.testConnection(connection)
+            let version: String
+            if connection.usesSSHTunnel {
+                statusMessage = "Opening SSH tunnel to \(connection.sshTunnel?.summaryLabel ?? "server")..."
+                let resolved = try await dbManager.ensureSSHTunnel(for: connection)
+                version = try await dbManager.testConnectionUsingActiveTunnel(resolved)
+            } else {
+                version = try await dbManager.testConnection(connection)
+            }
             serverVersions[connection.id] = version
             connectedIDs.insert(connection.id)
             expandedNodeIDs.insert("conn:\(connection.id)")
@@ -651,6 +672,9 @@ public final class HerdyDBViewModel: ObservableObject {
             return true
         } catch {
             connectingIDs.remove(connection.id)
+            if !wasConnected && connection.usesSSHTunnel {
+                await dbManager.closeSSHTunnel(for: connection.id)
+            }
             if !suppressErrorOnRetry {
                 errorBanner = error.localizedDescription
                 statusMessage = "Connection failed"
@@ -664,7 +688,66 @@ public final class HerdyDBViewModel: ObservableObject {
         databasesByConnection.removeValue(forKey: connectionID)
         redisDatabasesByConnection.removeValue(forKey: connectionID)
         redisServerInfoByConnection.removeValue(forKey: connectionID)
+        activeSSHTunnelPorts.removeValue(forKey: connectionID)
+        Task {
+            await dbManager.closeSSHTunnel(for: connectionID)
+        }
         statusMessage = "Disconnected"
+    }
+
+    // MARK: - SSH Tunnel & Credentials
+
+    public func openTunnelForCLI(_ connection: DatabaseConnectionConfig) async throws -> DatabaseConnectionConfig {
+        guard connection.usesSSHTunnel else { return connection }
+        let resolved = try await dbManager.ensureSSHTunnel(for: connection)
+        activeSSHTunnelPorts[connection.id] = resolved.port
+        return resolved
+    }
+
+    public func hasSSHSecret(for connectionID: String, kind: SSHSecretKind) -> Bool {
+        (try? dbManager.sshCredentials.hasSecret(for: connectionID, kind: kind)) ?? false
+    }
+
+    public func saveSSHSecrets(
+        for connection: DatabaseConnectionConfig,
+        password: String?,
+        clearPassword: Bool,
+        passphrase: String?,
+        clearPassphrase: Bool
+    ) throws {
+        let label = connection.sshTunnel?.summaryLabel ?? connection.name
+        if !connection.usesSSHTunnel {
+            try dbManager.sshCredentials.deleteAllSecrets(for: connection.id)
+        } else {
+            if clearPassword {
+                try dbManager.sshCredentials.setSecret(nil, for: connection.id, kind: .password, label: label)
+            } else if let password, !password.isEmpty {
+                try dbManager.sshCredentials.setSecret(password, for: connection.id, kind: .password, label: label)
+            }
+
+            if clearPassphrase {
+                try dbManager.sshCredentials.setSecret(nil, for: connection.id, kind: .passphrase, label: label)
+            } else if let passphrase, !passphrase.isEmpty {
+                try dbManager.sshCredentials.setSecret(passphrase, for: connection.id, kind: .passphrase, label: label)
+            }
+        }
+
+        Task {
+            await dbManager.closeSSHTunnel(for: connection.id)
+        }
+    }
+
+    public func deleteSSHCredentials(for connectionID: String) {
+        activeSSHTunnelPorts.removeValue(forKey: connectionID)
+        Task {
+            await dbManager.closeSSHTunnel(for: connectionID)
+        }
+        try? dbManager.sshCredentials.deleteAllSecrets(for: connectionID)
+    }
+
+    public func shutdown() {
+        clearRelationshipDiagramCache()
+        dbManager.closeAllSSHTunnelsSync()
     }
 
     // MARK: - Metadata Loaders
@@ -1627,15 +1710,29 @@ public final class HerdyDBViewModel: ObservableObject {
             appViewModel?.openServiceCLI(inst)
             return
         }
-        let cmd: String
-        switch connection.engine {
-        case .mysql:
-            cmd = "mysql --protocol=tcp -h \(connection.host) -P \(connection.port) -u \(connection.username.isEmpty ? "root" : connection.username) \(connection.defaultDatabase)"
-        case .postgresql:
-            cmd = "psql -h \(connection.host) -p \(connection.port) -U \(connection.username.isEmpty ? "postgres" : connection.username) -d \(connection.defaultDatabase.isEmpty ? "postgres" : connection.defaultDatabase)"
-        case .redis:
-            cmd = "redis-cli -h \(connection.host) -p \(connection.port) -n \(connection.redisDB)"
+        if connection.usesSSHTunnel {
+            statusMessage = "Opening SSH tunnel for CLI..."
+            Task {
+                do {
+                    let resolved = try await openTunnelForCLI(connection)
+                    launchCLIInTerminal(for: resolved)
+                    statusMessage = "Opened CLI via SSH tunnel (:\(resolved.port))"
+                } catch {
+                    errorBanner = error.localizedDescription
+                    statusMessage = "SSH tunnel failed"
+                }
+            }
+            return
         }
+        launchCLIInTerminal(for: connection)
+    }
+
+    private func launchCLIInTerminal(for connection: DatabaseConnectionConfig) {
+        if let appViewModel {
+            appViewModel.openDatabaseConnectionCLI(connection)
+            return
+        }
+        let cmd = ServiceCatalog.cliCommand(for: connection)
         let escaped = cmd.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
         let script = "tell application \"Terminal\" to activate\ntell application \"Terminal\" to do script \"\(escaped)\""
         let proc = Process()

@@ -156,9 +156,16 @@ public struct DatabaseTransferResult: Equatable, Sendable {
 public struct DatabaseDumpManager: Sendable {
     private static let mysqlGTIDOption = "--set-gtid-purged=OFF"
     public let paths: HerdyPaths
+    private let sshTunnels: SSHTunnelManager?
 
-    public init(paths: HerdyPaths = HerdyPaths()) {
+    public init(paths: HerdyPaths = HerdyPaths(), sshTunnels: SSHTunnelManager? = nil) {
         self.paths = paths
+        self.sshTunnels = sshTunnels
+    }
+
+    private func resolveConfig(_ config: DatabaseConnectionConfig) async throws -> DatabaseConnectionConfig {
+        guard config.usesSSHTunnel, let sshTunnels else { return config }
+        return try await sshTunnels.resolveConnection(config)
     }
 
     // MARK: - Format Detection & Naming Helpers
@@ -411,6 +418,7 @@ public struct DatabaseDumpManager: Sendable {
         guard config.engine.isRelational else {
             throw DatabaseClientError.unsupportedOperation("Database export is only supported for MySQL and PostgreSQL.")
         }
+        let config = try await resolveConfig(config)
         let dbName = options.database.trimmingCharacters(in: .whitespacesAndNewlines)
         let outPath = options.outputPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dbName.isEmpty else {
@@ -574,6 +582,7 @@ public struct DatabaseDumpManager: Sendable {
         guard config.engine.isRelational else {
             throw DatabaseClientError.unsupportedOperation("Database import is only supported for MySQL and PostgreSQL.")
         }
+        let config = try await resolveConfig(config)
         let dbName = options.database.trimmingCharacters(in: .whitespacesAndNewlines)
         let inPath = options.inputPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !dbName.isEmpty else {

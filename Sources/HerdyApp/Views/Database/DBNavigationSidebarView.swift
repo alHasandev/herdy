@@ -189,6 +189,21 @@ private struct ConnectionTreeNodeView: View {
                         .font(.callout.weight(isConnected ? .semibold : .regular))
                         .lineLimit(1)
 
+                    if let ssh = connection.sshTunnel, ssh.isActive {
+                        let activePort = dbViewModel.activeSSHTunnelPorts[connection.id]
+                        Text("SSH")
+                            .font(.system(size: 9, weight: .semibold))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color.teal.opacity(0.16))
+                            .foregroundStyle(.teal)
+                            .clipShape(Capsule())
+                            .help(
+                                activePort.map { "SSH tunnel active via \(ssh.summaryLabel) (127.0.0.1:\($0))" }
+                                    ?? "SSH tunnel via \(ssh.summaryLabel)"
+                            )
+                    }
+
                     Spacer()
 
                     if isConnecting {
@@ -348,6 +363,7 @@ private struct ConnectionTreeNodeView: View {
             }
             Button("Delete Connection", role: .destructive) {
                 dbViewModel.disconnect(connection.id)
+                dbViewModel.deleteSSHCredentials(for: connection.id)
                 dbViewModel.appViewModel?.deleteDatabaseConnection(id: connection.id)
             }
         }

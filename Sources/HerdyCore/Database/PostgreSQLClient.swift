@@ -2,10 +2,17 @@ import Foundation
 
 public struct PostgreSQLClient: Sendable {
     public let paths: HerdyPaths
+    private let sshTunnels: SSHTunnelManager?
     private static let nullSentinel = "__HERDY_SQL_NULL__"
 
-    public init(paths: HerdyPaths = HerdyPaths()) {
+    public init(paths: HerdyPaths = HerdyPaths(), sshTunnels: SSHTunnelManager? = nil) {
         self.paths = paths
+        self.sshTunnels = sshTunnels
+    }
+
+    private func resolveConfig(_ config: DatabaseConnectionConfig) async throws -> DatabaseConnectionConfig {
+        guard config.usesSSHTunnel, let sshTunnels else { return config }
+        return try await sshTunnels.resolveConnection(config)
     }
 
     public func testConnection(_ config: DatabaseConnectionConfig) async throws -> String {
@@ -385,6 +392,7 @@ public struct PostgreSQLClient: Sendable {
         database: String?,
         sql: String
     ) async throws -> QueryExecutionResult {
+        let config = try await resolveConfig(config)
         guard let psqlPath = DatabaseClientLocator.findPsqlBinary(
             preferredBinDirectory: config.clientBinDirectory,
             paths: paths
