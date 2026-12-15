@@ -110,7 +110,7 @@ public enum ProjectDetector {
 
         let detected = pilot
             ? InferredRuntime(runtime: .rust, documentRoot: ".", command: ProjectServices.pilotCommand)
-            : inferRuntime(path: path, port: effectivePort, fileManager: fm)
+            : inferRuntime(path: path, port: effectivePort, fileManager: fm, packageManager: mergedOverride.packageManager)
 
         let domain = normalizeDomain(
             raw: mergedOverride.domain,
@@ -121,9 +121,12 @@ public enum ProjectDetector {
         let command = mergedOverride.command ?? detected.command
         let docRoot = mergedOverride.documentRoot ?? detected.documentRoot
 
+        let commandManager = JavaScriptPackageManager.fromCommand(mergedOverride.command)
         let runtime: RuntimeKind
         if let cmd = mergedOverride.command, !cmd.isEmpty, detected.runtime == .staticSite {
             runtime = .custom
+        } else if let commandManager, detected.runtime == .node || detected.runtime == .bun {
+            runtime = commandManager == .bun ? .bun : .node
         } else {
             runtime = detected.runtime
         }
@@ -172,6 +175,8 @@ public enum ProjectDetector {
             logFiles: logFiles,
             apiPort: apiPort,
             healthRoute: mergedOverride.healthRoute ?? (pilot ? "/" : nil),
+            hasCustomCommand: mergedOverride.command != nil,
+            managerOverride: mergedOverride.packageManager ?? commandManager,
             serviceCommands: services
         )
     }
@@ -187,6 +192,7 @@ public enum ProjectDetector {
             domain: top?.domain ?? base?.domain,
             https: top?.https ?? base?.https,
             phpVersion: top?.phpVersion ?? base?.phpVersion,
+            packageManager: top?.packageManager ?? base?.packageManager,
             command: top?.command ?? base?.command,
             port: top?.port ?? base?.port,
             documentRoot: top?.documentRoot ?? base?.documentRoot,
@@ -220,6 +226,7 @@ public enum ProjectDetector {
         path: String,
         port: Int,
         fileManager fm: FileManager,
+        packageManager: JavaScriptPackageManager?,
         scanApps: Bool = true
     ) -> InferredRuntime {
         func exists(_ rel: String) -> Bool {
@@ -243,14 +250,16 @@ public enum ProjectDetector {
 
         // Laravel Rust's starter includes Vite, but Caddy must target the Rust server.
         if exists("Cargo.toml"), isLaravelRustProject(path: path) {
-            let scripts = readPackageManifest(path: path)["scripts"] as? [String: String]
-            let command = scripts?["dev"]?.isEmpty == false ? "npm run dev" : "cargo run"
+            let manifest = readPackageManifest(path: path)
+            let scripts = manifest["scripts"] as? [String: String]
+            let manager = packageManager ?? JavaScriptPackageManager.infer(manifest: manifest, exists: exists)
+            let command = scripts?["dev"]?.isEmpty == false ? "\(manager.rawValue) run dev" : "cargo run"
             return InferredRuntime(runtime: .laravelRust, documentRoot: ".", command: command)
         }
 
         // 2. JavaScript / Node / Bun
         if exists("package.json") || exists("bunfig.toml") {
-            return inferJavaScriptRuntime(path: path, port: port, exists: exists)
+            return inferJavaScriptRuntime(path: path, port: port, packageManager: packageManager, exists: exists)
         }
 
         // 3. Python
@@ -268,7 +277,7 @@ public enum ProjectDetector {
             let candidates = ["apps/web", "apps/client", "apps/server", "apps/api"].compactMap { dir -> InferredRuntime? in
                 guard exists(dir) else { return nil }
                 let child = inferRuntime(path: (path as NSString).appendingPathComponent(dir),
-                                         port: port, fileManager: fm, scanApps: false)
+                                         port: port, fileManager: fm, packageManager: packageManager, scanApps: false)
                 guard let command = child.command else { return nil }
                 return InferredRuntime(runtime: child.runtime, documentRoot: dir, command: "cd \(dir) && \(command)")
             }
@@ -308,6 +317,7 @@ public enum ProjectDetector {
     private static func inferJavaScriptRuntime(
         path: String,
         port: Int,
+        packageManager: JavaScriptPackageManager?,
         exists: (String) -> Bool
     ) -> InferredRuntime {
         let manifest = readPackageManifest(path: path)
@@ -316,8 +326,9 @@ public enum ProjectDetector {
         let devDependencies = manifest["devDependencies"] as? [String: String] ?? [:]
         let allDeps = dependencies.merging(devDependencies) { _, devVersion in devVersion }
 
-        let manager = JavaScriptPackageManager.infer(exists: exists)
+        let manager = packageManager ?? JavaScriptPackageManager.infer(manifest: manifest, exists: exists)
         let runner = manager.rawValue
+        let executable = runner == "npm" ? "npm exec --" : runner == "bun" ? "bunx" : "\(runner) exec"
         let runPrefix = (manager == .npm || manager == .bun) ? "\(runner) run" : runner
 
         let devScript = scripts["dev"] ?? ""
@@ -328,27 +339,26 @@ public enum ProjectDetector {
         if allDeps["next"] != nil || devScript.contains("next") {
             let cmd = hasDev
                 ? "\(runPrefix) dev -- --port \(port) --hostname 127.0.0.1"
-                : "\(runner)x next dev -p \(port) -H 127.0.0.1"
+                : "\(executable) next dev -p \(port) -H 127.0.0.1"
             return InferredRuntime(runtime: .nextjs, documentRoot: ".", command: cmd)
         }
 
         if allDeps["nuxt"] != nil || devScript.contains("nuxt") {
             let cmd = hasDev
                 ? "PORT=\(port) HOST=127.0.0.1 \(runPrefix) dev -- --port \(port) --host 127.0.0.1"
-                : "PORT=\(port) HOST=127.0.0.1 \(runner)x nuxt dev --port \(port) --host 127.0.0.1"
+                : "PORT=\(port) HOST=127.0.0.1 \(executable) nuxt dev --port \(port) --host 127.0.0.1"
             return InferredRuntime(runtime: .nuxt, documentRoot: ".", command: cmd)
         }
 
         if allDeps["astro"] != nil || devScript.contains("astro") {
             let cmd = hasDev
                 ? "\(runPrefix) dev -- --port \(port) --host 127.0.0.1"
-                : "\(runner)x astro dev --port \(port) --host 127.0.0.1"
+                : "\(executable) astro dev --port \(port) --host 127.0.0.1"
             return InferredRuntime(runtime: .astro, documentRoot: ".", command: cmd)
         }
 
         if allDeps["vite"] != nil || devScript.contains("vite") || exists("vite.config.ts") || exists("vite.config.js") {
             let extraSep = (runner == "npm" || runner == "bun") ? " --" : ""
-            let executable = runner == "npm" ? "npm exec --" : runner == "bun" ? "bunx" : "\(runner) exec"
             let arguments = "--port \(port) --host 127.0.0.1 --strictPort"
             let cmd = hasDev
                 ? "\(runPrefix) dev\(extraSep) \(arguments)"

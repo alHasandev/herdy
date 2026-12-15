@@ -375,6 +375,73 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertEqual(ProjectScript.discover(in: tempRoot.path).map(\.source), [.package])
     }
 
+    func testSitePackageManagerSelectionAndAutomaticReset() throws {
+        try createFiles(in: tempRoot, files: [
+            "package.json": #"{"packageManager":"npm@10","scripts":{"dev":"vite"}}"#
+        ])
+        func detect() -> DetectedSite {
+            ProjectDetector.detectProject(name: "app", path: tempRoot.path, config: HerdyConfig(),
+                                          installedPHPs: [], assignedPort: 4699)
+        }
+        var file = try SiteConfigFile(projectPath: tempRoot.path)
+        for manager in [JavaScriptPackageManager.bun, .yarn, .pnpm, .npm, .bun] {
+            var settings = file.settings
+            settings.packageManager = manager
+            file = try file.save(settings)
+            XCTAssertEqual(file.settings.packageManager, manager)
+            let site = detect()
+            XCTAssertEqual(site.managerOverride, manager)
+            XCTAssertTrue(site.command?.hasPrefix(manager.rawValue + " ") == true)
+            XCTAssertEqual(site.usesBun, manager == .bun)
+        }
+        var settings = file.settings
+        settings.command = "npm run custom"
+        file = try file.save(settings)
+        XCTAssertEqual(detect().command, "npm run custom")
+        XCTAssertFalse(detect().usesBun)
+        XCTAssertEqual(detect().managerOverride, .bun)
+        settings.command = nil
+        settings.packageManager = nil
+        file = try file.save(settings)
+        XCTAssertNil(file.settings.packageManager)
+        XCTAssertNil(detect().managerOverride)
+        XCTAssertTrue(detect().command?.hasPrefix("npm run dev") == true)
+    }
+
+    func testJavaScriptManagerPriorityAndFrameworkRunner() throws {
+        var config = HerdyConfig()
+        func detect() -> DetectedSite {
+            ProjectDetector.detectProject(name: "app", path: tempRoot.path, config: config,
+                                          installedPHPs: [], assignedPort: 4699)
+        }
+        try createFiles(in: tempRoot, files: [
+            "bun.lock": "",
+            "package.json": #"{"packageManager":"pnpm@9","scripts":{"dev":"serve"}}"#
+        ])
+        XCTAssertEqual(detect().runtime, .node)
+        XCTAssertTrue(detect().command?.contains("pnpm dev") == true)
+        config.siteOverrides["app"] = SiteOverride(command: "PORT=4699 exec /opt/bin/bun run dev")
+        let site = detect()
+        XCTAssertEqual(site.runtime, .bun)
+        XCTAssertTrue(site.usesBun)
+        let script = try XCTUnwrap(ProjectScript.discover(in: tempRoot.path, managerOverride: site.managerOverride).first)
+        XCTAssertTrue(try script.terminalCommand(in: tempRoot.path, managerOverride: site.managerOverride)
+            .hasSuffix("bun run 'dev'"))
+        XCTAssertThrowsError(try script.terminalCommand(in: tempRoot.path))
+
+        config.siteOverrides = [:]
+        try FileManager.default.removeItem(at: tempRoot.appendingPathComponent("bun.lock"))
+        try createFiles(in: tempRoot, files: [
+            "package.json": #"{"packageManager":"bun@1","dependencies":{"next":"15"}}"#
+        ])
+        XCTAssertEqual(detect().runtime, .nextjs)
+        XCTAssertTrue(detect().command?.hasPrefix("bunx next") == true)
+        XCTAssertTrue(detect().usesBun)
+        config.siteOverrides["app"] = SiteOverride(command: "cd apps/web && exec npm run dev")
+        XCTAssertFalse(detect().usesBun)
+        XCTAssertNil(JavaScriptPackageManager.fromCommand("echo bun run dev"))
+    }
+
     func testProjectScriptsPreferDeclaredManagerAndRevalidateBeforeLaunch() throws {
         try createFiles(in: tempRoot, files: [
             "yarn.lock": "",

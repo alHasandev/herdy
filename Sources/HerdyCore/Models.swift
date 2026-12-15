@@ -118,6 +118,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
     public var healthRoute: String?
     public var https: Bool?
     public var phpVersion: String?
+    public var packageManager: JavaScriptPackageManager?
     public var command: String?
     public var port: Int?
     public var apiPort: Int?
@@ -130,6 +131,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
         domain: String? = nil,
         https: Bool? = nil,
         phpVersion: String? = nil,
+        packageManager: JavaScriptPackageManager? = nil,
         command: String? = nil,
         port: Int? = nil,
         documentRoot: String? = nil,
@@ -143,6 +145,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
         self.healthRoute = healthRoute
         self.https = https
         self.phpVersion = phpVersion
+        self.packageManager = packageManager
         self.command = command
         self.port = port
         self.apiPort = apiPort
@@ -156,6 +159,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
         healthRoute == nil && domain == nil &&
             https == nil &&
             phpVersion == nil &&
+            packageManager == nil &&
             command == nil &&
             port == nil &&
             apiPort == nil &&
@@ -445,6 +449,16 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
     public let autoStart: Bool
     public let env: [String: String]
     public let logFiles: [String]
+    public let hasCustomCommand: Bool
+    public let managerOverride: JavaScriptPackageManager?
+    public var usesBun: Bool {
+        guard runtime.category == .javascript else { return false }
+        if let manager = JavaScriptPackageManager.fromCommand(command) ?? managerOverride {
+            return manager == .bun
+        }
+        return runtime == .bun
+    }
+
     public let serviceCommands: [String]
 
     public init(
@@ -465,8 +479,12 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
         logFiles: [String] = [],
         apiPort: Int? = nil,
         healthRoute: String? = nil,
+        hasCustomCommand: Bool = false,
+        managerOverride: JavaScriptPackageManager? = nil,
         serviceCommands: [String] = []
     ) {
+        self.hasCustomCommand = hasCustomCommand
+        self.managerOverride = managerOverride
         self.serviceCommands = serviceCommands
         self.id = id
         self.name = name

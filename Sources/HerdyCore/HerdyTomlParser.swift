@@ -4,6 +4,7 @@ public enum HerdyTomlParser {
     enum Key: String, CaseIterable {
         case domain, https, command, port
         case healthRoute = "health_route"
+        case packageManager = "package_manager"
         case phpVersion = "php_version"
         case documentRoot = "document_root"
         case autoStart = "auto_start"
@@ -135,6 +136,7 @@ public enum HerdyTomlParser {
             case .healthRoute: result.healthRoute = unquote(value)
             case .https:
                 if let enabled = parseBool(value) { result.https = enabled }
+            case .packageManager: result.packageManager = JavaScriptPackageManager(rawValue: unquote(value))
             case .phpVersion: result.phpVersion = unquote(value)
             case .command: result.command = unquote(value)
             case .port:

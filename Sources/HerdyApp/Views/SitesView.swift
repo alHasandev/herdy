@@ -550,7 +550,8 @@ private struct SiteDetailView: View {
                 viewModel.lastError = "Web and API ports must be different."
                 return
             }
-            viewModel.saveSiteCommand(site.id, command: editedCommand, port: webPort, apiPort: apiPort)
+            let command = !site.hasCustomCommand && editedCommand == site.command ? nil : editedCommand
+            viewModel.saveSiteCommand(site.id, command: command, port: webPort, apiPort: apiPort)
         }
         .buttonStyle(.borderedProminent)
         .fixedSize(horizontal: true, vertical: false)

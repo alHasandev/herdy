@@ -1,9 +1,31 @@
 import Foundation
 
-enum JavaScriptPackageManager: String {
+public enum JavaScriptPackageManager: String, Codable, Sendable {
     case npm, pnpm, yarn, bun
 
-    static func infer(exists: (String) -> Bool) -> Self {
+    static func fromCommand(_ command: String?) -> Self? {
+        guard let command else { return nil }
+        var words = command.split(whereSeparator: { $0.isWhitespace })[...]
+        if words.first == "cd", let separator = words.firstIndex(of: "&&") {
+            words = words.suffix(from: words.index(after: separator))
+        }
+        for word in words {
+            if word.contains("=") || word == "exec" || word == "env" || word == "/usr/bin/env" { continue }
+            let executable = (String(word).trimmingCharacters(in: CharacterSet(charactersIn: "\"'")) as NSString).lastPathComponent
+            switch executable {
+            case "bunx": return .bun
+            case "npx", "node": return .npm
+            default: return Self(rawValue: executable)
+            }
+        }
+        return nil
+    }
+
+    static func infer(manifest: [String: Any], exists: (String) -> Bool) -> Self {
+        if let declaration = manifest["packageManager"] as? String,
+           let manager = Self(rawValue: String(declaration.prefix { $0 != "@" })) {
+            return manager
+        }
         if exists("bun.lock") || exists("bun.lockb") || exists("bunfig.toml") { return .bun }
         if exists("pnpm-lock.yaml") { return .pnpm }
         if exists("yarn.lock") { return .yarn }
@@ -24,13 +46,13 @@ public struct ProjectScript: Hashable, Identifiable, Sendable {
 
     public var id: Self { self }
 
-    public static func discover(in projectPath: String) -> [Self] {
+    public static func discover(in projectPath: String, managerOverride: JavaScriptPackageManager? = nil) -> [Self] {
         let directory = URL(fileURLWithPath: projectPath, isDirectory: true)
-        return manifestScripts(.package, in: directory) + manifestScripts(.composer, in: directory)
+        return manifestScripts(.package, in: directory, managerOverride: managerOverride) + manifestScripts(.composer, in: directory)
             + shellScripts(in: directory)
     }
 
-    private static func manifestScripts(_ source: Source, in directory: URL) -> [Self] {
+    private static func manifestScripts(_ source: Source, in directory: URL, managerOverride: JavaScriptPackageManager? = nil) -> [Self] {
         let url = directory.appendingPathComponent(source.rawValue).resolvingSymlinksInPath()
         guard (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
               let data = try? Data(contentsOf: url),
@@ -39,11 +61,9 @@ public struct ProjectScript: Hashable, Identifiable, Sendable {
 
         let invocation: String
         if source == .package {
-            let managerName = (object["packageManager"] as? String)?.components(separatedBy: "@").first
-            let manager = managerName.flatMap(JavaScriptPackageManager.init(rawValue:))
-                ?? JavaScriptPackageManager.infer {
-                    FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
-                }
+            let manager = managerOverride ?? JavaScriptPackageManager.infer(manifest: object) {
+                FileManager.default.fileExists(atPath: directory.appendingPathComponent($0).path)
+            }
             invocation = "\(manager.rawValue) run"
         } else {
             invocation = "composer run-script"
@@ -91,14 +111,14 @@ public struct ProjectScript: Hashable, Identifiable, Sendable {
         return scripts.sorted { $0.name < $1.name }
     }
 
-    public func terminalCommand(in projectPath: String) throws -> String {
+    public func terminalCommand(in projectPath: String, managerOverride: JavaScriptPackageManager? = nil) throws -> String {
         guard projectPath.hasPrefix("/"), !Self.containsControlCharacters(projectPath) else {
             throw LaunchError.invalidPath
         }
         let directory = URL(fileURLWithPath: projectPath, isDirectory: true)
         let command: String
         if let invocation {
-            guard Self.manifestScripts(source, in: directory).contains(self) else { throw LaunchError.scriptChanged }
+            guard Self.manifestScripts(source, in: directory, managerOverride: managerOverride).contains(self) else { throw LaunchError.scriptChanged }
             command = "\(invocation) \(Self.shellQuote(name))"
         } else {
             let file = directory.resolvingSymlinksInPath().appendingPathComponent(name)

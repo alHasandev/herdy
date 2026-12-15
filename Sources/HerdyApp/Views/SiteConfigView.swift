@@ -80,6 +80,17 @@ struct SiteConfigView: View {
 
     private var process: some View {
         Section("Process") {
+            Picker("Package Manager", selection: $draft.packageManager) {
+                Text("Automatic").tag(JavaScriptPackageManager?.none)
+                Text("npm").tag(JavaScriptPackageManager?.some(.npm))
+                Text("pnpm").tag(JavaScriptPackageManager?.some(.pnpm))
+                Text("Yarn").tag(JavaScriptPackageManager?.some(.yarn))
+                Text("Bun").tag(JavaScriptPackageManager?.some(.bun))
+            }
+            .pickerStyle(.menu)
+            Text("Used for package.json scripts and automatic server commands. Custom commands stay unchanged.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
             TextField("Command", text: optional($draft.command), prompt: Text("Automatic"))
                 .font(.body.monospaced())
             TextField("Web Port", text: $webPort, prompt: Text(site.port.map(String.init) ?? "Automatic"))

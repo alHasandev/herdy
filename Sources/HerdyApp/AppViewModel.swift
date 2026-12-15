@@ -848,11 +848,11 @@ public final class AppViewModel: ObservableObject {
             return sites.filter { $0.runtime.category == .php }
         case .bun:
             return sites.filter {
-                $0.runtime == .bun || ($0.runtime.category == .javascript && ($0.command?.contains("bun ") == true))
+                $0.usesBun
             }
         case .node:
             return sites.filter {
-                $0.runtime.category == .javascript && $0.runtime != .bun && !($0.command?.contains("bun ") == true)
+                $0.runtime.category == .javascript && !$0.usesBun
             }
         case .python:
             return sites.filter { $0.runtime.category == .python }
@@ -1351,8 +1351,9 @@ public final class AppViewModel: ObservableObject {
         let path = selectedSite?.path
         if scriptCatalog?.path != path { scriptCatalog = nil }
         guard let path else { return }
+        let managerOverride = selectedSite?.managerOverride
         scriptScan = Task.detached(priority: .utility) { [weak self] in
-            let scripts = ProjectScript.discover(in: path)
+            let scripts = ProjectScript.discover(in: path, managerOverride: managerOverride)
             await self?.publishSiteScripts(scripts, for: path)
         }
     }
@@ -1370,7 +1371,7 @@ public final class AppViewModel: ObservableObject {
     func runSiteScript(_ script: ProjectScript, at site: DetectedSite) {
         lastError = nil
         do {
-            runInTerminal(try script.terminalCommand(in: site.path))
+            runInTerminal(try script.terminalCommand(in: site.path, managerOverride: site.managerOverride))
         } catch {
             lastError = error.localizedDescription
         }

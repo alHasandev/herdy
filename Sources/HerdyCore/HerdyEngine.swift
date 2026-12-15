@@ -173,8 +173,7 @@ public final class HerdyEngine {
 
         switch site.runtime.category {
         case .javascript:
-            let usesBun = site.runtime == .bun || (site.command?.contains("bun ") == true)
-            if usesBun {
+            if site.usesBun {
                 return [bunBinDir, nodeBinDir].compactMap { $0 }
             } else {
                 return [nodeBinDir, bunBinDir].compactMap { $0 }

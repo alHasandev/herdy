@@ -147,6 +147,7 @@ public struct SiteConfigFile {
             .healthRoute: settings.healthRoute.map(quote),
             .https: settings.https.map(String.init),
             .phpVersion: settings.phpVersion.map(quote),
+            .packageManager: settings.packageManager.map { quote($0.rawValue) },
             .command: settings.command.map(quote),
             .port: settings.port.map(String.init),
             .documentRoot: settings.documentRoot.map(quote),
