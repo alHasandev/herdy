@@ -47,7 +47,9 @@ struct CLI {
                 _ = try store.link(name: name, path: path)
                 let slug = ProjectDetector.sanitizeSlug(name)
                 let config = try store.load()
-                print("Linked \(slug).\(config.tld) -> \(path)")
+                let site = ProjectDetector.detectProject(name: slug, path: config.linkedSites[slug] ?? path,
+                                                         config: config, installedPHPs: [], assignedPort: config.baseProxyPort)
+                print("Linked \(site.urlString(httpPort: config.httpPort, httpsPort: config.httpsPort)) -> \(path)")
 
             case "unlink":
                 let cwd = FileManager.default.currentDirectoryPath

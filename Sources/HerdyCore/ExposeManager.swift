@@ -198,6 +198,11 @@ public final class ExposeManager {
         config: HerdyConfig,
         startBridge: () throws -> ExposeBridge
     ) throws -> ExposeSession {
+        guard !site.isLocalPilot else {
+            throw NSError(domain: "HerdyExpose", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Ruang SKD pilot accounts are restricted to localhost."
+            ])
+        }
         let sessionID = "\(site.id)-\(provider.rawValue)-\(UUID().uuidString.prefix(6).lowercased())"
 
         switch provider {

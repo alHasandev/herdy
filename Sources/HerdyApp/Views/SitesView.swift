@@ -15,6 +15,19 @@ struct SitesView: View {
             VStack(spacing: 0) {
                 VStack(spacing: 8) {
                     HStack {
+                        Button {
+                            pickDirectory { viewModel.addProjectFolder($0) }
+                        } label: {
+                            Label("Add Project Folder…", systemImage: "folder.badge.plus")
+                        }
+                        .help("Link only the selected folder as a single site")
+                        Spacer()
+                        Button("Park…") {
+                            pickDirectory { viewModel.parkDirectory($0) }
+                        }
+                        .help("Add all projects inside a parent folder")
+                    }
+                    HStack {
                         Image(systemName: "magnifyingglass")
                             .foregroundStyle(.secondary)
                         TextField("Search sites or runtimes...", text: $viewModel.searchText)
@@ -48,16 +61,10 @@ struct SitesView: View {
                             .foregroundStyle(.secondary)
                         Text("No Sites Detected")
                             .font(.headline)
-                        Text("Park a directory containing PHP, JS/Node/Bun, Python, Rust, or static projects.")
+                        Text("Add one project folder or park a parent folder to discover all its projects.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .multilineTextAlignment(.center)
-                        Button("Park Projects Folder...") {
-                            pickDirectory { path in
-                                viewModel.parkDirectory(path)
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
                     }
                     .padding(24)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -427,6 +434,17 @@ private struct SiteDetailView: View {
                             .help("Set up the detected Vite dev script to use Herdy's upstream port.")
                         }
                     }
+                    if site.isLocalPilot {
+                        Text(site.env["DATABASE_URL"] == nil
+                             ? "NSH web build → private PostgreSQL → Rust server"
+                             : "NSH web build → configured PostgreSQL → Rust server")
+                            .font(.caption)
+                        Text("Pilot login requires localhost on port 8731. Public sharing is disabled.")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if !site.serviceCommands.isEmpty {
+                        Text("Additional services in herdy.toml (\(site.serviceCommands.count))").font(.caption)
+                    }
                     TextField("Command", text: $editedCommand, prompt: Text("e.g. bun run dev -- --port $PORT"))
                         .textFieldStyle(.roundedBorder)
                         .font(.callout.monospaced())
@@ -445,6 +463,7 @@ private struct SiteDetailView: View {
                         .textFieldStyle(.roundedBorder)
                         .font(.callout.monospaced())
                         .frame(width: 88)
+                        .disabled(site.isLocalPilot)
                 }
 
                 if site.apiPort != nil {
@@ -592,6 +611,7 @@ private struct SiteDetailView: View {
             } label: {
                 Label("Share", systemImage: "antenna.radiowaves.left.and.right")
             }
+            .disabled(site.isLocalPilot)
             Button {
                 if let siteLog = viewModel.discoveredLogFiles.first(where: { $0.sourceLabel == site.name }) {
                     viewModel.selectLogFile(siteLog.path)

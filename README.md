@@ -104,6 +104,26 @@ codex mcp add herdy -- "$(command -v herdy)" mcp
 
 Both tools are read-only and return structured data. Process logs stay in the Assistant's manual attachment flow. If you use a custom Herdy home, pass the same directory to Codex with `--env HERDY_HOME=/absolute/path/to/herdy-home` before the `--` in the registration command.
 
+## Satu proyek dan monorepo
+
+Di **Sites → Add Project Folder…**, pilih root proyek untuk menautkan satu situs. **Park…** memindai semua folder anak. Jika root tidak memiliki runtime utama, Herdy mencari satu aplikasi yang bisa dijalankan di `apps/web`, `apps/client`, `apps/server`, atau `apps/api`. Untuk beberapa aplikasi, tentukan proses utama dan layanan pendamping di `herdy.toml`.
+
+```toml
+command = "cd apps/web && exec npm run dev -- --port $PORT"
+
+[services]
+api = "cd apps/api && PORT=5100 exec npm run dev"
+worker = "cd apps/worker && exec node worker.js"
+```
+
+Setiap perintah berjalan dari root proyek di shell zsh terpisah. Gunakan proses foreground dan pilih port berbeda untuk setiap layanan. Herdy memulai proses bersama tanpa menunggu API siap. Stop, Restart, dan keluarnya salah satu proses menghentikan grup. Log memakai nama situs yang sama.
+
+### LMS Ruang SKD
+
+Pilih folder `lms` lalu klik **Start**. Herdy mengenali ID NSH `dev.ruangskd.pilot` dan paket Rust `ruang-skd`. Siapkan NSH, Node.js, Rust dan PostgreSQL lokal di PATH. Herdy membangun web di `apps/client`, menjalankan `tests/web-build.mjs` bila tersedia, menyiapkan PostgreSQL melalui socket privat, lalu menjalankan `cargo run` di `apps/server`.
+
+Buka **http://127.0.0.1:8731**. Login pilot memerlukan alamat ini. Herdy melewati Caddy dan menonaktifkan Share. Database baru kosong dan tersimpan per lokasi checkout di `~/.herdy/postgres/<hash>/data`. Stop mempertahankan data. Untuk memakai database pengembangan yang sudah berjalan, isi `DATABASE_URL` di bagian `[env]` pada `herdy.toml`. LMS membuat skema saat startup. Hindari database produksi dan jangan commit kredensial. Perintah utama kustom menggantikan profil otomatis.
+
 ## Quick Config untuk Vite
 
 Setelah memarkir proyek, buka detail site lalu pilih **Quick Config…** untuk meninjau perubahan. Jika dikonfirmasi, Herdy menambahkan `.herdy-vite.config.mjs` dan mengarahkan skrip `dev` di `package.json` ke file tersebut. Konfigurasi Vite yang sudah ada tetap dipakai. Saat server dijalankan melalui Herdy, Vite memakai port upstream Herdy, hanya mendengarkan di loopback, dan berhenti jika port itu sudah dipakai.

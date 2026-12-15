@@ -17,6 +17,53 @@ final class HerdyCoreTests: XCTestCase {
         }
     }
 
+    func testSingleLinkedPilotUsesLocalOriginWithoutProxyingSiblings() throws {
+        let project = tempRoot.appendingPathComponent("renamed")
+        try createFiles(in: project, files: [
+            "apps/client/nsh.json": #"{"id":"dev.ruangskd.pilot"}"#,
+            "apps/server/Cargo.toml": "[package]\nname = \"ruang-skd\""
+        ])
+        try createFiles(in: tempRoot, files: ["other/index.html": "other"])
+        var config = HerdyConfig()
+        config.linkedSites = ["lms": project.path]
+        let sites = ProjectDetector.scanAllSites(config: config, installedPHPs: [])
+        XCTAssertEqual(sites.map(\.id), ["lms"])
+        let site = try XCTUnwrap(sites.first)
+        XCTAssertTrue(site.isLocalPilot)
+        XCTAssertTrue(site.isLinked)
+        XCTAssertEqual(site.port, 8731)
+        XCTAssertEqual(site.urlString(httpPort: 8888), "http://127.0.0.1:8731")
+        XCTAssertEqual(SiteHealthChecker.url(for: site, httpPort: 80, httpsPort: 443)?.path, "/")
+        let php = PHPManager(paths: HerdyPaths(rootDir: tempRoot))
+        XCTAssertFalse(CaddyManager.generateCaddyfile(config: config, sites: sites, phpManager: php).contains("lms.test"))
+        config.siteOverrides["lms"] = SiteOverride(command: "exec custom", port: 9211)
+        let custom = try XCTUnwrap(ProjectDetector.scanAllSites(config: config, installedPHPs: []).first)
+        XCTAssertFalse(custom.isLocalPilot)
+        XCTAssertEqual(custom.port, 9211)
+    }
+
+    func testNestedServerAndCompanionServiceExitTogether() throws {
+        try createFiles(in: tempRoot, files: [
+            "apps/server/Cargo.toml": "[package]\nname = \"api\"",
+            "herdy.toml": "[services]\nworker = \"echo 'worker started' > ready && exec sleep 15\""
+        ])
+        let site = ProjectDetector.detectProject(name: "example", path: tempRoot.path, config: HerdyConfig(),
+                                                 installedPHPs: [], assignedPort: 4000)
+        XCTAssertTrue(site.command?.hasPrefix("cd apps/server && ") == true)
+        XCTAssertEqual(site.serviceCommands.count, 1)
+        let process = Process()
+        process.currentDirectoryURL = tempRoot
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-c", ProjectServices.launch(command: "sleep 0.2 && exit 7", services: site.serviceCommands)]
+        let finished = expectation(description: "Companion stopped after primary failed")
+        process.terminationHandler = { _ in finished.fulfill() }
+        try process.run()
+        defer { if process.isRunning { process.terminate() } }
+        wait(for: [finished], timeout: 4)
+        if !process.isRunning { XCTAssertEqual(process.terminationStatus, 7) }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: tempRoot.appendingPathComponent("ready").path))
+    }
+
     func testSiteLifecycleIsSharedByIndependentEngines() throws {
         let project = tempRoot.appendingPathComponent("shared-site")
         try createFiles(in: project, files: [

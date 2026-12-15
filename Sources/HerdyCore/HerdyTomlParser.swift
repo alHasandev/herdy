@@ -110,6 +110,14 @@ public enum HerdyTomlParser {
         return result
     }
 
+    static func serviceCommands(_ content: String) -> [String] {
+        lines(in: content).compactMap { line in
+            guard line.section == "services", let range = line.valueRange else { return nil }
+            let command = unquote(String(line.text[range]))
+            return command.isEmpty ? nil : command
+        }
+    }
+
     public static func parse(_ content: String) -> SiteOverride {
         var result = SiteOverride()
         var env: [String: String] = [:]

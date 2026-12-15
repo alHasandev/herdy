@@ -445,6 +445,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
     public let autoStart: Bool
     public let env: [String: String]
     public let logFiles: [String]
+    public let serviceCommands: [String]
 
     public init(
         id: String,
@@ -463,8 +464,10 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
         env: [String: String] = [:],
         logFiles: [String] = [],
         apiPort: Int? = nil,
-        healthRoute: String? = nil
+        healthRoute: String? = nil,
+        serviceCommands: [String] = []
     ) {
+        self.serviceCommands = serviceCommands
         self.id = id
         self.name = name
         self.domain = domain
@@ -485,7 +488,8 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
     }
 
     public func urlString(httpPort: Int = 80, httpsPort: Int = 443) -> String {
-        Self.urlString(domain: domain, https: https, httpPort: httpPort, httpsPort: httpsPort)
+        if isLocalPilot { return ProjectServices.pilotURL }
+        return Self.urlString(domain: domain, https: https, httpPort: httpPort, httpsPort: httpsPort)
     }
 
     static func urlString(domain: String, https: Bool, httpPort: Int, httpsPort: Int) -> String {

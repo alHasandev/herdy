@@ -127,7 +127,7 @@ public final class ProcessSupervisor {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        proc.arguments = ["-lc", command]
+        proc.arguments = ["-lc", ProjectServices.launch(command: command, services: site.serviceCommands)]
         proc.currentDirectoryURL = URL(fileURLWithPath: site.path, isDirectory: true)
 
         var env = ProcessInfo.processInfo.environment
@@ -152,6 +152,7 @@ public final class ProcessSupervisor {
         }
         let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = (orderedDirs + [basePath]).joined(separator: ":")
+        if site.isLocalPilot { env.removeValue(forKey: "DATABASE_URL") }
         env["HOST"] = "127.0.0.1"
         if let port = site.port {
             env["PORT"] = String(port)

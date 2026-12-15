@@ -10,6 +10,10 @@ struct ExposeView: View {
     @State private var chosenProvider: ExposeProvider = .cloudflareQuick
     @State private var qrSession: ExposeSession? = nil
 
+    private var shareableSites: [DetectedSite] {
+        viewModel.sites.filter { !$0.isLocalPilot }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -89,7 +93,7 @@ struct ExposeView: View {
                 GroupBox("Share a Local Site") {
                     HStack(spacing: 12) {
                         Picker("Site", selection: $chosenSiteID) {
-                            ForEach(viewModel.sites) { site in
+                            ForEach(shareableSites) { site in
                                 Text("\(site.name) (\(site.domain))").tag(site.id)
                             }
                         }
@@ -105,14 +109,14 @@ struct ExposeView: View {
                         Spacer()
 
                         Button {
-                            let targetID = chosenSiteID.isEmpty ? (viewModel.sites.first?.id ?? "") : chosenSiteID
+                            let targetID = chosenSiteID.isEmpty ? (shareableSites.first?.id ?? "") : chosenSiteID
                             guard !targetID.isEmpty else { return }
                             viewModel.startExpose(siteID: targetID, provider: chosenProvider)
                         } label: {
                             Label("Start Sharing", systemImage: "antenna.radiowaves.left.and.right")
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(viewModel.sites.isEmpty)
+                        .disabled(shareableSites.isEmpty)
                     }
                     .padding(8)
                 }
@@ -212,8 +216,9 @@ struct ExposeView: View {
             .padding(20)
         }
         .onAppear {
-            if chosenSiteID.isEmpty {
-                chosenSiteID = viewModel.selectedSiteID ?? viewModel.sites.first?.id ?? ""
+            if !shareableSites.contains(where: { $0.id == chosenSiteID }) {
+                chosenSiteID = shareableSites.first(where: { $0.id == viewModel.selectedSiteID })?.id
+                    ?? shareableSites.first?.id ?? ""
             }
         }
         .sheet(item: $qrSession) { session in

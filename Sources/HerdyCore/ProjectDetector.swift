@@ -95,23 +95,29 @@ public enum ProjectDetector {
     ) -> DetectedSite {
         let fm = FileManager.default
         let tomlPath = (path as NSString).appendingPathComponent("herdy.toml")
+        var services: [String] = []
         var tomlOverride: SiteOverride? = nil
         if let tomlContent = try? String(contentsOfFile: tomlPath, encoding: .utf8) {
+            services = HerdyTomlParser.serviceCommands(tomlContent)
             tomlOverride = HerdyTomlParser.parse(tomlContent)
         }
 
         let uiOverride = config.siteOverrides[name]
         let mergedOverride = mergeOverrides(base: tomlOverride, top: uiOverride)
-        let effectivePort = mergedOverride.port ?? assignedPort
+        let pilot = mergedOverride.command == ProjectServices.pilotCommand
+            || (mergedOverride.command == nil && ProjectServices.isPilotProject(path))
+        let effectivePort = pilot ? ProjectServices.pilotPort : mergedOverride.port ?? assignedPort
 
-        let detected = inferRuntime(path: path, port: effectivePort, fileManager: fm)
+        let detected = pilot
+            ? InferredRuntime(runtime: .rust, documentRoot: ".", command: ProjectServices.pilotCommand)
+            : inferRuntime(path: path, port: effectivePort, fileManager: fm)
 
         let domain = normalizeDomain(
             raw: mergedOverride.domain,
             siteName: name,
             tld: config.tld
         )
-        let https = mergedOverride.https ?? (detected.runtime != .laravelRust)
+        let https = pilot ? false : mergedOverride.https ?? (detected.runtime != .laravelRust)
         let command = mergedOverride.command ?? detected.command
         let docRoot = mergedOverride.documentRoot ?? detected.documentRoot
 
@@ -165,7 +171,8 @@ public enum ProjectDetector {
             env: env,
             logFiles: logFiles,
             apiPort: apiPort,
-            healthRoute: mergedOverride.healthRoute
+            healthRoute: mergedOverride.healthRoute ?? (pilot ? "/" : nil),
+            serviceCommands: services
         )
     }
 
@@ -212,7 +219,8 @@ public enum ProjectDetector {
     private static func inferRuntime(
         path: String,
         port: Int,
-        fileManager fm: FileManager
+        fileManager fm: FileManager,
+        scanApps: Bool = true
     ) -> InferredRuntime {
         func exists(_ rel: String) -> Bool {
             fm.fileExists(atPath: (path as NSString).appendingPathComponent(rel))
@@ -253,6 +261,18 @@ public enum ProjectDetector {
         // 4. Rust
         if exists("Cargo.toml") {
             return inferRustRuntime(path: path, port: port, exists: exists)
+        }
+
+        // Only infer an entry point when the workspace is unambiguous.
+        if scanApps {
+            let candidates = ["apps/web", "apps/client", "apps/server", "apps/api"].compactMap { dir -> InferredRuntime? in
+                guard exists(dir) else { return nil }
+                let child = inferRuntime(path: (path as NSString).appendingPathComponent(dir),
+                                         port: port, fileManager: fm, scanApps: false)
+                guard let command = child.command else { return nil }
+                return InferredRuntime(runtime: child.runtime, documentRoot: dir, command: "cd \(dir) && \(command)")
+            }
+            if candidates.count == 1 { return candidates[0] }
         }
 
         // 5. Static HTML

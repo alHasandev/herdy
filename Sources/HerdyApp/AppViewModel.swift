@@ -685,6 +685,29 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    public func addProjectFolder(_ path: String) {
+        let folder = URL(fileURLWithPath: path).standardizedFileURL
+        let name: String
+        if let existing = sites.first(where: { $0.path == folder.path && $0.isLinked }) {
+            name = existing.id
+        } else {
+            let base = ProjectDetector.sanitizeSlug(folder.lastPathComponent)
+            var candidate = base
+            var suffix = 2
+            while config.linkedSites[candidate] != nil ||
+                    sites.contains(where: { $0.id == candidate && $0.path != folder.path }) {
+                candidate = "\(base)-\(suffix)"
+                suffix += 1
+            }
+            name = candidate
+            linkDirectory(name: name, path: folder.path)
+            guard lastError == nil else { return }
+        }
+        searchText = ""
+        selectedCategory = nil
+        selectedSiteID = name
+    }
+
     public func linkDirectory(name: String, path: String) {
         lastError = nil
         do {

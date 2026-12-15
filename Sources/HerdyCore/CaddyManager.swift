@@ -103,7 +103,7 @@ public final class CaddyManager {
             return lines.joined(separator: "\n") + "\n"
         }
 
-        for site in sites {
+        for site in sites where !site.isLocalPilot {
             let scheme = site.https ? "https://" : "http://"
             lines.append("\(scheme)\(site.domain) {")
             if site.https {
