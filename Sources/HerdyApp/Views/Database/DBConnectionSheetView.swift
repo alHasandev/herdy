@@ -93,9 +93,15 @@ struct DBConnectionSheetView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(spacing: 0) {
             Text(existing == nil ? "New Database Connection" : "Edit Database Connection")
                 .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 16)
+
+            Divider()
 
             Form {
                 Section("Database") {
@@ -206,49 +212,58 @@ struct DBConnectionSheetView: View {
                 }
             }
             .formStyle(.grouped)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            if let saveError {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.red)
-                    Text(saveError)
-                        .font(.caption)
-                        .lineLimit(3)
-                }
-            } else if let testStatus {
-                HStack(spacing: 8) {
-                    Image(systemName: testSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(testSucceeded ? .green : .red)
-                    Text(testStatus)
-                        .font(.caption)
-                        .lineLimit(3)
-                }
-            }
+            Divider()
 
-            HStack {
-                Button {
-                    testConnection()
-                } label: {
-                    if isTesting {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Text("Test Connection")
+            VStack(alignment: .leading, spacing: 10) {
+                if let saveError {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.red)
+                        Text(saveError)
+                            .font(.caption)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                } else if let testStatus {
+                    HStack(spacing: 8) {
+                        Image(systemName: testSucceeded ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .foregroundStyle(testSucceeded ? .green : .red)
+                        Text(testStatus)
+                            .font(.caption)
+                            .lineLimit(3)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
-                .disabled(isTesting || (sshEnabled && sshHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
 
-                Spacer()
+                HStack {
+                    Button {
+                        testConnection()
+                    } label: {
+                        if isTesting {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Text("Test Connection")
+                        }
+                    }
+                    .disabled(isTesting || (sshEnabled && sshHost.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
 
-                Button("Cancel") { dismiss() }
-                Button(existing == nil ? "Save Connection" : "Update") {
-                    saveAndDismiss()
+                    Spacer()
+
+                    Button("Cancel") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    Button(existing == nil ? "Save Connection" : "Update") {
+                        saveAndDismiss()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canSave)
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!canSave)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
         }
-        .padding(20)
-        .frame(width: 520, height: sshEnabled ? 610 : 440)
+        .frame(width: 540, height: 540)
     }
 
     private func browsePrivateKey() {
