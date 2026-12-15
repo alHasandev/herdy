@@ -91,6 +91,7 @@ cp "$ROOT_DIR/.build/checkouts/swift-system/LICENSE.txt" "$APP_DIR/Contents/Reso
 cp "$ROOT_DIR/.build/checkouts/swift-log/LICENSE.txt" "$APP_DIR/Contents/Resources/swift-log-LICENSE.txt"
 cp "$ROOT_DIR/.build/checkouts/swift-log/NOTICE.txt" "$APP_DIR/Contents/Resources/swift-log-NOTICE.txt"
 cp "$ROOT_DIR/.build/checkouts/eventsource/LICENSE.md" "$APP_DIR/Contents/Resources/eventsource-LICENSE.md"
+cp "$ROOT_DIR/.build/checkouts/SwiftTerm/LICENSE" "$APP_DIR/Contents/Resources/SwiftTerm-LICENSE.txt"
 cp "$ROOT_DIR/scripts/apply-release-update.sh" "$APP_DIR/Contents/Resources/apply-release-update.sh"
 chmod +x "$APP_DIR/Contents/MacOS/HerdyApp" "$APP_DIR/Contents/Resources/herdy" "$APP_DIR/Contents/Resources/apply-release-update.sh"
 

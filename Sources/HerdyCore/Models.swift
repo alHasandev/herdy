@@ -332,6 +332,7 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
     public var managedServices: [ManagedServiceInstance]
     public var cloudflareTunnelToken: String?
     public var databaseConnections: [DatabaseConnectionConfig]
+    public var docker: DockerSettings
 
     enum CodingKeys: String, CodingKey {
         case tld
@@ -351,6 +352,7 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         case managedServices
         case cloudflareTunnelToken
         case databaseConnections
+        case docker
     }
 
     public init(
@@ -370,7 +372,8 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         caddyBinaryPath: String? = nil,
         managedServices: [ManagedServiceInstance] = [],
         cloudflareTunnelToken: String? = nil,
-        databaseConnections: [DatabaseConnectionConfig] = []
+        databaseConnections: [DatabaseConnectionConfig] = [],
+        docker: DockerSettings = DockerSettings()
     ) {
         self.tld = tld
         self.parkedPaths = parkedPaths
@@ -389,6 +392,7 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         self.managedServices = managedServices
         self.cloudflareTunnelToken = cloudflareTunnelToken
         self.databaseConnections = databaseConnections
+        self.docker = docker
     }
 
     public init(from decoder: Decoder) throws {
@@ -410,6 +414,7 @@ public struct HerdyConfig: Codable, Equatable, Sendable {
         self.managedServices = try container.decodeIfPresent([ManagedServiceInstance].self, forKey: .managedServices) ?? []
         self.cloudflareTunnelToken = try container.decodeIfPresent(String.self, forKey: .cloudflareTunnelToken)
         self.databaseConnections = try container.decodeIfPresent([DatabaseConnectionConfig].self, forKey: .databaseConnections) ?? []
+        self.docker = try container.decodeIfPresent(DockerSettings.self, forKey: .docker) ?? DockerSettings()
     }
 
     public func globalRuntimeVersion(for kind: ManagedRuntimeKind) -> String? {

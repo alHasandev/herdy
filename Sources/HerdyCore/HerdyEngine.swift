@@ -11,6 +11,8 @@ public final class HerdyEngine {
     public let serviceManager: ManagedServiceManager
     public let logWatcher: LogFileWatcher
     public let exposeManager: ExposeManager
+    public let colimaManager: ColimaManager
+    public let dockerManager: DockerManager
 
     private var directoryWatchers: [DispatchSourceFileSystemObject] = []
     private let logLock = NSLock()
@@ -41,6 +43,9 @@ public final class HerdyEngine {
         self.serviceManager = ManagedServiceManager(paths: paths)
         self.logWatcher = LogFileWatcher()
         self.exposeManager = ExposeManager(paths: paths)
+        let colima = ColimaManager()
+        self.colimaManager = colima
+        self.dockerManager = DockerManager(colimaManager: colima)
 
         try paths.ensureDirectories()
         self.config = try configStore.load()
@@ -60,6 +65,8 @@ public final class HerdyEngine {
         supervisor.onLog = logSink
         serviceManager.onLog = logSink
         exposeManager.onLog = logSink
+        colimaManager.onLog = logSink
+        dockerManager.onLog = logSink
 
         caddyManager.onStateChange = { [weak self] _ in
             self?.onServiceStateChanged?()
@@ -421,6 +428,12 @@ public final class HerdyEngine {
         }
         directoryWatchers.removeAll()
         stopCoreServices()
+        if config.docker.stopOnQuit {
+            let active = config.docker.activeProfile
+            if colimaManager.listProfiles().first(where: { $0.name == active })?.status.isRunning == true {
+                try? colimaManager.stop(profile: active)
+            }
+        }
     }
 
     private func rebuildDirectoryWatchers() {

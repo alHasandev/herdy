@@ -88,6 +88,37 @@ struct MenuBarView: View {
 
             Divider()
 
+            HStack(spacing: 8) {
+                Circle()
+                    .fill(viewModel.docker.isActiveProfileRunning ? Color.green : Color.secondary.opacity(0.4))
+                    .frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Docker · \(viewModel.docker.activeProfileName)")
+                        .font(.caption.weight(.medium))
+                    Text(viewModel.docker.sidebarStatusDetail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                if viewModel.docker.toolStatus?.colimaPath != nil {
+                    Button(viewModel.docker.isActiveProfileRunning ? "Stop" : "Start") {
+                        viewModel.docker.toggleActiveProfile()
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(viewModel.docker.isBusy)
+                }
+                Button("Open") {
+                    viewModel.selectedTab = .docker
+                    NSApp.activate(ignoringOtherApps: true)
+                    openWindow(id: "dashboard")
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.mini)
+            }
+
+            Divider()
+
             HStack {
                 Button("Open Dashboard") {
                     NSApp.activate(ignoringOtherApps: true)
@@ -123,6 +154,7 @@ struct MenuBarView: View {
         let dns = viewModel.dnsRunning ? "DNS On" : "DNS Off"
         let runningServices = viewModel.serviceStates.values.filter(\.isRunning).count
         let shares = viewModel.exposeSessions.count
-        return "\(caddy) · \(dns) · \(runningServices) svc · \(shares) shared"
+        let dockerPart = viewModel.docker.isActiveProfileRunning ? " · Docker \(viewModel.docker.runningContainersCount)" : ""
+        return "\(caddy) · \(dns) · \(runningServices) svc · \(shares) shared\(dockerPart)"
     }
 }

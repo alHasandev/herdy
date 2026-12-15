@@ -34,6 +34,8 @@ struct MainDashboardView: View {
 
                     Label("Services", systemImage: "cylinder.split.1x2")
                         .tag(SidebarTab.services)
+                    Label("Docker", systemImage: "shippingbox")
+                        .tag(SidebarTab.docker)
                     Label("Expose", systemImage: "network")
                         .tag(SidebarTab.expose)
                     Label("Logs", systemImage: "doc.text.magnifyingglass")
@@ -65,6 +67,7 @@ struct MainDashboardView: View {
                     StatusDotRow(label: "Wildcard DNS", active: viewModel.dnsRunning, detail: "*.\(viewModel.config.tld)")
                     StatusDotRow(label: "PHP-FPM Pools", active: !viewModel.activeFPMPools.isEmpty, detail: "\(viewModel.activeFPMPools.count) active")
                     StatusDotRow(label: "Managed Services", active: activeSvcCount > 0, detail: "\(activeSvcCount)/\(localServices.count)")
+                    StatusDotRow(label: "Docker (Colima)", active: viewModel.docker.isActiveProfileRunning, detail: viewModel.docker.sidebarStatusDetail)
                     StatusDotRow(label: "Connected Services", active: connectedCount > 0, detail: "\(connectedCount)/\(externalCount)")
                     StatusDotRow(label: "Active Shares", active: !viewModel.exposeSessions.isEmpty, detail: "\(viewModel.exposeSessions.count)")
 
@@ -121,6 +124,8 @@ struct MainDashboardView: View {
                         RuntimeView(viewModel: viewModel, kind: kind)
                     case .services:
                         ServicesView(viewModel: viewModel, dbViewModel: dbViewModel)
+                    case .docker:
+                        DockerView(viewModel: viewModel, docker: viewModel.docker)
                     case .expose:
                         ExposeView(viewModel: viewModel)
                     case .logs:
@@ -171,6 +176,9 @@ struct MainDashboardView: View {
                 }
                 .help("Rescan parked directories and reload diagnostics")
             }
+        }
+        .onChange(of: viewModel.selectedTab, initial: true) { _, tab in
+            viewModel.docker.setDockerTabVisible(tab == .docker)
         }
         .sheet(isPresented: $viewModel.showOnboardingSheet, onDismiss: {
             if openSettingsAfterOnboardingDismiss {

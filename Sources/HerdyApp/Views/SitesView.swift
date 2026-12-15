@@ -337,6 +337,15 @@ private struct SiteDetailView: View {
                     devServerControls
                     siteOutputLogs
                 }
+
+                if let stack = viewModel.docker.composeStack(for: site) {
+                    SiteComposeQuickCard(
+                        viewModel: viewModel,
+                        docker: viewModel.docker,
+                        site: site,
+                        stack: stack
+                    )
+                }
             }
             .padding(20)
         }
@@ -720,5 +729,69 @@ private struct SiteHealthIndicator: View {
             .frame(width: 9, height: 9)
             .help(status.label)
             .accessibilityLabel(status.label)
+    }
+}
+
+private struct SiteComposeQuickCard: View {
+    @ObservedObject var viewModel: AppViewModel
+    @ObservedObject var docker: DockerViewModel
+    let site: DetectedSite
+    let stack: DockerComposeStack
+
+    var body: some View {
+        GroupBox("Docker Compose") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(stack.isRunning ? Color.green : Color.secondary.opacity(0.4))
+                        .frame(width: 9, height: 9)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(stack.primaryConfigFilenames.isEmpty ? "compose.yaml" : stack.primaryConfigFilenames)
+                            .font(.callout.monospaced().weight(.medium))
+                        Text(composeStatusText)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+
+                    if !docker.isActiveProfileRunning {
+                        Button("Start Colima") {
+                            docker.startActiveProfile()
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(docker.isBusy)
+                    } else if stack.isRunning {
+                        Button("Down") {
+                            docker.composeDown(for: site)
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.red)
+                        .disabled(docker.isBusy)
+                    } else {
+                        Button("Up") {
+                            docker.composeUp(for: site)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(docker.isBusy)
+                    }
+
+                    Button("Open in Docker") {
+                        viewModel.openDockerCompose(stackID: stack.id)
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(6)
+        }
+    }
+
+    private var composeStatusText: String {
+        if !docker.isActiveProfileRunning {
+            return "Colima VM '\(docker.activeProfileName)' is stopped"
+        }
+        if stack.totalCount > 0 {
+            return "\(stack.runningCount)/\(stack.totalCount) containers running"
+        }
+        return stack.status.isEmpty ? "Not started" : stack.status
     }
 }

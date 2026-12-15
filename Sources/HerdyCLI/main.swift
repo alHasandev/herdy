@@ -112,6 +112,9 @@ struct CLI {
             case "service", "services":
                 try handleServiceCommand(args: Array(args.dropFirst()), paths: paths, store: store, phpManager: phpManager)
 
+            case "docker", "colima":
+                try handleDockerCommand(args: Array(args.dropFirst()), paths: paths, store: store, phpManager: phpManager)
+
             case "logs":
                 try handleLogsCommand(args: Array(args.dropFirst()), paths: paths, store: store, phpManager: phpManager)
 
@@ -444,6 +447,29 @@ struct CLI {
         }
         if diag.hasBlockingPortConflict {
             print("\nTip: Run `herdy ports coexist` to use ports 8080/8443 without stopping Herd/Nginx.")
+        }
+
+        let colima = ColimaManager()
+        let dockerStatus = colima.checkToolStatus(activeProfile: config.docker.activeProfile)
+        let colimaProfiles = colima.listProfiles()
+        print("\nDocker (Colima):")
+        print("  Active Profile: \(config.docker.activeProfile)")
+        print("  Colima:         \(dockerStatus.colimaPath ?? "MISSING (brew install colima)") \(dockerStatus.colimaVersion.map { "(\($0))" } ?? "")")
+        print("  Docker CLI:     \(dockerStatus.dockerPath ?? "MISSING (brew install docker)") \(dockerStatus.dockerVersion.map { "(\($0))" } ?? "")")
+        let composeState: String
+        if let cPath = dockerStatus.dockerComposePath {
+            composeState = dockerStatus.dockerComposeIsPlugin ? "\(cPath) (plugin ready)" : "\(cPath) (plugin config needed)"
+        } else {
+            composeState = "MISSING (brew install docker-compose)"
+        }
+        print("  Compose:        \(composeState)")
+        print("  CLI Context:    \(dockerStatus.activeDockerContext ?? "none") (expected: \(dockerStatus.expectedColimaContext))")
+        if colimaProfiles.isEmpty {
+            print("  VM Profiles:    (none)")
+        } else {
+            for p in colimaProfiles {
+                print("  VM Profile:     \(p.name) — \(p.status.label) (\(p.specsSummary), runtime: \(p.runtime))")
+            }
         }
     }
 
@@ -796,6 +822,197 @@ struct CLI {
         }
     }
 
+    private static func handleDockerCommand(
+        args: [String],
+        paths: HerdyPaths,
+        store: ConfigStore,
+        phpManager: PHPManager
+    ) throws {
+        let sub = args.first ?? "status"
+        let rest = Array(args.dropFirst())
+        let opts = parseFlagMap(rest)
+        let config = try store.load()
+        let colima = ColimaManager()
+        let docker = DockerManager(colimaManager: colima)
+
+        let positionalArgs = positionalArguments(in: rest)
+        let profile = opts["--profile"] ?? config.docker.activeProfile
+
+        switch sub {
+        case "status":
+            let status = colima.checkToolStatus(activeProfile: profile)
+            let profiles = colima.listProfiles()
+            let active = profiles.first { $0.name == profile }
+            print("Colima Profile: \(profile)")
+            print("VM State:       \(active?.status.label ?? "Not created")")
+            if let active {
+                print("VM Specs:       \(active.specsSummary) (runtime: \(active.runtime))")
+                if let ip = active.address {
+                    print("VM Address:     \(ip)")
+                }
+            }
+            print("Socket:         \(colima.socketPath(for: profile))")
+            print("Colima Binary:  \(status.colimaPath ?? "missing")")
+            print("Docker Binary:  \(status.dockerPath ?? "missing")")
+            print("Compose:        \(status.dockerComposePath ?? "missing")\(status.dockerComposeIsPlugin ? " (plugin ready)" : "")")
+            print("CLI Context:    \(status.activeDockerContext ?? "unknown")")
+
+        case "profiles", "ls":
+            let profiles = colima.listProfiles()
+            if profiles.isEmpty {
+                print("No Colima profiles found. Start one with `herdy docker start`.")
+                return
+            }
+            print(pad("PROFILE", 16) + pad("STATUS", 12) + pad("RUNTIME", 12) + "SPECS")
+            print(String(repeating: "-", count: 72))
+            for p in profiles {
+                let marker = p.name == config.docker.activeProfile ? "* " : "  "
+                print(pad("\(marker)\(p.name)", 16) + pad(p.status.label, 12) + pad(p.runtime, 12) + p.specsSummary)
+            }
+
+        case "start":
+            let targetProfile = positionalArgs.first ?? profile
+            var vmConfig = colima.loadProfileConfig(profile: targetProfile)
+            if let cpu = opts["--cpu"].flatMap(Int.init) { vmConfig.cpu = max(1, cpu) }
+            if let mem = opts["--memory"].flatMap(Double.init) { vmConfig.memoryGiB = max(1, mem) }
+            if let disk = opts["--disk"].flatMap(Int.init) { vmConfig.diskGiB = max(10, disk) }
+            try colima.start(config: vmConfig) { print($0) }
+
+        case "stop":
+            let targetProfile = positionalArgs.first ?? profile
+            try colima.stop(profile: targetProfile) { print($0) }
+
+        case "restart":
+            let targetProfile = positionalArgs.first ?? profile
+            let vmConfig = colima.loadProfileConfig(profile: targetProfile)
+            try colima.restart(config: vmConfig) { print($0) }
+
+        case "ps":
+            let showAll = rest.contains("--all") || rest.contains("-a")
+            let containers = try docker.listContainers(profile: profile, all: showAll)
+            if containers.isEmpty {
+                print("No containers found on Colima profile '\(profile)'.")
+                return
+            }
+            print(pad("ID", 14) + pad("NAME", 24) + pad("STATE", 12) + pad("IMAGE", 28) + "PORTS")
+            print(String(repeating: "-", count: 96))
+            for c in containers {
+                let ports = c.ports.map(\.displayLabel).joined(separator: ", ")
+                print(pad(c.shortID, 14) + pad(c.name, 24) + pad(c.state.label, 12) + pad(c.image, 28) + ports)
+            }
+
+        case "compose":
+            let action = positionalArgs.first ?? "ls"
+            let phps = phpManager.discoverInstallations()
+            let sites = ProjectDetector.scanAllSites(config: config, installedPHPs: phps)
+            let profiles = colima.listProfiles()
+            let vmRunning = profiles.first { $0.name == profile }?.status.isRunning == true
+            let stacks = docker.listComposeStacks(
+                profile: profile,
+                sites: sites,
+                customDirs: config.docker.customComposeDirs,
+                isVMRunning: vmRunning
+            )
+
+            switch action {
+            case "ls", "list":
+                if stacks.isEmpty {
+                    print("No Compose stacks or Herdy site compose files found.")
+                    return
+                }
+                print(pad("NAME", 20) + pad("SOURCE", 20) + pad("STATUS", 18) + "DIRECTORY")
+                print(String(repeating: "-", count: 86))
+                for s in stacks {
+                    print(pad(s.name, 20) + pad(s.source.badgeLabel, 20) + pad(s.status, 18) + s.workingDir)
+                }
+
+            case "up", "down":
+                let targetArg = positionalArgs.dropFirst().first
+                let stack = try resolveComposeStack(
+                    target: targetArg,
+                    stacks: stacks,
+                    sites: sites
+                )
+                if action == "up" {
+                    try docker.composeUp(stack: stack, build: rest.contains("--build"), profile: profile) { print($0) }
+                } else {
+                    try docker.composeDown(stack: stack, removeVolumes: rest.contains("--volumes") || rest.contains("-v"), profile: profile) { print($0) }
+                }
+
+            default:
+                fputs("Usage: herdy docker compose <ls|up|down> [site-or-path] [--profile <name>]\n", stderr)
+                Foundation.exit(1)
+            }
+
+        case "install":
+            try colima.installMissingTools { print($0) }
+
+        default:
+            fputs("Unknown docker subcommand: \(sub)\n", stderr)
+            Foundation.exit(1)
+        }
+    }
+
+    private static func positionalArguments(in args: [String]) -> [String] {
+        var result: [String] = []
+        var i = 0
+        while i < args.count {
+            let arg = args[i]
+            if arg.hasPrefix("--") {
+                if i + 1 < args.count && !args[i + 1].hasPrefix("-") {
+                    i += 2
+                } else {
+                    i += 1
+                }
+            } else if arg.hasPrefix("-") {
+                i += 1
+            } else {
+                result.append(arg)
+                i += 1
+            }
+        }
+        return result
+    }
+
+    private static func resolveComposeStack(
+        target: String?,
+        stacks: [DockerComposeStack],
+        sites: [DetectedSite]
+    ) throws -> DockerComposeStack {
+        let cwd = FileManager.default.currentDirectoryPath
+        let rawTarget = target ?? cwd
+        let expanded = NSString(string: rawTarget).expandingTildeInPath
+        let stdPath = URL(fileURLWithPath: expanded).standardizedFileURL.path
+
+        if let byDir = stacks.first(where: { !$0.workingDir.isEmpty && URL(fileURLWithPath: $0.workingDir).standardizedFileURL.path == stdPath }) {
+            return byDir
+        }
+        let slug = ProjectDetector.sanitizeSlug(rawTarget)
+        if let byName = stacks.first(where: { $0.name.caseInsensitiveCompare(rawTarget) == .orderedSame || $0.name == slug }) {
+            return byName
+        }
+        if let site = sites.first(where: { $0.id == slug || $0.name.caseInsensitiveCompare(rawTarget) == .orderedSame }),
+           let siteStack = stacks.first(where: {
+               if case .herdySite(let id, _) = $0.source { return id == site.id }
+               return false
+           }) {
+            return siteStack
+        }
+        let files = DockerOutputParser.discoverComposeFiles(in: stdPath)
+        if !files.isEmpty {
+            let folderName = URL(fileURLWithPath: stdPath).lastPathComponent
+            return DockerComposeStack(
+                id: stdPath,
+                name: folderName.isEmpty ? "compose" : folderName,
+                status: "Not started",
+                configFiles: files,
+                workingDir: stdPath,
+                source: .customFolder
+            )
+        }
+        throw DockerError.invalidInput("No Compose stack or compose.yaml found for '\(rawTarget)'.")
+    }
+
     private static func handleLogsCommand(
         args: [String],
         paths: HerdyPaths,
@@ -944,6 +1161,11 @@ struct CLI {
           herdy service add <type> [opts]    Add MySQL, PostgreSQL, Redis, Reverb, Search, S3 service
           herdy service install <type>       Install a managed service binary (idempotent)
           herdy service start|remove|env <id> Start, remove, or print .env for a service
+          herdy docker status|profiles       Inspect Colima VM & Docker CLI status
+          herdy docker start|stop|restart [p] Start, stop, or restart a Colima VM profile
+          herdy docker ps [--all]            List Docker containers on active Colima VM
+          herdy docker compose ls|up|down    List or control Compose stacks & site compose files
+          herdy docker install               Install Colima, Docker, Compose & Buildx via Homebrew
           herdy logs [site] [--lines N]      Inspect application & PHP-FPM logs
           herdy expose [site] [--provider p] Share site via cloudflare | tailscale-serve | tailscale-funnel
           herdy start [site]                 Start a polyglot site's dev server in foreground

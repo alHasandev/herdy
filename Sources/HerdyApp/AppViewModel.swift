@@ -7,6 +7,7 @@ public enum SidebarTab: Hashable, Identifiable {
     case sites
     case runtime(ManagedRuntimeKind)
     case services
+    case docker
     case expose
     case logs
     case infrastructure
@@ -18,6 +19,7 @@ public enum SidebarTab: Hashable, Identifiable {
         case .sites: return "sites"
         case .runtime(let kind): return "runtime:\(kind.rawValue)"
         case .services: return "services"
+        case .docker: return "docker"
         case .expose: return "expose"
         case .logs: return "logs"
         case .infrastructure: return "infrastructure"
@@ -116,6 +118,7 @@ public final class AppViewModel: ObservableObject {
     private let engine: HerdyEngine
     let sourceUpdater: SourceUpdater
     let assistant: AssistantViewModel
+    public let docker: DockerViewModel
 
     public convenience init() {
         do {
@@ -132,6 +135,20 @@ public final class AppViewModel: ObservableObject {
             updatesDirectory: engine.paths.updatesDir
         )
         assistant = AssistantViewModel(paths: engine.paths)
+        docker = DockerViewModel(engine: engine)
+
+        docker.onToast = { [weak self] message, symbol in
+            self?.showToast(message, systemImage: symbol)
+        }
+        docker.onOpenTerminal = { [weak self] command in
+            self?.runInTerminal(command)
+        }
+        docker.onOpenInFinder = { [weak self] path in
+            self?.openInFinder(path)
+        }
+        docker.onSettingsPersisted = { [weak self] in
+            self?.syncFromEngine()
+        }
 
         syncFromEngine()
 
@@ -180,6 +197,7 @@ public final class AppViewModel: ObservableObject {
 
         for site in sites { refreshSiteHealth(site.id) }
         refreshDiagnostics()
+        docker.refreshAll()
     }
 
     deinit {
@@ -267,6 +285,8 @@ public final class AppViewModel: ObservableObject {
         discoveredLogFiles = engine.discoveredLogFiles
         standaloneReverbProvisioned = engine.serviceManager.isStandaloneReverbProvisioned()
         syncServiceStates()
+        docker.updateSites(sites)
+        docker.syncSettings(config.docker)
         if selectedSiteID == nil || !sites.contains(where: { $0.id == selectedSiteID }) {
             selectedSiteID = sites.first?.id
         }
@@ -594,6 +614,9 @@ public final class AppViewModel: ObservableObject {
             try engine.startCoreServices()
             syncServiceStates()
             refreshDiagnostics()
+            if config.docker.autoStartOnCoreServices {
+                docker.ensureActiveProfileStartedIfNeeded()
+            }
         } catch {
             lastError = error.localizedDescription
         }
@@ -1386,8 +1409,14 @@ public final class AppViewModel: ObservableObject {
         engine.phpManager.socketPath(for: version)
     }
 
+    public func openDockerCompose(stackID: String? = nil) {
+        docker.selectedSubTab = .compose
+        selectedTab = .docker
+    }
+
     public func shutdown() {
         scriptScan?.cancel()
+        docker.shutdown()
         engine.shutdown()
     }
 }
