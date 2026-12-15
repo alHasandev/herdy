@@ -206,10 +206,14 @@ private struct StatusDotRow: View {
             Text(label)
                 .font(.caption)
                 .foregroundStyle(.primary)
-            Spacer()
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .layoutPriority(1)
+            Spacer(minLength: 4)
             Text(detail)
                 .font(.caption2.monospaced())
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
         }
     }
 }

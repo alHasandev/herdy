@@ -58,10 +58,6 @@ struct RuntimeView: View {
                     }
                 }
 
-                if viewModel.lastInstalledRuntimeKind == kind && !viewModel.runtimeInstallLogs.isEmpty {
-                    runtimeOutputSection
-                }
-
                 GroupBox("Install & Manage \(kind.displayName)") {
                     VStack(alignment: .leading, spacing: 10) {
                         ForEach(recipes) { recipe in
@@ -117,6 +113,10 @@ struct RuntimeView: View {
                         }
                     }
                     .padding(8)
+                }
+
+                if viewModel.lastInstalledRuntimeKind == kind && !viewModel.runtimeInstallLogs.isEmpty {
+                    runtimeOutputSection
                 }
 
                 if !matchingSites.isEmpty {

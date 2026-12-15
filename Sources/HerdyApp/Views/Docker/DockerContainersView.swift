@@ -155,9 +155,18 @@ struct DockerContainersView: View {
         return GroupBox {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
-                    Circle()
-                        .fill(statusColor(container.state))
-                        .frame(width: 9, height: 9)
+                    ZStack {
+                        if docker.activeOperationTarget == .container(container.id) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .scaleEffect(0.75)
+                        } else {
+                            Circle()
+                                .fill(statusColor(container.state))
+                                .frame(width: 9, height: 9)
+                        }
+                    }
+                    .frame(width: 14, height: 14)
 
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {

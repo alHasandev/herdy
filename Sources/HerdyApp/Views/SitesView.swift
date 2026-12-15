@@ -742,9 +742,18 @@ private struct SiteComposeQuickCard: View {
         GroupBox("Docker Compose") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
-                    Circle()
-                        .fill(stack.isRunning ? Color.green : Color.secondary.opacity(0.4))
-                        .frame(width: 9, height: 9)
+                    ZStack {
+                        if docker.activeOperationTarget == .composeStack(stack.id) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .scaleEffect(0.75)
+                        } else {
+                            Circle()
+                                .fill(stack.isRunning ? Color.green : Color.secondary.opacity(0.4))
+                                .frame(width: 9, height: 9)
+                        }
+                    }
+                    .frame(width: 14, height: 14)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(stack.primaryConfigFilenames.isEmpty ? "compose.yaml" : stack.primaryConfigFilenames)
                             .font(.callout.monospaced().weight(.medium))

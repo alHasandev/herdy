@@ -30,19 +30,6 @@ struct DockerView: View {
                 )
             }
 
-            if docker.isBusy, let op = docker.activeOperationLabel {
-                HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(op)
-                        .font(.callout.weight(.medium))
-                    Spacer()
-                }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-                .background(Color.accentColor.opacity(0.08))
-            }
-
             if let status = docker.toolStatus, !status.isReadyForColima {
                 DockerSetupRequiredView(docker: docker, status: status)
             } else {
@@ -69,6 +56,17 @@ struct DockerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        .overlay(alignment: .bottom) {
+            if docker.isBusy, let op = docker.activeOperationLabel {
+                DockerActivityToast(label: op)
+                    .padding(.bottom, viewModel.activeToast != nil ? 64 : 18)
+                    .padding(.horizontal, 20)
+                    .allowsHitTesting(false)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(duration: 0.25), value: docker.isBusy)
+        .animation(.spring(duration: 0.25), value: viewModel.activeToast != nil)
         .sheet(item: $docker.inspectedContainerRef, onDismiss: {
             docker.closeContainerInspector()
         }) { container in
@@ -247,6 +245,28 @@ private struct DockerBannerView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(tint.opacity(0.12))
+    }
+}
+
+private struct DockerActivityToast: View {
+    let label: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            ProgressView()
+                .controlSize(.small)
+            Text(label)
+                .font(.callout.weight(.medium))
+                .lineLimit(2)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(.regularMaterial, in: Capsule())
+        .overlay(
+            Capsule()
+                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+        )
+        .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
     }
 }
 

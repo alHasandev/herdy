@@ -206,18 +206,21 @@ private struct ConnectionTreeNodeView: View {
 
                     Spacer()
 
-                    if isConnecting {
-                        ProgressView().controlSize(.mini)
-                    } else if let running = isRunningManaged {
-                        Circle()
-                            .fill(isConnected ? Color.green : (running ? Color.mint : Color.secondary.opacity(0.35)))
-                            .frame(width: 7, height: 7)
-                            .help(isConnected ? "Connected" : (running ? "Service Running (click to connect)" : "Service Stopped"))
-                    } else if isConnected {
-                        Circle()
-                            .fill(Color.green)
-                            .frame(width: 7, height: 7)
+                    ZStack {
+                        if isConnecting {
+                            ProgressView().controlSize(.mini)
+                        } else if let running = isRunningManaged {
+                            Circle()
+                                .fill(isConnected ? Color.green : (running ? Color.mint : Color.secondary.opacity(0.35)))
+                                .frame(width: 7, height: 7)
+                                .help(isConnected ? "Connected" : (running ? "Service Running (click to connect)" : "Service Stopped"))
+                        } else if isConnected {
+                            Circle()
+                                .fill(Color.green)
+                                .frame(width: 7, height: 7)
+                        }
                     }
+                    .frame(width: 14, height: 14)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)

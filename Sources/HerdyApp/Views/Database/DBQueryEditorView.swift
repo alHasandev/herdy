@@ -137,7 +137,18 @@ struct DBQueryEditorView: View {
         Button {
             Task { await dbViewModel.runQuery(tabID: tabID, selectedOnly: false, explain: false) }
         } label: {
-            Label(state.isRunning ? "Running…" : "Run", systemImage: "play.fill")
+            Label {
+                Text("Run")
+            } icon: {
+                ZStack {
+                    if state.isRunning {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Image(systemName: "play.fill")
+                    }
+                }
+                .frame(width: 14, height: 14)
+            }
         }
         .buttonStyle(.borderedProminent)
         .disabled(state.isRunning)

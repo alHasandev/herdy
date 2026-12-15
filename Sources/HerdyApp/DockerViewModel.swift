@@ -67,6 +67,11 @@ public enum DockerInspectorTab: String, CaseIterable, Identifiable {
     }
 }
 
+public enum DockerOperationTarget: Equatable {
+    case container(String)
+    case composeStack(String)
+}
+
 @MainActor
 public final class DockerViewModel: ObservableObject {
     @Published public var toolStatus: DockerToolStatus?
@@ -87,6 +92,7 @@ public final class DockerViewModel: ObservableObject {
     @Published public var isRefreshing: Bool = false
     @Published public var isBusy: Bool = false
     @Published public var activeOperationLabel: String? = nil
+    @Published public var activeOperationTarget: DockerOperationTarget? = nil
     @Published public var operationLogs: [String] = []
     @Published public var lastError: String? = nil
 
@@ -144,7 +150,15 @@ public final class DockerViewModel: ObservableObject {
     public var sidebarStatusDetail: String {
         guard toolStatus?.colimaPath != nil else { return "Not Installed" }
         if isActiveProfileRunning {
-            return "\(runningContainersCount) running"
+            return "\(runningContainersCount)/\(containers.count)"
+        }
+        return activeProfileStatus == nil ? "Stopped" : activeProfileStatus!.status.label
+    }
+
+    public var menuBarStatusDetail: String {
+        guard toolStatus?.colimaPath != nil else { return "Not Installed" }
+        if isActiveProfileRunning {
+            return "\(runningContainersCount)/\(containers.count) running"
         }
         return activeProfileStatus == nil ? "Stopped" : activeProfileStatus!.status.label
     }
@@ -590,21 +604,21 @@ public final class DockerViewModel: ObservableObject {
 
     public func startContainer(_ container: DockerContainer) {
         let profile = activeProfileName
-        runSimpleDockerAction(label: "Starting \(container.name)...") { docker in
+        runSimpleDockerAction(label: "Starting \(container.name)...", target: .container(container.id)) { docker in
             try docker.startContainer(id: container.id, profile: profile)
         } toast: { "Started \(container.name)" }
     }
 
     public func stopContainer(_ container: DockerContainer) {
         let profile = activeProfileName
-        runSimpleDockerAction(label: "Stopping \(container.name)...") { docker in
+        runSimpleDockerAction(label: "Stopping \(container.name)...", target: .container(container.id)) { docker in
             try docker.stopContainer(id: container.id, profile: profile)
         } toast: { "Stopped \(container.name)" }
     }
 
     public func restartContainer(_ container: DockerContainer) {
         let profile = activeProfileName
-        runSimpleDockerAction(label: "Restarting \(container.name)...") { docker in
+        runSimpleDockerAction(label: "Restarting \(container.name)...", target: .container(container.id)) { docker in
             try docker.restartContainer(id: container.id, profile: profile)
         } toast: { "Restarted \(container.name)" }
     }
@@ -612,7 +626,7 @@ public final class DockerViewModel: ObservableObject {
     public func togglePauseContainer(_ container: DockerContainer) {
         let profile = activeProfileName
         let isPaused = container.state.isPaused
-        runSimpleDockerAction(label: isPaused ? "Resuming \(container.name)..." : "Pausing \(container.name)...") { docker in
+        runSimpleDockerAction(label: isPaused ? "Resuming \(container.name)..." : "Pausing \(container.name)...", target: .container(container.id)) { docker in
             if isPaused {
                 try docker.unpauseContainer(id: container.id, profile: profile)
             } else {
@@ -623,7 +637,7 @@ public final class DockerViewModel: ObservableObject {
 
     public func removeContainer(_ container: DockerContainer, force: Bool = true) {
         let profile = activeProfileName
-        runSimpleDockerAction(label: "Removing \(container.name)...") { docker in
+        runSimpleDockerAction(label: "Removing \(container.name)...", target: .container(container.id)) { docker in
             try docker.removeContainer(id: container.id, force: force, profile: profile)
         } toast: { "Removed \(container.name)" }
     }
@@ -792,35 +806,35 @@ public final class DockerViewModel: ObservableObject {
 
     public func composeUp(_ stack: DockerComposeStack, build: Bool = false) {
         let profile = activeProfileName
-        runOperation(label: build ? "Building & starting '\(stack.name)'..." : "Starting Compose '\(stack.name)'...") { _, docker, emit in
+        runOperation(label: build ? "Building & starting '\(stack.name)'..." : "Starting Compose '\(stack.name)'...", target: .composeStack(stack.id)) { _, docker, emit in
             try docker.composeUp(stack: stack, build: build, profile: profile, onOutput: emit)
         } successToast: { "Compose '\(stack.name)' is up" }
     }
 
     public func composeStop(_ stack: DockerComposeStack) {
         let profile = activeProfileName
-        runOperation(label: "Stopping Compose '\(stack.name)'...") { _, docker, emit in
+        runOperation(label: "Stopping Compose '\(stack.name)'...", target: .composeStack(stack.id)) { _, docker, emit in
             try docker.composeStop(stack: stack, profile: profile, onOutput: emit)
         } successToast: { "Compose '\(stack.name)' stopped" }
     }
 
     public func composeDown(_ stack: DockerComposeStack, removeVolumes: Bool = false) {
         let profile = activeProfileName
-        runOperation(label: "Stopping & removing '\(stack.name)'...") { _, docker, emit in
+        runOperation(label: "Stopping & removing '\(stack.name)'...", target: .composeStack(stack.id)) { _, docker, emit in
             try docker.composeDown(stack: stack, removeVolumes: removeVolumes, profile: profile, onOutput: emit)
         } successToast: { "Compose '\(stack.name)' down" }
     }
 
     public func composeRestart(_ stack: DockerComposeStack) {
         let profile = activeProfileName
-        runOperation(label: "Restarting Compose '\(stack.name)'...") { _, docker, emit in
+        runOperation(label: "Restarting Compose '\(stack.name)'...", target: .composeStack(stack.id)) { _, docker, emit in
             try docker.composeRestart(stack: stack, profile: profile, onOutput: emit)
         } successToast: { "Compose '\(stack.name)' restarted" }
     }
 
     public func composePull(_ stack: DockerComposeStack) {
         let profile = activeProfileName
-        runOperation(label: "Pulling images for '\(stack.name)'...") { _, docker, emit in
+        runOperation(label: "Pulling images for '\(stack.name)'...", target: .composeStack(stack.id)) { _, docker, emit in
             try docker.composePull(stack: stack, profile: profile, onOutput: emit)
         } successToast: { "Pulled images for '\(stack.name)'" }
     }
@@ -894,12 +908,14 @@ public final class DockerViewModel: ObservableObject {
 
     private func runSimpleDockerAction(
         label: String,
+        target: DockerOperationTarget? = nil,
         action: @escaping @Sendable (DockerManager) throws -> Void,
         toast: @escaping () -> String
     ) {
         lastError = nil
         isBusy = true
         activeOperationLabel = label
+        activeOperationTarget = target
         let docker = engine.dockerManager
 
         Task.detached(priority: .userInitiated) { [weak self] in
@@ -909,6 +925,7 @@ public final class DockerViewModel: ObservableObject {
                     guard let self else { return }
                     self.isBusy = false
                     self.activeOperationLabel = nil
+                    self.activeOperationTarget = nil
                     self.refreshAll()
                     self.onToast?(toast(), "checkmark.circle.fill")
                 }
@@ -917,6 +934,7 @@ public final class DockerViewModel: ObservableObject {
                     guard let self else { return }
                     self.isBusy = false
                     self.activeOperationLabel = nil
+                    self.activeOperationTarget = nil
                     self.lastError = error.localizedDescription
                 }
             }
@@ -925,6 +943,7 @@ public final class DockerViewModel: ObservableObject {
 
     private func runOperation(
         label: String,
+        target: DockerOperationTarget? = nil,
         work: @escaping @Sendable (ColimaManager, DockerManager, @escaping @Sendable (String) -> Void) throws -> Void,
         afterSuccess: (() -> Void)? = nil,
         onError: (() -> Void)? = nil,
@@ -933,6 +952,7 @@ public final class DockerViewModel: ObservableObject {
         lastError = nil
         isBusy = true
         activeOperationLabel = label
+        activeOperationTarget = target
         operationLogs = [label]
 
         let colima = engine.colimaManager
@@ -950,6 +970,7 @@ public final class DockerViewModel: ObservableObject {
                     guard let self else { return }
                     self.isBusy = false
                     self.activeOperationLabel = nil
+                    self.activeOperationTarget = nil
                     afterSuccess?()
                     self.refreshAll()
                     self.onToast?(successToast(), "checkmark.circle.fill")
@@ -959,6 +980,7 @@ public final class DockerViewModel: ObservableObject {
                     guard let self else { return }
                     self.isBusy = false
                     self.activeOperationLabel = nil
+                    self.activeOperationTarget = nil
                     self.lastError = error.localizedDescription
                     self.appendOperationLog("ERROR: \(error.localizedDescription)")
                     onError?()

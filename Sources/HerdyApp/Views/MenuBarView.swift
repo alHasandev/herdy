@@ -95,7 +95,7 @@ struct MenuBarView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Docker · \(viewModel.docker.activeProfileName)")
                         .font(.caption.weight(.medium))
-                    Text(viewModel.docker.sidebarStatusDetail)
+                    Text(viewModel.docker.menuBarStatusDetail)
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }

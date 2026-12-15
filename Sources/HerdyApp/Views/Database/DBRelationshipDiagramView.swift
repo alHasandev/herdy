@@ -123,6 +123,24 @@ struct DBRelationshipDiagramView: View {
 
             diagramContent(diagram, allTablesHidden: unhiddenDiagram?.tables.isEmpty == true)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .top) {
+                    if state.diagram != nil, state.isLoading {
+                        HStack(spacing: 8) {
+                            ProgressView().controlSize(.small).accessibilityHidden(true)
+                            Text("Loading latest schema…")
+                                .font(.callout.weight(.medium))
+                        }
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .background(.regularMaterial, in: Capsule())
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 1))
+                        .shadow(color: Color.black.opacity(0.14), radius: 10, y: 4)
+                        .padding(.top, 12)
+                        .allowsHitTesting(false)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                }
+                .animation(.spring(duration: 0.25), value: state.isLoading)
         }
         .onChange(of: visibleTables) { _, tableNames in
             state.viewport = nil
@@ -143,17 +161,7 @@ struct DBRelationshipDiagramView: View {
     @ViewBuilder
     private var schemaStatus: some View {
         if state.diagram != nil {
-            if state.isLoading {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small).accessibilityHidden(true)
-                    Text("Loading latest schema…")
-                    Spacer()
-                }
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .padding(8)
-                Divider()
-            } else if let error = state.error {
+            if !state.isLoading, let error = state.error {
                 HStack {
                     Label("Stale schema", systemImage: "exclamationmark.triangle")
                     Text(error)

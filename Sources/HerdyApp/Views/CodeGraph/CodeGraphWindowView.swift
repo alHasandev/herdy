@@ -125,9 +125,12 @@ struct CodeGraphWindowView: View {
                 }
                 .font(.caption)
             }
-            if model.isBuilding {
-                ProgressView().controlSize(.small).accessibilityLabel("Indexing")
-            }
+            ProgressView()
+                .controlSize(.small)
+                .accessibilityLabel("Indexing")
+                .opacity(model.isBuilding ? 1 : 0)
+                .accessibilityHidden(!model.isBuilding)
+                .frame(width: 16, height: 16)
             if let status = model.status {
                 Button {
                     if status.isAvailable {
