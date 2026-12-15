@@ -122,7 +122,7 @@ Setiap perintah berjalan dari root proyek di shell zsh terpisah. Gunakan proses 
 
 Pilih folder `lms` lalu klik **Start**. Herdy mengenali ID NSH `dev.ruangskd.pilot` dan paket Rust `ruang-skd`. Siapkan NSH, Node.js, Rust dan PostgreSQL lokal di PATH. Herdy membangun web di `apps/client`, menjalankan `tests/web-build.mjs` bila tersedia, menyiapkan PostgreSQL melalui socket privat, lalu menjalankan `cargo run` di `apps/server`.
 
-Buka **http://127.0.0.1:8731**. Login pilot memerlukan alamat ini. Herdy melewati Caddy dan menonaktifkan Share. Database baru kosong dan tersimpan per lokasi checkout di `~/.herdy/postgres/<hash>/data`. Stop mempertahankan data. Untuk memakai database pengembangan yang sudah berjalan, isi `DATABASE_URL` di bagian `[env]` pada `herdy.toml`. LMS membuat skema saat startup. Hindari database produksi dan jangan commit kredensial. Perintah utama kustom menggantikan profil otomatis.
+Buka **https://lms.test** dengan HTTPS di port 443. Caddy hanya menerima koneksi loopback untuk situs pilot ini dan meneruskannya ke port 8731. Gunakan server LMS yang mendukung origin `https://lms.test`. Jika HTTPS dimatikan, domain berbeda, atau port HTTPS bukan 443, Herdy menggunakan **http://127.0.0.1:8731** secara langsung. Restart server setelah mengganti origin. Share tetap dinonaktifkan. Database baru kosong dan tersimpan per lokasi checkout di `~/.herdy/postgres/<hash>/data`. Stop mempertahankan data. Untuk memakai database pengembangan yang sudah berjalan, isi `DATABASE_URL` di bagian `[env]` pada `herdy.toml`. LMS membuat skema saat startup. Hindari database produksi dan jangan commit kredensial. Perintah utama kustom menggantikan profil otomatis.
 
 ## Quick Config untuk Vite
 

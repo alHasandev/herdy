@@ -439,7 +439,7 @@ private struct SiteDetailView: View {
                              ? "NSH web build → private PostgreSQL → Rust server"
                              : "NSH web build → configured PostgreSQL → Rust server")
                             .font(.caption)
-                        Text("Pilot login requires localhost on port 8731. Public sharing is disabled.")
+                        Text("Pilot access is limited to this Mac. Public sharing is disabled.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     if !site.serviceCommands.isEmpty {

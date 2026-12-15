@@ -117,7 +117,10 @@ public enum ProjectDetector {
             siteName: name,
             tld: config.tld
         )
-        let https = pilot ? false : mergedOverride.https ?? (detected.runtime != .laravelRust)
+        // The server accepts exactly this HTTPS origin or the original loopback URL.
+        let pilotHTTPS = domain == ProjectServices.pilotDomain && config.httpsPort == 443
+        let https = pilot ? (pilotHTTPS && mergedOverride.https != false)
+            : mergedOverride.https ?? (detected.runtime != .laravelRust)
         let command = mergedOverride.command ?? detected.command
         let docRoot = mergedOverride.documentRoot ?? detected.documentRoot
 
@@ -138,6 +141,9 @@ public enum ProjectDetector {
 
         let autoStart = mergedOverride.autoStart ?? false
         var env = mergedOverride.env ?? [:]
+        if pilot {
+            env["ORIGIN"] = https ? "https://\(domain)" : ProjectServices.pilotURL
+        }
         if runtime == .laravelRust {
             env["SERVER_HOST"] = env["SERVER_HOST"] ?? "127.0.0.1"
             env["SERVER_PORT"] = env["SERVER_PORT"] ?? String(effectivePort)

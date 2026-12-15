@@ -32,10 +32,24 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertTrue(site.isLocalPilot)
         XCTAssertTrue(site.isLinked)
         XCTAssertEqual(site.port, 8731)
-        XCTAssertEqual(site.urlString(httpPort: 8888), "http://127.0.0.1:8731")
+        XCTAssertEqual(site.urlString(httpPort: 8888), "https://lms.test")
+        XCTAssertEqual(site.env["ORIGIN"], site.urlString())
         XCTAssertEqual(SiteHealthChecker.url(for: site, httpPort: 80, httpsPort: 443)?.path, "/")
         let php = PHPManager(paths: HerdyPaths(rootDir: tempRoot))
-        XCTAssertFalse(CaddyManager.generateCaddyfile(config: config, sites: sites, phpManager: php).contains("lms.test"))
+        let proxy = CaddyManager.generateCaddyfile(config: config, sites: sites, phpManager: php)
+        XCTAssertTrue(proxy.contains("https://lms.test {"))
+        XCTAssertTrue(proxy.contains("tls internal"))
+        XCTAssertTrue(proxy.contains("@offMachine not remote_ip 127.0.0.1 ::1"))
+        XCTAssertTrue(proxy.contains("respond @offMachine 403"))
+        XCTAssertTrue(proxy.contains("reverse_proxy 127.0.0.1:8731"))
+
+        for override in [SiteOverride(domain: "other.test"), SiteOverride(https: false)] {
+            config.siteOverrides["lms"] = override
+            let direct = try XCTUnwrap(ProjectDetector.scanAllSites(config: config, installedPHPs: []).first)
+            XCTAssertEqual(direct.urlString(), "http://127.0.0.1:8731")
+            XCTAssertEqual(direct.env["ORIGIN"], direct.urlString())
+            XCTAssertFalse(CaddyManager.generateCaddyfile(config: config, sites: [direct], phpManager: php).contains("8731"))
+        }
         config.siteOverrides["lms"] = SiteOverride(command: "exec custom", port: 9211)
         let custom = try XCTUnwrap(ProjectDetector.scanAllSites(config: config, installedPHPs: []).first)
         XCTAssertFalse(custom.isLocalPilot)

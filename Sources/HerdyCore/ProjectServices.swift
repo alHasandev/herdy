@@ -4,6 +4,7 @@ enum ProjectServices {
     static let pilotCommand = "herdy:ruang-skd"
     static let pilotPort = 8731
     static let pilotURL = "http://127.0.0.1:8731"
+    static let pilotDomain = "lms.test"
 
     static func isPilotProject(_ path: String) -> Bool {
         let root = URL(fileURLWithPath: path)
@@ -54,7 +55,7 @@ enum ProjectServices {
     }
 
     static let pilotSetup = #"""
-    export LOCAL_PILOT=1 ORIGIN=http://127.0.0.1:8731
+    export LOCAL_PILOT=1
     echo "[client] Building NSH web"
     (cd apps/client && nsh package --target web -o ../../dist/web)
     if [[ -f tests/web-build.mjs ]]; then node tests/web-build.mjs; fi

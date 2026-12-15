@@ -103,11 +103,16 @@ public final class CaddyManager {
             return lines.joined(separator: "\n") + "\n"
         }
 
-        for site in sites where !site.isLocalPilot {
+        for site in sites where !site.isLocalPilot || site.https {
             let scheme = site.https ? "https://" : "http://"
             lines.append("\(scheme)\(site.domain) {")
             if site.https {
                 lines.append("    tls internal")
+            }
+            if site.isLocalPilot {
+                // Caddy shares its HTTPS listener with other sites. Restrict just this host.
+                lines.append("    @offMachine not remote_ip 127.0.0.1 ::1")
+                lines.append("    respond @offMachine 403")
             }
             appendSiteDirectives(for: site, config: config, phpManager: phpManager, into: &lines)
             lines.append("}")

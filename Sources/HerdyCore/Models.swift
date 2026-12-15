@@ -506,7 +506,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
     }
 
     public func urlString(httpPort: Int = 80, httpsPort: Int = 443) -> String {
-        if isLocalPilot { return ProjectServices.pilotURL }
+        if isLocalPilot && !https { return ProjectServices.pilotURL }
         return Self.urlString(domain: domain, https: https, httpPort: httpPort, httpsPort: httpsPort)
     }
 
