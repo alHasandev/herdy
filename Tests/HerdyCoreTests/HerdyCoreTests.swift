@@ -17,6 +17,31 @@ final class HerdyCoreTests: XCTestCase {
         }
     }
 
+    func testPilotReusesRunningDatabaseWithoutSupervisingIt() throws {
+        try createFiles(in: tempRoot, files: ["apps/client/nsh.json": "{}"])
+        let process = Process()
+        process.currentDirectoryURL = tempRoot
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        let setup = #"""
+        set -e
+        export HOME="$PWD"
+        unset DATABASE_URL
+        typeset -a children
+        nsh() { return 0 }
+        initdb() { touch "$PWD/initialized" }
+        postgres() { touch "$PWD/started" }
+        pg_isready() { return 0 }
+        psql() { [[ "$2" == "host='$db' port=5432 dbname=postgres user=herdy" ]] }
+        """#
+        process.arguments = ["-c", setup + "\n" + ProjectServices.pilotSetup + "\n(( ${#children} == 0 ))"]
+        try process.run()
+        process.waitUntilExit()
+        XCTAssertEqual(process.terminationStatus, 0)
+        for marker in ["initialized", "started"] {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: tempRoot.appendingPathComponent(marker).path))
+        }
+    }
+
     func testSingleLinkedPilotUsesLocalOriginWithoutProxyingSiblings() throws {
         let project = tempRoot.appendingPathComponent("renamed")
         try createFiles(in: project, files: [

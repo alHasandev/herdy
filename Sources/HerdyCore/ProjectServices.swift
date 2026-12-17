@@ -60,20 +60,25 @@ enum ProjectServices {
     (cd apps/client && nsh package --target web -o ../../dist/web)
     if [[ -f tests/web-build.mjs ]]; then node tests/web-build.mjs; fi
     if [[ -z "$DATABASE_URL" ]]; then
-        echo "[db] Starting private PostgreSQL"
         key=$(printf %s "$PWD" | shasum -a 256 | cut -c1-20)
         db="$HOME/.herdy/postgres/$key"
         mkdir -p -m 700 "$db"
-        if [[ ! -f "$db/data/PG_VERSION" ]]; then
-            initdb -D "$db/data" -U herdy --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C
+        db_ready() { pg_isready -q -h "$db" -p 5432 -U herdy -d postgres }
+        if db_ready; then
+            echo "[db] Reusing private PostgreSQL"
+        else
+            echo "[db] Starting private PostgreSQL"
+            if [[ ! -f "$db/data/PG_VERSION" ]]; then
+                initdb -D "$db/data" -U herdy --auth-local=trust --auth-host=reject --encoding=UTF8 --locale=C
+            fi
+            postgres -D "$db/data" -h '' -k "$db" -p 5432 &
+            children+=($!)
+            for attempt in {1..100}; do
+                kill -0 "$children[1]" || exit 1
+                if db_ready; then break; fi
+                sleep 0.2
+            done
         fi
-        postgres -D "$db/data" -h '' -k "$db" -p 5432 &
-        children+=($!)
-        for attempt in {1..100}; do
-            kill -0 "$children[1]" || exit 1
-            if pg_isready -q -h "$db" -p 5432 -U herdy -d postgres; then break; fi
-            sleep 0.2
-        done
         export DATABASE_URL="host='$db' port=5432 dbname=postgres user=herdy"
         psql -X "$DATABASE_URL" -c 'SELECT 1' >/dev/null
     fi
