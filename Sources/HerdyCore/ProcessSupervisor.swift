@@ -16,8 +16,13 @@ public final class ProcessSupervisor {
         let startedMicroseconds: UInt64
     }
 
+    private struct ProjectLocation {
+        let rootPath: String
+        let pilotServerPath: String?
+    }
+
     private struct AttachedSite {
-        let projectPath: String
+        let project: ProjectLocation
         let listeners: [Int: Listener]
         let lease: FileHandle
         let record: SiteProcessRegistry.Record
@@ -109,7 +114,7 @@ public final class ProcessSupervisor {
                     let owner = conflict.pid.map { "\(conflict.processName) (PID \($0))" } ?? conflict.processName
                     let reason = "127.0.0.1:\(conflict.port) is already in use by \(owner)."
                     if attachmentPorts(for: site) != nil,
-                       projectListeners(conflictsByPort, projectPath: canonicalPath(site.path)) != nil {
+                       projectListeners(conflictsByPort, project: projectLocation(for: site)) != nil {
                         let message = "\(reason) This project's dev server is already running."
                         portFailure = (message, .attachablePortConflict(message))
                     } else {
@@ -212,11 +217,11 @@ public final class ProcessSupervisor {
     public func attach(site: DetectedSite) throws {
         lock.lock()
         defer { lock.unlock() }
-        let projectPath = canonicalPath(site.path)
+        let project = projectLocation(for: site)
         guard let ports = attachmentPorts(for: site), let port = site.port else {
             throw attachmentError()
         }
-        guard let listeners = projectListeners(upstreamConflicts(ports), projectPath: projectPath),
+        guard let listeners = projectListeners(upstreamConflicts(ports), project: project),
               let upstream = listeners[port] else { throw attachmentError() }
         try registry.withLock {
             guard let lease = try registry.claim(site.id) else {
@@ -228,7 +233,7 @@ public final class ProcessSupervisor {
                 siteID: site.id, generation: UUID(), state: .runningExternally(pid: upstream.pid)
             )
             try registry.write(record)
-            attached[site.id] = AttachedSite(projectPath: projectPath, listeners: listeners, lease: lease, record: record)
+            attached[site.id] = AttachedSite(project: project, listeners: listeners, lease: lease, record: record)
         }
         let pids = Set(listeners.values.map(\.pid)).sorted().map(String.init).joined(separator: ", ")
         onLog?(LogEntry(source: site.id, stream: .system, message: "Attached to external dev server (PID: \(pids))"))
@@ -336,24 +341,24 @@ public final class ProcessSupervisor {
         })
     }
 
-    private func projectListeners(_ conflicts: [Int: [PortConflict]], projectPath: String) -> [Int: Listener]? {
+    private func projectListeners(_ conflicts: [Int: [PortConflict]], project: ProjectLocation) -> [Int: Listener]? {
         var listeners: [Int: Listener] = [:]
         for (port, owners) in conflicts {
             guard owners.count == 1, let pid = owners.first?.pid,
-                  let listener = projectListener(pid: pid, projectPath: projectPath) else { return nil }
+                  let listener = projectListener(pid: pid, project: project) else { return nil }
             listeners[port] = listener
         }
         return listeners
     }
 
-    private func projectListener(pid: Int32, projectPath: String) -> Listener? {
+    private func projectListener(pid: Int32, project: ProjectLocation) -> Listener? {
         var pathInfo = proc_vnodepathinfo()
         let pathSize = Int32(MemoryLayout.size(ofValue: pathInfo))
         guard proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &pathInfo, pathSize) == pathSize else { return nil }
         let cwd = withUnsafeBytes(of: &pathInfo.pvi_cdir.vip_path) { bytes in
             String(bytes: bytes.prefix { $0 != 0 }, encoding: .utf8)
         }
-        guard let cwd, !cwd.isEmpty, belongsToProject(canonicalPath(cwd), projectPath: projectPath) else { return nil }
+        guard let cwd, !cwd.isEmpty, belongsToProject(canonicalPath(cwd), project: project) else { return nil }
 
         return listenerIdentity(pid: pid)
     }
@@ -366,8 +371,9 @@ public final class ProcessSupervisor {
         return Listener(pid: pid, startedSeconds: info.pbi_start_tvsec, startedMicroseconds: info.pbi_start_tvusec)
     }
 
-    private func belongsToProject(_ cwd: String, projectPath: String) -> Bool {
-        if cwd == projectPath { return true }
+    private func belongsToProject(_ cwd: String, project: ProjectLocation) -> Bool {
+        let projectPath = project.rootPath
+        if cwd == projectPath || cwd == project.pilotServerPath { return true }
         let prefix = projectPath == "/" ? "/" : projectPath + "/"
         let root = URL(fileURLWithPath: projectPath, isDirectory: true)
         guard cwd.hasPrefix(prefix),
@@ -376,6 +382,13 @@ public final class ProcessSupervisor {
               let manifest = try? JSONDecoder().decode(WorkspaceManifest.self, from: data) else { return false }
         let relativePath = String(cwd.dropFirst(prefix.count))
         return manifest.workspaces.contains { fnmatch($0, relativePath, FNM_PATHNAME) == 0 }
+    }
+
+    private func projectLocation(for site: DetectedSite) -> ProjectLocation {
+        let rootPath = canonicalPath(site.path)
+        let root = URL(fileURLWithPath: rootPath, isDirectory: true)
+        let pilotServerPath = site.isLocalPilot ? root.appendingPathComponent(ProjectServices.pilotServerDirectory).path : nil
+        return ProjectLocation(rootPath: rootPath, pilotServerPath: pilotServerPath)
     }
 
     private func canonicalPath(_ path: String) -> String {
@@ -398,11 +411,11 @@ public final class ProcessSupervisor {
         let ports = Array(entry.listeners.keys)
         let listeners = Set(entry.listeners.values.map(\.pid))
         guard !listeners.contains(getpid()),
-              projectListeners(upstreamConflicts(ports), projectPath: entry.projectPath) == entry.listeners else {
+              projectListeners(upstreamConflicts(ports), project: entry.project) == entry.listeners else {
             throw externalStopError("The external listeners changed. Verify the dev server with Take Over again before stopping it.")
         }
         for pid in listeners.sorted() {
-            guard let listener = projectListener(pid: pid, projectPath: entry.projectPath),
+            guard let listener = projectListener(pid: pid, project: entry.project),
                   entry.listeners.values.contains(listener) else { continue }
             if Darwin.kill(pid, SIGTERM) != 0, errno != ESRCH {
                 throw externalStopError("Could not send SIGTERM to the external process (PID \(pid)).")
@@ -423,7 +436,7 @@ public final class ProcessSupervisor {
                 } else {
                     let portList = occupiedPorts.map(String.init).joined(separator: ", ")
                     let message = "The original dev server released its ports, but another process is now listening on \(portList)."
-                    let state: ProcessState = projectListeners(current, projectPath: entry.projectPath) != nil
+                    let state: ProcessState = projectListeners(current, project: entry.project) != nil
                         ? .attachablePortConflict(message) : .failed(message)
                     try finish(entry.record, lease: entry.lease, state: state, externalStopError: message)
                 }
@@ -551,7 +564,7 @@ public final class ProcessSupervisor {
             nextAttachmentCheck = .now() + .seconds(1)
             let disconnected = attached.filter { _, entry in
                 let current = upstreamConflicts(Array(entry.listeners.keys))
-                return projectListeners(current, projectPath: entry.projectPath) != entry.listeners
+                return projectListeners(current, project: entry.project) != entry.listeners
             }
             for siteID in disconnected.keys {
                 try? detach(siteID)

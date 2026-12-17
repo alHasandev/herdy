@@ -2,6 +2,7 @@ import Foundation
 
 enum ProjectServices {
     static let pilotCommand = "herdy:ruang-skd"
+    static let pilotServerDirectory = "apps/server"
     static let pilotPort = 8731
     static let pilotURL = "http://127.0.0.1:8731"
     static let pilotDomain = "lms.test"
@@ -11,7 +12,7 @@ enum ProjectServices {
         guard let data = try? Data(contentsOf: root.appendingPathComponent("apps/client/nsh.json")),
               let client = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               client["id"] as? String == "dev.ruangskd.pilot",
-              let cargo = try? String(contentsOf: root.appendingPathComponent("apps/server/Cargo.toml"), encoding: .utf8)
+              let cargo = try? String(contentsOf: root.appendingPathComponent("\(pilotServerDirectory)/Cargo.toml"), encoding: .utf8)
         else { return false }
         return cargo.contains(#""ruang-skd""#)
     }
@@ -37,7 +38,7 @@ enum ProjectServices {
         trap 'exit 143' TERM INT HUP
         """#
         if command == pilotCommand { script += "\n" + pilotSetup }
-        for service in services + [command == pilotCommand ? "cd apps/server && exec cargo run" : command] {
+        for service in services + [command == pilotCommand ? "cd \(pilotServerDirectory) && exec cargo run" : command] {
             let quoted = service.replacingOccurrences(of: "'", with: "'\\''")
             script += "\n/bin/zsh -c '\(quoted)' &\nchildren+=($!)"
         }

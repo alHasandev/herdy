@@ -81,6 +81,47 @@ final class HerdyCoreTests: XCTestCase {
         XCTAssertEqual(custom.port, 9211)
     }
 
+    func testPilotCanTakeOverServerRunningFromItsRustDirectory() throws {
+        try createFiles(in: tempRoot, files: [
+            "apps/client/nsh.json": #"{"id":"dev.ruangskd.pilot"}"#,
+            "apps/server/Cargo.toml": "[package]\nname = \"ruang-skd\""
+        ])
+        let external = Process()
+        external.executableURL = URL(fileURLWithPath: "/usr/bin/ruby")
+        external.arguments = ["-rsocket", "-e", """
+            server = TCPServer.new('127.0.0.1', 0)
+            STDOUT.syswrite(server.addr[1].to_s)
+            sleep 30
+            """]
+        external.currentDirectoryURL = tempRoot.appendingPathComponent("apps/server")
+        let output = Pipe()
+        external.standardOutput = output
+        try external.run()
+        defer {
+            if external.isRunning { external.terminate() }
+            external.waitUntilExit()
+        }
+        let port = try XCTUnwrap(Int(String(decoding: output.fileHandleForReading.availableData, as: UTF8.self)))
+        let site = DetectedSite(
+            id: "lms", name: "lms", domain: "lms.test", path: tempRoot.path, runtime: .rust,
+            documentRoot: ".", command: ProjectServices.pilotCommand, port: port
+        )
+        let supervisor = ProcessSupervisor(paths: HerdyPaths(rootDir: tempRoot.appendingPathComponent("herdy")))
+        let genericSite = DetectedSite(
+            id: "generic", name: "generic", domain: "generic.test", path: tempRoot.path, runtime: .rust,
+            documentRoot: ".", command: "cargo run", port: port
+        )
+        XCTAssertThrowsError(try supervisor.attach(site: genericSite))
+        XCTAssertThrowsError(try supervisor.start(site: site)) { error in
+            XCTAssertEqual(supervisor.state(for: site.id), .attachablePortConflict(error.localizedDescription))
+        }
+        try supervisor.attach(site: site)
+        XCTAssertEqual(supervisor.state(for: site.id), .runningExternally(pid: external.processIdentifier))
+        try supervisor.stop(siteId: site.id)
+        XCTAssertEqual(supervisor.state(for: site.id), .stopped)
+        XCTAssertNil(Diagnostics.checkPortConflict(port: port, ipv4Address: "127.0.0.1"))
+    }
+
     func testNestedServerAndCompanionServiceExitTogether() throws {
         try createFiles(in: tempRoot, files: [
             "apps/server/Cargo.toml": "[package]\nname = \"api\"",
