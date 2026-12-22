@@ -1013,6 +1013,7 @@ final class HerdyCoreTests: XCTestCase {
         )
         XCTAssertTrue(conf.contains("daemonize = no"))
         XCTAssertTrue(conf.contains("pm = ondemand"))
+        XCTAssertTrue(conf.split(separator: "\n").contains("env[PGGSSENCMODE] = disable"))
         XCTAssertTrue(conf.contains("listen = \"/tmp/herdy/php-84.sock\""))
 
         // Discovery should work cleanly without throwing (on this host Homebrew PHPs exist)

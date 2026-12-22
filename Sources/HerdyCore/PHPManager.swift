@@ -112,6 +112,8 @@ public final class PHPManager {
         catch_workers_output = yes
         decorate_workers_output = no
         clear_env = no
+        ; Avoid macOS Kerberos credential lookup crashes in forked PHP workers.
+        env[PGGSSENCMODE] = disable
         """
     }
 
