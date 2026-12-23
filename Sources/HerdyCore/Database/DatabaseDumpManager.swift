@@ -111,6 +111,7 @@ public struct DatabaseImportOptions: Equatable, Sendable {
     public var cleanBeforeRestore: Bool
     public var disableForeignKeyChecks: Bool
     public var convertMariaDBDump: Bool
+    public var fixUnsupportedCollation = false
 
     public init(
         database: String,
@@ -597,7 +598,7 @@ public struct DatabaseDumpManager: Sendable {
         var warnings: [String] = []
 
         let convertMariaDBDump = config.engine == .mysql && options.convertMariaDBDump
-        if options.createDatabaseIfMissing && !convertMariaDBDump {
+        if options.createDatabaseIfMissing && config.engine != .mysql {
             try await ensureDatabaseExists(config: config, database: dbName)
         }
 
@@ -627,44 +628,60 @@ public struct DatabaseDumpManager: Sendable {
                 }
             }
 
+            let client = MySQLClient(paths: paths)
+            let results = try await client.executeSQL(
+                config, database: nil,
+                sql: "SHOW COLLATION WHERE Collation IN ('utf8mb4_0900_ai_ci', 'utf8mb4_unicode_ci')"
+            )
+            let names = results.flatMap(\.rows).compactMap { $0.first?.rawText?.lowercased() }
+            let needsCheck = !names.contains("utf8mb4_0900_ai_ci") && names.contains("utf8mb4_unicode_ci")
+            var converter: MariaDBDumpReconciler?
             if convertMariaDBDump {
-                let version = try await MySQLClient(paths: paths).testConnection(config)
+                let version = try await client.testConnection(config)
                 if !version.localizedCaseInsensitiveContains("MariaDB") {
-                    let reconciler = try MariaDBDumpReconciler(mysqlVersion: version)
-                    let directory = FileManager.default.temporaryDirectory
-                        .appendingPathComponent("herdy-import-\(UUID().uuidString)", isDirectory: true)
-                    try FileManager.default.createDirectory(
-                        at: directory,
-                        withIntermediateDirectories: false,
-                        attributes: [.posixPermissions: 0o700]
+                    converter = try MariaDBDumpReconciler(mysqlVersion: version, fix0900: needsCheck)
+                }
+            }
+            if needsCheck || converter != nil {
+                let directory = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("herdy-import-\(UUID().uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(
+                    at: directory,
+                    withIntermediateDirectories: false,
+                    attributes: [.posixPermissions: 0o700]
+                )
+                temporaryDirectory = directory
+                var sourcePath = inPath
+                if decompress {
+                    sourcePath = directory.appendingPathComponent("source.sql").path
+                    let gzip = try await runExportPipeline(
+                        executable: "/usr/bin/gzip",
+                        arguments: ["-dc", "--", inPath],
+                        environment: [:],
+                        outputPath: sourcePath,
+                        compressWithGzip: false
                     )
-                    temporaryDirectory = directory
-
-                    var sourcePath = inPath
-                    if decompress {
-                        sourcePath = directory.appendingPathComponent("source.sql").path
-                        let gzip = try await runExportPipeline(
-                            executable: "/usr/bin/gzip",
-                            arguments: ["-dc", "--", inPath],
-                            environment: [:],
-                            outputPath: sourcePath,
-                            compressWithGzip: false
-                        )
-                        guard gzip.exitCode == 0 else {
-                            throw DatabaseClientError.queryFailed(gzip.stderrText.isEmpty
-                                ? "Could not decompress the MariaDB dump (exit \(gzip.exitCode))."
-                                : gzip.stderrText)
-                        }
+                    guard gzip.exitCode == 0 else {
+                        throw DatabaseClientError.queryFailed(gzip.stderrText.isEmpty
+                            ? "Could not decompress the SQL dump (exit \(gzip.exitCode))."
+                            : gzip.stderrText)
                     }
-                    importPath = directory.appendingPathComponent("mysql.sql").path
-                    warnings += try await Task.detached(priority: .userInitiated) { [sourcePath, importPath] in
-                        try reconciler.reconcile(inputPath: sourcePath, outputPath: importPath)
-                    }.value
-                    decompress = false
                 }
-                if options.createDatabaseIfMissing {
-                    try await ensureDatabaseExists(config: config, database: dbName)
-                }
+                let reconciler = converter ?? MariaDBDumpReconciler(fix0900: true)
+                let requireConfirmation = needsCheck && !options.fixUnsupportedCollation
+                let destination = converter == nil && requireConfirmation
+                    ? nil : directory.appendingPathComponent("mysql.sql").path
+                warnings += try await Task.detached(priority: .userInitiated) { [sourcePath] in
+                    try reconciler.reconcile(
+                        inputPath: sourcePath, outputPath: destination,
+                        requireConfirmation: requireConfirmation
+                    )
+                }.value
+                importPath = destination ?? sourcePath
+                decompress = false
+            }
+            if options.createDatabaseIfMissing {
+                try await ensureDatabaseExists(config: config, database: dbName)
             }
 
             let tcpArgs = Self.buildMySQLImportArguments(config: config, options: options)

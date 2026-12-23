@@ -392,6 +392,7 @@ struct DBImportSheetView: View {
     @State private var disableForeignKeyChecks: Bool = false
     @State private var convertMariaDBDump: Bool = false
 
+    @State private var pendingFix: DatabaseImportOptions?
     @State private var isImporting: Bool = false
     @State private var errorMessage: String?
     @State private var result: DatabaseTransferResult?
@@ -565,6 +566,19 @@ struct DBImportSheetView: View {
         }
         .padding(20)
         .frame(width: 540, height: 470)
+        .alert("Unsupported MySQL collation", isPresented: Binding(
+            get: { pendingFix != nil },
+            set: { if !$0 { pendingFix = nil } }
+        ), presenting: pendingFix) { options in
+            Button("Fix & Import") {
+                var fixed = options
+                fixed.fixUnsupportedCollation = true
+                performImport(fixed)
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("This server does not support utf8mb4_0900_ai_ci. Herdy can use utf8mb4_unicode_ci in a temporary copy. Sorting and unique key comparisons may change. The original file stays unchanged.")
+        }
         .onAppear {
             selectedDatabase = request.database
                 ?? availableDatabases.first(where: { $0 == connection.defaultDatabase })
@@ -619,7 +633,6 @@ struct DBImportSheetView: View {
     }
 
     private func runImport() {
-        isImporting = true
         errorMessage = nil
         result = nil
 
@@ -633,14 +646,20 @@ struct DBImportSheetView: View {
             convertMariaDBDump: convertMariaDBDump
         )
 
+        performImport(opts)
+    }
+
+    private func performImport(_ opts: DatabaseImportOptions) {
+        isImporting = true
         Task {
+            defer { isImporting = false }
             do {
                 let res = try await dbViewModel.performImport(connection: connection, options: opts)
                 result = res
-                isImporting = false
+            } catch is UnsupportedImportCollation {
+                pendingFix = opts
             } catch {
                 errorMessage = error.localizedDescription
-                isImporting = false
             }
         }
     }

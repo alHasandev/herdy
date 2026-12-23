@@ -3,6 +3,34 @@ import XCTest
 @testable import HerdyCore
 
 final class HerdyDatabaseTests: XCTestCase {
+    func testMySQLCollationWarningAndTemporaryFix() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appendingPathComponent("original.sql")
+        let output = directory.appendingPathComponent("fixed.sql")
+        let dump = """
+        CREATE TABLE `inovasi_nilai` (
+          `name` varchar(100) COLLATE utf8mb4_0900_ai_ci COMMENT 'COLLATE utf8mb4_0900_ai_ci',
+          `id` uuid NOT NULL
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+        INSERT INTO `inovasi_nilai` VALUES ('COLLATE=utf8mb4_0900_ai_ci', 'x');
+        """
+        try Data(dump.utf8).write(to: source)
+        let fixer = MariaDBDumpReconciler(fix0900: true)
+        XCTAssertThrowsError(try fixer.reconcile(inputPath: source.path, outputPath: nil)) {
+            XCTAssertTrue($0 is UnsupportedImportCollation)
+        }
+        let warnings = try fixer.reconcile(inputPath: source.path, outputPath: output.path)
+        XCTAssertEqual(warnings.count, 1)
+        XCTAssertEqual(try Data(contentsOf: source), Data(dump.utf8))
+        let expected = dump
+            .replacingOccurrences(of: "COLLATE utf8mb4_0900_ai_ci COMMENT", with: "COLLATE utf8mb4_unicode_ci COMMENT")
+            .replacingOccurrences(of: "COLLATE=utf8mb4_0900_ai_ci;", with: "COLLATE=utf8mb4_unicode_ci;")
+        XCTAssertEqual(try Data(contentsOf: output), Data(expected.utf8))
+        XCTAssertTrue(try fixer.reconcile(inputPath: output.path, outputPath: nil).isEmpty)
+    }
+
     func testMariaDBDumpReconciliationPreservesInsertedData() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
