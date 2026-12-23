@@ -278,7 +278,7 @@ struct AssistantView: View {
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                     if !turn.answer.isEmpty {
-                        Text(verbatim: turn.answer).textSelection(.enabled)
+                        AssistantMarkdown(source: turn.answer)
                     }
                     if let outcome = turn.outcome {
                         Label {
@@ -305,7 +305,7 @@ struct AssistantView: View {
                         )
                     }
                     if !turn.summary.isEmpty {
-                        Text(verbatim: turn.summary).textSelection(.enabled)
+                        AssistantMarkdown(source: turn.summary)
                     }
                     if let error = turn.error {
                         Label(error, systemImage: "exclamationmark.circle")
