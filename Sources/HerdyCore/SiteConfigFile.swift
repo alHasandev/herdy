@@ -143,6 +143,12 @@ public struct SiteConfigFile {
 
     private func encodedSettings(_ settings: SiteOverride) -> [HerdyTomlParser.Key: String] {
         [
+            .profile: settings.profile.map(quote),
+            .clientDir: settings.clientDir.map(quote),
+            .serverDir: settings.serverDir.map(quote),
+            .webMode: settings.webMode.map(quote),
+            .apiPrefix: settings.apiPrefix.map(quote),
+            .database: settings.database.map(quote),
             .domain: settings.domain.map(quote),
             .healthRoute: settings.healthRoute.map(quote),
             .https: settings.https.map(String.init),

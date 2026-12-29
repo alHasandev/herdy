@@ -231,6 +231,7 @@ private struct SiteDetailView: View {
     @State private var editedPort: String = ""
     @State private var editedAPIPort: String = ""
     @State private var loadedSiteID: String = ""
+    @State private var choosingServer = false
     @State private var quickConfigPlan: ViteQuickConfig.Plan?
     @State private var showQuickConfigConfirmation = false
     @State private var quickConfigStatus: String?
@@ -338,14 +339,7 @@ private struct SiteDetailView: View {
                     siteOutputLogs
                 }
 
-                if let stack = viewModel.docker.composeStack(for: site) {
-                    SiteComposeQuickCard(
-                        viewModel: viewModel,
-                        docker: viewModel.docker,
-                        site: site,
-                        stack: stack
-                    )
-                }
+                SiteComposeQuickCard(viewModel: viewModel, docker: viewModel.docker, site: site)
             }
             .padding(20)
         }
@@ -382,6 +376,11 @@ private struct SiteDetailView: View {
                         .fill(procState.isRunning ? Color.green : Color.secondary.opacity(0.4))
                         .frame(width: 9, height: 9)
                         .accessibilityHidden(true)
+                    if site.nativeProfile != nil, procState.isRunning,
+                       let event = viewModel.logs.last(where: { $0.source == site.id && ($0.message.contains("[Degraded]") || $0.message.contains("[native] Ready")) }),
+                       event.message.contains("[Degraded]") {
+                        Text("Degraded").foregroundStyle(.orange).help(event.message)
+                    }
                     Text(procState.label)
                         .font(.callout.weight(.medium))
 
@@ -433,21 +432,21 @@ private struct SiteDetailView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                         Spacer()
-                        if site.runtime.category == .javascript {
-                            Button("Quick Config…") {
-                                previewQuickConfig()
-                            }
-                            .buttonStyle(.bordered)
-                            .controlSize(.small)
-                            .fixedSize(horizontal: true, vertical: false)
-                            .help("Set up the detected Vite dev script to use Herdy's upstream port.")
+                        if [.javascript, .custom, .rust].contains(site.runtime.category) {
+                            Button("Quick Config…") { choosingServer = true }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                                .sheet(isPresented: $choosingServer) {
+                                    QuickConfigPanel(model: viewModel, site: site) {
+                                        DispatchQueue.main.async { previewQuickConfig() }
+                                    }
+                                }
                         }
                     }
+                    if let profile = site.nativeProfile {
+                        Text(profile.services.joined(separator: " · ")).font(.caption)
+                    }
                     if site.isLocalPilot {
-                        Text(site.env["DATABASE_URL"] == nil
-                             ? "NSH web build → private PostgreSQL → Rust server"
-                             : "NSH web build → configured PostgreSQL → Rust server")
-                            .font(.caption)
                         Text("Pilot access is limited to this Mac. Public sharing is disabled.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -561,6 +560,7 @@ private struct SiteDetailView: View {
             }
             let command = !site.hasCustomCommand && editedCommand == site.command ? nil : editedCommand
             viewModel.saveSiteCommand(site.id, command: command, port: webPort, apiPort: apiPort)
+            if viewModel.lastError == nil { quickConfigStatus = nil }
         }
         .buttonStyle(.borderedProminent)
         .fixedSize(horizontal: true, vertical: false)
@@ -736,9 +736,16 @@ private struct SiteComposeQuickCard: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var docker: DockerViewModel
     let site: DetectedSite
-    let stack: DockerComposeStack
-
     var body: some View {
+        if let stack = docker.composeStack(for: site) {
+            card(for: stack)
+                .task(id: [docker.activeProfileName, site.id]) {
+                    await docker.monitorSiteCompose(siteID: site.id)
+                }
+        }
+    }
+
+    private func card(for stack: DockerComposeStack) -> some View {
         GroupBox("Docker Compose") {
             VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
@@ -757,7 +764,7 @@ private struct SiteComposeQuickCard: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(stack.primaryConfigFilenames.isEmpty ? "compose.yaml" : stack.primaryConfigFilenames)
                             .font(.callout.monospaced().weight(.medium))
-                        Text(composeStatusText)
+                        Text(composeStatusText(stack))
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -794,10 +801,11 @@ private struct SiteComposeQuickCard: View {
         }
     }
 
-    private var composeStatusText: String {
+    private func composeStatusText(_ stack: DockerComposeStack) -> String {
         if !docker.isActiveProfileRunning {
             return "Colima VM '\(docker.activeProfileName)' is stopped"
         }
+        if stack.activeServices != nil { return stack.displayStatus }
         if stack.totalCount > 0 {
             return "\(stack.runningCount)/\(stack.totalCount) containers running"
         }

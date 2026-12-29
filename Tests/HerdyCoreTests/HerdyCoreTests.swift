@@ -45,8 +45,14 @@ final class HerdyCoreTests: XCTestCase {
     func testSingleLinkedPilotUsesLocalOriginWithoutProxyingSiblings() throws {
         let project = tempRoot.appendingPathComponent("renamed")
         try createFiles(in: project, files: [
-            "apps/client/nsh.json": #"{"id":"dev.ruangskd.pilot"}"#,
-            "apps/server/Cargo.toml": "[package]\nname = \"ruang-skd\""
+            "apps/client/nsh.json": #"{"name":"Renamed","id":"example.another"}"#,
+            "apps/server/Cargo.toml": "[package]\nname = \"another-server\"",
+            "apps/server/src/main.rs": #"""
+            const WEB_ROOT: &str = "../../dist/web/Renamed";
+            fn local() -> bool {
+                var("LOCAL_PILOT") == "1" && matches!(var("ORIGIN"), "http://127.0.0.1:8731" | "https://lms.test")
+            }
+            """#
         ])
         try createFiles(in: tempRoot, files: ["other/index.html": "other"])
         var config = HerdyConfig()

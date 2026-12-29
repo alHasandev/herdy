@@ -167,12 +167,49 @@ public final class DockerManager: @unchecked Sendable {
             resolvedContainers = []
         }
 
-        return DockerOutputParser.mergeComposeStacks(
+        let stacks = DockerOutputParser.mergeComposeStacks(
             daemonStacks: daemonStacks,
             containers: resolvedContainers,
             sites: sites,
             customDirs: customDirs
         )
+        guard isVMRunning else { return stacks }
+        return stacks.map { stack in
+            var resolved = stack
+            let site = sites.first { $0.path == stack.workingDir }
+            resolved.activeServices = composeServices(stack: stack, site: site, profile: profile)
+            return resolved
+        }
+    }
+
+    public func composeServices(stack: DockerComposeStack, site: DetectedSite?, profile: String) -> Set<String>? {
+        guard !stack.workingDir.isEmpty, !stack.configFiles.isEmpty else { return nil }
+        var args = ["--project-directory", stack.workingDir]
+        for file in stack.configFiles { args += ["-f", file] }
+        args += Self.composeProfileArguments(command: site?.command, environment: site?.env ?? [:])
+        args += ["config", "--services"]
+
+        // Compose resolves profiles, .env, includes and overrides. Never run the site's shell command.
+        func query(_ path: String, _ prefix: [String]) -> Set<String>? {
+            let directory = URL(fileURLWithPath: stack.workingDir, isDirectory: true)
+            guard let (code, data, _) = try? runCaptureData(executable: path, arguments: prefix + args,
+                                                            profile: profile, workingDir: directory),
+                  code == 0, let output = String(data: data, encoding: .utf8) else { return nil }
+            return Set(output.split(whereSeparator: \.isNewline).map(String.init))
+        }
+        if let docker = colimaManager.findDockerBinary(), let result = query(docker, ["compose"]) {
+            return result
+        }
+        return colimaManager.findDockerComposeStandaloneBinary().flatMap { query($0, []) }
+    }
+
+    static func composeProfileArguments(command: String?, environment: [String: String]) -> [String] {
+        let command = command ?? ""
+        let flags = command.matches(of: #/--profile(?:=|\s+)["']?([a-zA-Z0-9_.-]+|\*)["']?(?=\s|$)/#)
+        if !flags.isEmpty { return flags.flatMap { ["--profile", String($0.1)] } }
+        let inline = command.firstMatch(of: #/COMPOSE_PROFILES=["']?([a-zA-Z0-9_.,*-]+)["']?(?=\s|$)/#)
+        let profiles = inline.map { String($0.1) } ?? environment["COMPOSE_PROFILES"] ?? ""
+        return profiles.split(separator: ",").flatMap { ["--profile", String($0)] }
     }
 
     public func listImages(profile: String) throws -> [DockerImage] {
@@ -507,9 +544,11 @@ public final class DockerManager: @unchecked Sendable {
     private func runCaptureData(
         executable: String,
         arguments: [String],
-        profile: String
+        profile: String,
+        workingDir: URL? = nil
     ) throws -> (Int32, Data, String) {
         let proc = Process()
+        if let workingDir { proc.currentDirectoryURL = workingDir }
         proc.executableURL = URL(fileURLWithPath: executable)
         proc.arguments = arguments
         proc.environment = dockerEnvironment(for: profile)

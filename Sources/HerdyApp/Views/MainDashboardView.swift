@@ -67,7 +67,7 @@ struct MainDashboardView: View {
                     StatusDotRow(label: "Wildcard DNS", active: viewModel.dnsRunning, detail: "*.\(viewModel.config.tld)")
                     StatusDotRow(label: "PHP-FPM Pools", active: !viewModel.activeFPMPools.isEmpty, detail: "\(viewModel.activeFPMPools.count) active")
                     StatusDotRow(label: "Managed Services", active: activeSvcCount > 0, detail: "\(activeSvcCount)/\(localServices.count)")
-                    StatusDotRow(label: "Docker (Colima)", active: viewModel.docker.isActiveProfileRunning, detail: viewModel.docker.sidebarStatusDetail)
+                    DockerStatusRow(docker: viewModel.docker)
                     StatusDotRow(label: "Connected Services", active: connectedCount > 0, detail: "\(connectedCount)/\(externalCount)")
                     StatusDotRow(label: "Active Shares", active: !viewModel.exposeSessions.isEmpty, detail: "\(viewModel.exposeSessions.count)")
 
@@ -190,6 +190,14 @@ struct MainDashboardView: View {
                 openSettingsAfterOnboardingDismiss = true
             }
         }
+    }
+}
+
+private struct DockerStatusRow: View {
+    @ObservedObject var docker: DockerViewModel
+
+    var body: some View {
+        StatusDotRow(label: "Docker (Colima)", active: docker.isActiveProfileRunning, detail: docker.sidebarStatusDetail)
     }
 }
 

@@ -114,6 +114,12 @@ public enum RuntimeKind: String, Codable, CaseIterable, Sendable {
 }
 
 public struct SiteOverride: Codable, Equatable, Sendable {
+    public var database: String?
+    public var apiPrefix: String?
+    public var webMode: String?
+    public var serverDir: String?
+    public var clientDir: String?
+    public var profile: String?
     public var domain: String?
     public var healthRoute: String?
     public var https: Bool?
@@ -156,7 +162,9 @@ public struct SiteOverride: Codable, Equatable, Sendable {
     }
 
     public var isEmpty: Bool {
-        healthRoute == nil && domain == nil &&
+        profile == nil && clientDir == nil && serverDir == nil && webMode == nil &&
+            apiPrefix == nil && database == nil &&
+            healthRoute == nil && domain == nil &&
             https == nil &&
             phpVersion == nil &&
             packageManager == nil &&
@@ -464,6 +472,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
         return runtime == .bun
     }
 
+    public var nativeProfile: NativeProfile? = nil
     public let serviceCommands: [String]
 
     public init(
@@ -511,7 +520,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
     }
 
     public func urlString(httpPort: Int = 80, httpsPort: Int = 443) -> String {
-        if isLocalPilot && !https { return ProjectServices.pilotURL }
+        if isLocalPilot && !https { return nativeProfile?.localOrigin ?? ProjectServices.pilotURL }
         return Self.urlString(domain: domain, https: https, httpPort: httpPort, httpsPort: httpsPort)
     }
 

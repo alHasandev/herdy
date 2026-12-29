@@ -233,6 +233,37 @@ final class DockerColimaTests: XCTestCase {
         XCTAssertEqual(inspected.ports.first?.hostPort, 8080)
     }
 
+    func testActiveComposeServicesCountMissingStoppedAndScaledServices() {
+        let rows = [
+            ("web", "running", "False"), ("web", "running", "False"),
+            ("api", "exited", "False"), ("api", "running", "True"),
+            ("rustfs", "exited", "False")
+        ].enumerated().map { index, row in
+            #"{"ID":"c\#(index)","State":"\#(row.1)","Labels":"com.docker.compose.service=\#(row.0),com.docker.compose.oneoff=\#(row.2)"}"#
+        }
+        let containers = DockerOutputParser.parseContainersNDJSON(rows.joined(separator: "\n"))
+        var stack = DockerComposeStack(id: "portal", name: "portal", status: "running(3)",
+                                       configFiles: [], workingDir: "", source: .dockerDaemon, containers: containers)
+        XCTAssertEqual(stack.totalCount, 5)
+        stack.activeServices = ["web", "api", "worker"]
+        XCTAssertEqual(stack.displayStatus, "1/3 services running")
+        XCTAssertEqual(stack.serviceContainers.count, 3)
+        stack.activeServices = ["web", "api", "worker", "rustfs"]
+        XCTAssertEqual(stack.displayStatus, "1/4 services running")
+        stack.activeServices = ["api"]
+        XCTAssertFalse(stack.isRunning)
+    }
+
+    func testComposeProfileSelection() {
+        let env = ["COMPOSE_PROFILES": "local-s3,dev"]
+        XCTAssertEqual(DockerManager.composeProfileArguments(command: "docker compose up", environment: env),
+                       ["--profile", "local-s3", "--profile", "dev"])
+        XCTAssertEqual(DockerManager.composeProfileArguments(command: "docker compose --profile=dev --profile 'test' up", environment: env),
+                       ["--profile", "dev", "--profile", "test"])
+        XCTAssertEqual(DockerManager.composeProfileArguments(command: "COMPOSE_PROFILES=dev docker compose up", environment: [:]),
+                       ["--profile", "dev"])
+    }
+
     func testMergeComposeStacksWithSitesAndCustomFolders() throws {
         let siteDir = tempRoot.appendingPathComponent("laravel-app", isDirectory: true)
         let customDir = tempRoot.appendingPathComponent("custom-stack", isDirectory: true)

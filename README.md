@@ -118,11 +118,39 @@ worker = "cd apps/worker && exec node worker.js"
 
 Setiap perintah berjalan dari root proyek di shell zsh terpisah. Gunakan proses foreground dan pilih port berbeda untuk setiap layanan. Herdy memulai proses bersama tanpa menunggu API siap. Stop, Restart, dan keluarnya salah satu proses menghentikan grup. Log memakai nama situs yang sama.
 
-### LMS Ruang SKD
+### Quick Config dan profil native NSH + Rust
 
-Pilih folder `lms` lalu klik **Start**. Herdy mengenali ID NSH `dev.ruangskd.pilot` dan paket Rust `ruang-skd`. Siapkan NSH, Node.js, Rust dan PostgreSQL lokal di PATH. Herdy membangun web di `apps/client`, menjalankan `tests/web-build.mjs` bila tersedia, menyiapkan PostgreSQL melalui socket privat, lalu menjalankan `cargo run` di `apps/server`.
+Pilih **Quick Config…** di detail situs. Pilih kandidat, periksa perintah dan port, lalu pilih **Apply**. Herdy menyimpan pengaturan situs tanpa mengubah berkas proyek atau menjalankan aplikasi. Tekan **Start Server** secara terpisah. Perintah kustom yang sudah tersimpan tetap diprioritaskan.
 
-Buka **https://lms.test** dengan HTTPS di port 443. Caddy hanya menerima koneksi loopback untuk situs pilot ini dan meneruskannya ke port 8731. Gunakan server LMS yang mendukung origin `https://lms.test`. Jika HTTPS dimatikan, domain berbeda, atau port HTTPS bukan 443, Herdy menggunakan **http://127.0.0.1:8731** secara langsung. Restart server setelah mengganti origin. Share tetap dinonaktifkan. Database baru kosong dan tersimpan per lokasi checkout di `~/.herdy/postgres/<hash>/data`. Stop mempertahankan data. Untuk memakai database pengembangan yang sudah berjalan, isi `DATABASE_URL` di bagian `[env]` pada `herdy.toml`. LMS membuat skema saat startup. Hindari database produksi dan jangan commit kredensial. Perintah utama kustom menggantikan profil otomatis.
+Herdy menilai kandidat lokal terlebih dahulu. Jika kandidat tidak ada, skor terbaik di bawah 85, atau selisih dua teratas paling banyak 10, Herdy meminta saran ke penyedia AI Assistant yang dikonfigurasi. **Ask AI** tersedia untuk permintaan manual. Penyedia menerima ringkasan terbatas seperti nama target, fitur, skrip, dan port. Berkas mentah dan isi `.env` tidak dikirim. Saran yang belum terverifikasi perlu diperbaiki. Jika penyedia gagal, pilihan lokal dan editor manual tetap tersedia.
+
+**Native NSH + Rust** memasangkan `nsh.json` dan `Cargo.toml`, membangun NSH di `dist/web`, lalu menjalankan binary Rust. Caddy dapat menyajikan aset dan meneruskan API atau meneruskan semua permintaan ke Rust. Jika lebih dari satu pasangan ditemukan, tentukan direktori relatif di `herdy.toml`. Contoh untuk aplikasi dengan web statis dan API terpisah:
+
+```toml
+profile = "nsh-rust"
+client_dir = "frontend"
+server_dir = "backend"
+web_mode = "static-proxy"
+api_prefix = "/api/"
+database = "shared-postgres"
+```
+
+- Untuk LMS yang melayani web sendiri, gunakan deteksi otomatis atau `web_mode = "embedded"`. Mode lokal membatasi akses ke Mac ini dan menggunakan origin yang diterima aplikasi. Jika port 8731 sudah terpakai, gunakan HTTPS di `lms.test` pada port 443 dan pilih `LOCAL_PILOT_PORT` yang bebas di bagian `[env]`.
+- Untuk portal, pilih profil native dan siapkan kunci pengembangan `APP_KEY`, `PII_ENCRYPTION_KEY` serta konfigurasi S3 eksternal yang diperlukan aplikasi di lingkungan backend. Jangan commit rahasia. Cek `/api/v1/health`. Worker, scheduler, dan Mailpit mengikuti petunjuk Compose tanpa menjalankan Docker. Herdy mencari port bebas mulai dari 1025 dan 8025. Gunakan `MAIL_PORT` dan `HERDY_MAIL_UI_PORT` untuk menetapkan port tertentu. Layanan pendukung dicoba ulang setelah 1, 3, dan 10 detik sebelum status **Degraded**.
+- Periksa daftar alat yang kurang sebelum menyetujui **Install Missing Dependencies**. NSH dipasang manual. Gunakan versi Rust yang memenuhi `rust-version` di Cargo.
+- PostgreSQL bersama memakai satu instance lokal dengan database dan role per lokasi checkout di `native-postgres` dalam folder data Herdy. Stop situs mempertahankan data dan instance bersama. Jika database privat lama ditemukan, hentikan server lama lalu gunakan **Import private database**. Herdy menyalin data, membuat dump, memeriksa jumlah baris dan sequence, serta mempertahankan sumber. Pastikan ruang tersedia untuk salinan dan cadangan.
+- Migrasi skema otomatis hanya dijalankan untuk database baru yang disiapkan Herdy. Jika berkas skema berubah, Start membuat cadangan lalu berhenti. Buka kembali Quick Config, periksa berkas dan cadangan, lalu setujui sebelum Start berikutnya. `DATABASE_URL` eksplisit memakai koneksi pengembangan Anda sendiri. Herdy tidak menjalankan perintah migrasi otomatis terhadap koneksi itu. Kode startup aplikasi sendiri tetap dapat mengubah skema.
+
+### Pengujian profil native
+
+Jalankan `swift test --skip-update` untuk pengujian rutin. Di Mac dengan dependensi lokal lengkap dan cache Cargo tersedia, jalankan `./scripts/test-native-stack.sh ../lms ../portal-tamu-digital`. Skrip memakai salinan sementara, PostgreSQL uji, Mailpit lokal, dan port 18871–18875. Pastikan port tersebut kosong dan tersedia ruang untuk kompilasi kedua backend. Uji ini tidak memerlukan API key AI atau kredensial S3 dan tidak mengunggah objek.
+
+### Pilihan lain di Quick Config
+
+- Rust dan NSH Web dapat dipilih terpisah di root, `frontend/`, `backend/`, `web/`, `api/`, `client/`, `server/`, atau folder bernama sama di bawah `apps/`. Server Rust harus membaca `PORT` atau `SERVER_PORT`. Trunk dan Leptos memakai perintah khusus.
+- Docker Compose dijalankan di foreground dengan `docker compose up --build`. Herdy memprioritaskan pemetaan ke port kontainer 80, misalnya `8080:80`. Untuk port dinamis atau sintaks panjang, periksa dan isi port host sendiri. Menghentikan Compose dapat menghentikan layanan lain dalam stack yang sama.
+- Indikator Compose menghitung layanan dari `docker compose config --services` sesuai profil aktif. Layanan yang belum berjalan tetap masuk total. Beberapa replika dihitung sebagai satu layanan dan container sekali jalan diabaikan. Jika konfigurasi gagal dibaca, Herdy menampilkan jumlah container. Tab **Containers** selalu menampilkan inventaris container lengkap.
+- Jika ingin memakai Docker untuk `portal-tamu-digital`, pilih **Docker Compose · 8080 → 80**. Jika Compose memasang volume `./frontend/.nsh/out/…`, Herdy menjalankan `nsh package --target web` di `frontend/` sebelum Compose. Siapkan Docker, NSH, dan konfigurasi proyek (termasuk kredensial S3) terlebih dahulu. Sesuaikan trusted hosts, origin, dan URL aplikasi dengan domain Herdy jika diperlukan.
 
 ## Quick Config untuk Vite
 
@@ -158,7 +186,7 @@ Untuk membangun dari checkout lokal saat ini, jalankan `./scripts/bundle-app.sh`
 
 - Ubah `VERSION` hanya ketika merilis versi baru, misalnya dari `0.1.0` ke `0.2.0`. Versi ini masuk ke `CFBundleShortVersionString` dan tampil di panel update bersama nomor build.
 - Nomor build (`CFBundleVersion`) dihitung otomatis dari jumlah commit yang dapat dijangkau dari commit yang dibangun. Setiap push yang menambahkan commit ke `main` menaikkan nomor build. Gunakan riwayat Git penuh dan pertahankan riwayat `main` agar nomor selalu bertambah. Commit yang sama menghasilkan nomor build yang sama.
-- Workflow GitHub Actions dipicu oleh push ke `main` atau secara manual. Saat berjalan, workflow menjalankan tes, membangun DMG, memverifikasi versi, nomor build, commit, dan SHA-256, mengunggah artefak (`Herdy-<version>-build-<build>`), serta menerbitkan GitHub Release (`v<version>-build.<build>`).
+- Untuk rilis lokal, pastikan commit sudah ada di `main` GitHub dan direktori kerja bersih. Jalankan `./scripts/release-local.sh` di macOS untuk menguji, membangun DMG, memverifikasi metadata dan SHA-256, lalu menerbitkan GitHub Release (`v<version>-build.<build>`). Workflow GitHub Actions hanya berjalan jika dipicu secara manual.
 
 ## Build `.dmg` for Distribution (Other Macs)
 

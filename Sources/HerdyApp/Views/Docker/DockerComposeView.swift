@@ -120,7 +120,7 @@ struct DockerComposeView: View {
                             }
                         }
 
-                        Text("\(stack.workingDir.isEmpty ? "Managed by Docker" : stack.workingDir) · \(stack.status)")
+                        Text("\(stack.workingDir.isEmpty ? "Managed by Docker" : stack.workingDir) · \(stack.displayStatus)")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
@@ -132,7 +132,7 @@ struct DockerComposeView: View {
                     composeActionButtons(for: stack)
                 }
 
-                if !stack.containers.isEmpty {
+                if !stack.serviceContainers.isEmpty {
                     DisclosureGroup(isExpanded: Binding(
                         get: { isExpanded },
                         set: { expanded in
@@ -144,7 +144,7 @@ struct DockerComposeView: View {
                         }
                     )) {
                         VStack(alignment: .leading, spacing: 6) {
-                            ForEach(stack.containers) { container in
+                            ForEach(stack.serviceContainers) { container in
                                 HStack(spacing: 8) {
                                     Circle()
                                         .fill(container.state.isRunning ? Color.green : Color.secondary.opacity(0.4))
@@ -176,7 +176,7 @@ struct DockerComposeView: View {
                         }
                         .padding(.top, 6)
                     } label: {
-                        Text("\(stack.runningCount)/\(stack.totalCount) services running")
+                        Text(stack.activeServices == nil ? "\(stack.runningCount)/\(stack.totalCount) containers running" : "Service containers")
                             .font(.caption.weight(.medium))
                             .foregroundStyle(.secondary)
                     }

@@ -1,0 +1,44 @@
+{
+    "configurations": [
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:herdy}",
+            "name": "Debug HerdyApp",
+            "target": "HerdyApp",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug HerdyApp"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:herdy}",
+            "name": "Release HerdyApp",
+            "target": "HerdyApp",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release HerdyApp"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:herdy}",
+            "name": "Debug herdy",
+            "target": "herdy",
+            "configuration": "debug",
+            "preLaunchTask": "swift: Build Debug herdy"
+        },
+        {
+            "type": "swift",
+            "request": "launch",
+            "args": [],
+            "cwd": "${workspaceFolder:herdy}",
+            "name": "Release herdy",
+            "target": "herdy",
+            "configuration": "release",
+            "preLaunchTask": "swift: Build Release herdy"
+        }
+    ]
+}

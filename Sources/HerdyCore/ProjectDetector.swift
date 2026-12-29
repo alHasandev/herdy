@@ -104,13 +104,22 @@ public enum ProjectDetector {
 
         let uiOverride = config.siteOverrides[name]
         let mergedOverride = mergeOverrides(base: tomlOverride, top: uiOverride)
-        let pilot = mergedOverride.command == ProjectServices.pilotCommand
-            || (mergedOverride.command == nil && ProjectServices.isPilotProject(path))
-        let effectivePort = pilot ? ProjectServices.pilotPort : mergedOverride.port ?? assignedPort
+        // An explicit legacy marker remains readable, but discovery uses project capabilities only.
+        let legacy = mergedOverride.command == ProjectServices.pilotCommand
+        let wantsNative = legacy || mergedOverride.command == NativeProfile.command || mergedOverride.command == nil
+        let native = wantsNative ? NativeProfile.discover(path, settings: mergedOverride) : nil
+        let pilot = native == nil && legacy
+        let localPort = native?.localOnly == true ? mergedOverride.env?["LOCAL_PILOT_PORT"].flatMap(Int.init) : nil
+        let effectivePort = pilot ? ProjectServices.pilotPort : localPort ?? native?.fixedPort ?? mergedOverride.port ?? assignedPort
 
-        let detected = pilot
-            ? InferredRuntime(runtime: .rust, documentRoot: ".", command: ProjectServices.pilotCommand)
-            : inferRuntime(path: path, port: effectivePort, fileManager: fm, packageManager: mergedOverride.packageManager)
+        let detected: InferredRuntime
+        if let native {
+            detected = InferredRuntime(runtime: .rust, documentRoot: native.embedded ? "." : native.output, command: NativeProfile.command)
+        } else if pilot {
+            detected = InferredRuntime(runtime: .rust, documentRoot: ".", command: ProjectServices.pilotCommand)
+        } else {
+            detected = inferRuntime(path: path, port: effectivePort, fileManager: fm, packageManager: mergedOverride.packageManager)
+        }
 
         let domain = normalizeDomain(
             raw: mergedOverride.domain,
@@ -119,9 +128,11 @@ public enum ProjectDetector {
         )
         // The server accepts exactly this HTTPS origin or the original loopback URL.
         let pilotHTTPS = domain == ProjectServices.pilotDomain && config.httpsPort == 443
-        let https = pilot ? (pilotHTTPS && mergedOverride.https != false)
+        let https = native?.localOnly == true
+            ? (native?.secureOrigin == "https://" + domain && config.httpsPort == 443 && mergedOverride.https != false)
+            : pilot ? (pilotHTTPS && mergedOverride.https != false)
             : mergedOverride.https ?? (detected.runtime != .laravelRust)
-        let command = mergedOverride.command ?? detected.command
+        let command = native != nil ? NativeProfile.command : mergedOverride.command ?? detected.command
         let docRoot = mergedOverride.documentRoot ?? detected.documentRoot
 
         let commandManager = JavaScriptPackageManager.fromCommand(mergedOverride.command)
@@ -141,6 +152,17 @@ public enum ProjectDetector {
 
         let autoStart = mergedOverride.autoStart ?? false
         var env = mergedOverride.env ?? [:]
+        if let native {
+            if native.localOnly {
+                env["ORIGIN"] = https ? "https://" + domain : native.localOrigin
+                env["LOCAL_PILOT"] = "1"
+            }
+            if native.laravel {
+                let origin = DetectedSite.urlString(domain: domain, https: https, httpPort: config.httpPort, httpsPort: config.httpsPort)
+                for key in ["APP_URL", "FRONTEND_ORIGIN", "CORS_ALLOWED_ORIGINS"] { env[key] = env[key] ?? origin }
+                env["TRUSTED_HOSTS"] = env["TRUSTED_HOSTS"] ?? domain + ",localhost,127.0.0.1"
+            }
+        }
         if pilot {
             env["ORIGIN"] = https ? "https://\(domain)" : ProjectServices.pilotURL
         }
@@ -163,7 +185,7 @@ public enum ProjectDetector {
         }
         let logFiles = mergedOverride.logFiles ?? []
 
-        return DetectedSite(
+        var result = DetectedSite(
             id: name,
             name: name,
             domain: domain,
@@ -180,11 +202,13 @@ public enum ProjectDetector {
             env: env,
             logFiles: logFiles,
             apiPort: apiPort,
-            healthRoute: mergedOverride.healthRoute ?? (pilot ? "/" : nil),
+            healthRoute: mergedOverride.healthRoute ?? (pilot || native != nil ? "/" : nil),
             hasCustomCommand: mergedOverride.command != nil,
             managerOverride: mergedOverride.packageManager ?? commandManager,
             serviceCommands: services
         )
+        result.nativeProfile = native
+        return result
     }
 
     private static func mergeOverrides(base: SiteOverride?, top: SiteOverride?) -> SiteOverride {
@@ -194,7 +218,7 @@ public enum ProjectDetector {
                 env[k] = v
             }
         }
-        return SiteOverride(
+        var settings = SiteOverride(
             domain: top?.domain ?? base?.domain,
             https: top?.https ?? base?.https,
             phpVersion: top?.phpVersion ?? base?.phpVersion,
@@ -208,6 +232,13 @@ public enum ProjectDetector {
             apiPort: top?.apiPort ?? base?.apiPort,
             healthRoute: top?.healthRoute ?? base?.healthRoute
         )
+        settings.profile = top?.profile ?? base?.profile
+        settings.clientDir = top?.clientDir ?? base?.clientDir
+        settings.serverDir = top?.serverDir ?? base?.serverDir
+        settings.webMode = top?.webMode ?? base?.webMode
+        settings.apiPrefix = top?.apiPrefix ?? base?.apiPrefix
+        settings.database = top?.database ?? base?.database
+        return settings
     }
 
     private static func normalizeDomain(raw: String?, siteName: String, tld: String) -> String {

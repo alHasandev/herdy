@@ -37,6 +37,7 @@ public final class ProcessSupervisor {
     private var nextAttachmentCheck = DispatchTime.now()
     private var observedStates: [String: ProcessState] = [:]
     private let registry: SiteProcessRegistry
+    private let paths: HerdyPaths
     private let lock = NSLock()
     private let pollTimer = DispatchSource.makeTimerSource(queue: DispatchQueue(label: "dev.herdy.site-processes"))
 
@@ -56,6 +57,7 @@ public final class ProcessSupervisor {
     public var onLog: ((LogEntry) -> Void)?
 
     public init(paths: HerdyPaths = HerdyPaths()) {
+        self.paths = paths
         registry = SiteProcessRegistry(paths: paths)
         pollTimer.schedule(deadline: .now() + .milliseconds(250), repeating: .milliseconds(250))
         pollTimer.setEventHandler { [weak self] in self?.poll() }
@@ -132,7 +134,15 @@ public final class ProcessSupervisor {
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
-        proc.arguments = ["-lc", ProjectServices.launch(command: command, services: site.serviceCommands)]
+        if command == NativeProfile.command {
+            do { proc.arguments = try NativeStack.arguments(site, paths: paths) }
+            catch {
+                try finish(record, lease: lease, state: .failed(error.localizedDescription))
+                throw error
+            }
+        } else {
+            proc.arguments = ["-lc", ProjectServices.launch(command: command, services: site.serviceCommands)]
+        }
         proc.currentDirectoryURL = URL(fileURLWithPath: site.path, isDirectory: true)
 
         var env = ProcessInfo.processInfo.environment
@@ -157,13 +167,23 @@ public final class ProcessSupervisor {
         }
         let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         env["PATH"] = (orderedDirs + [basePath]).joined(separator: ":")
-        if site.isLocalPilot { env.removeValue(forKey: "DATABASE_URL") }
+        if site.nativeProfile != nil {
+            env.removeValue(forKey: "DATABASE_URL")
+        } else if site.isLocalPilot { env.removeValue(forKey: "DATABASE_URL") }
         env["HOST"] = "127.0.0.1"
         if let port = site.port {
             env["PORT"] = String(port)
         }
         for (k, v) in site.env {
             env[k] = v
+        }
+        if site.nativeProfile != nil {
+            // User-supplied site variables must not redirect database administration.
+            env["PATH"] = (NativeStack.pgDirs + orderedDirs + [basePath]).joined(separator: ":")
+            env["PORT"] = site.port.map(String.init)
+            for key in ["ZDOTDIR", "PGDATA", "PGSERVICE", "PGSERVICEFILE", "PGHOSTADDR", "PGOPTIONS"] {
+                env.removeValue(forKey: key)
+            }
         }
         if let port = site.port {
             env["HERDY_UPSTREAM_PORT"] = String(port)
@@ -387,7 +407,7 @@ public final class ProcessSupervisor {
     private func projectLocation(for site: DetectedSite) -> ProjectLocation {
         let rootPath = canonicalPath(site.path)
         let root = URL(fileURLWithPath: rootPath, isDirectory: true)
-        let pilotServerPath = site.isLocalPilot ? root.appendingPathComponent(ProjectServices.pilotServerDirectory).path : nil
+        let pilotServerPath = site.nativeProfile.map { root.appendingPathComponent($0.server).path } ?? (site.isLocalPilot ? root.appendingPathComponent(ProjectServices.pilotServerDirectory).path : nil)
         return ProjectLocation(rootPath: rootPath, pilotServerPath: pilotServerPath)
     }
 

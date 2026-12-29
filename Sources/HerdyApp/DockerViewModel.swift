@@ -147,10 +147,25 @@ public final class DockerViewModel: ObservableObject {
         containers.filter(\.state.isRunning).count
     }
 
+    // Keep standalone containers in the dashboard, but count Compose services once.
+    private var dashboardCounts: String {
+        var remaining = Set(containers.map(\.id))
+        var running = 0
+        var total = 0
+        for stack in composeStacks where stack.activeServices != nil && !stack.containers.isEmpty {
+            guard stack.containers.contains(where: { remaining.contains($0.id) }) else { continue }
+            remaining.subtract(stack.containers.map(\.id))
+            running += stack.runningCount
+            total += stack.totalCount
+        }
+        running += containers.filter { remaining.contains($0.id) && $0.state.isRunning }.count
+        return "\(running)/\(total + remaining.count)"
+    }
+
     public var sidebarStatusDetail: String {
         guard toolStatus?.colimaPath != nil else { return "Not Installed" }
         if isActiveProfileRunning {
-            return "\(runningContainersCount)/\(containers.count)"
+            return dashboardCounts
         }
         return activeProfileStatus == nil ? "Stopped" : activeProfileStatus!.status.label
     }
@@ -158,7 +173,7 @@ public final class DockerViewModel: ObservableObject {
     public var menuBarStatusDetail: String {
         guard toolStatus?.colimaPath != nil else { return "Not Installed" }
         if isActiveProfileRunning {
-            return "\(runningContainersCount)/\(containers.count) running"
+            return "\(dashboardCounts) running"
         }
         return activeProfileStatus == nil ? "Stopped" : activeProfileStatus!.status.label
     }
@@ -232,12 +247,17 @@ public final class DockerViewModel: ObservableObject {
     public func updateSites(_ sites: [DetectedSite]) {
         currentSites = sites
         if isActiveProfileRunning {
+            let previous = composeStacks
             composeStacks = DockerOutputParser.mergeComposeStacks(
                 daemonStacks: composeStacks.filter { $0.source == .dockerDaemon },
                 containers: containers,
                 sites: sites,
                 customDirs: settings.customComposeDirs
-            )
+            ).map { stack in
+                var updated = stack
+                updated.activeServices = previous.first { $0.id == stack.id && $0.configFiles == stack.configFiles }?.activeServices
+                return updated
+            }
         } else {
             composeStacks = DockerOutputParser.mergeComposeStacks(
                 daemonStacks: [],
@@ -246,6 +266,41 @@ public final class DockerViewModel: ObservableObject {
                 customDirs: settings.customComposeDirs
             )
         }
+    }
+
+    // The Sites card can launch Compose outside DockerViewModel via the dev server.
+    // Keep its snapshot current without polling images, stats, volumes or networks.
+    func monitorSiteCompose(siteID: String) async {
+        let profile = activeProfileName
+        let colima = engine.colimaManager
+        let docker = engine.dockerManager
+        while !Task.isCancelled && profile == activeProfileName {
+            guard let site = currentSites.first(where: { $0.id == siteID }),
+                  let stack = composeStack(for: site) else { return }
+            let (profiles, snapshot, services) = await Task.detached(priority: .utility) {
+                let profiles = colima.listProfiles()
+                let running = profiles.contains { $0.name == profile && $0.status.isRunning && $0.isDockerRuntime }
+                let snapshot: [DockerContainer]? = running ? (try? docker.listContainers(profile: profile)) : []
+                let services = running ? docker.composeServices(stack: stack, site: site, profile: profile) : nil
+                return (profiles, snapshot, services)
+            }.value
+            guard !Task.isCancelled, profile == activeProfileName else { return }
+            if let snapshot {
+                applySiteContainers(snapshot, profiles: profiles)
+                if let index = composeStacks.firstIndex(where: { $0.id == stack.id }),
+                   composeStacks[index].activeServices != services {
+                    composeStacks[index].activeServices = services
+                }
+            }
+            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        }
+    }
+
+    func applySiteContainers(_ snapshot: [DockerContainer], profiles: [ColimaProfileStatus]) {
+        guard self.profiles != profiles || containers != snapshot else { return }
+        if self.profiles != profiles { self.profiles = profiles }
+        containers = snapshot
+        updateSites(currentSites)
     }
 
     public func syncSettings(_ newSettings: DockerSettings) {

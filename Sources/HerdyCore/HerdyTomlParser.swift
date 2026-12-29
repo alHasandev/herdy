@@ -2,6 +2,12 @@ import Foundation
 
 public enum HerdyTomlParser {
     enum Key: String, CaseIterable {
+        case profile = "profile"
+        case clientDir = "client_dir"
+        case serverDir = "server_dir"
+        case webMode = "web_mode"
+        case apiPrefix = "api_prefix"
+        case database = "database"
         case domain, https, command, port
         case healthRoute = "health_route"
         case packageManager = "package_manager"
@@ -132,6 +138,12 @@ public enum HerdyTomlParser {
             }
             guard line.section == nil, let key = Key(name) else { continue }
             switch key {
+            case .profile: result.profile = unquote(value)
+            case .clientDir: result.clientDir = unquote(value)
+            case .serverDir: result.serverDir = unquote(value)
+            case .webMode: result.webMode = unquote(value)
+            case .apiPrefix: result.apiPrefix = unquote(value)
+            case .database: result.database = unquote(value)
             case .domain: result.domain = unquote(value)
             case .healthRoute: result.healthRoute = unquote(value)
             case .https:

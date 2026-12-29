@@ -579,17 +579,32 @@ public struct DockerComposeStack: Identifiable, Equatable, Hashable, Sendable {
         self.containers = containers
     }
 
-    public var runningCount: Int {
-        containers.filter(\.state.isRunning).count
+    // nil means Compose could not resolve this project. Keep the raw inventory
+    // available for container management even when a profile excludes a service.
+    public var activeServices: Set<String>? = nil
+
+    public var serviceContainers: [DockerContainer] {
+        guard let activeServices else { return containers }
+        return containers.filter {
+            $0.labels["com.docker.compose.oneoff"]?.lowercased() != "true"
+                && activeServices.contains($0.composeService ?? "")
+        }
     }
 
-    public var totalCount: Int {
-        containers.count
+    public var runningCount: Int {
+        guard activeServices != nil else { return containers.filter(\.state.isRunning).count }
+        return Set(serviceContainers.filter(\.state.isRunning).compactMap(\.composeService)).count
     }
+
+    public var totalCount: Int { activeServices?.count ?? containers.count }
 
     public var isRunning: Bool {
-        if runningCount > 0 { return true }
-        return status.lowercased().contains("running")
+        if activeServices != nil { return runningCount > 0 }
+        return runningCount > 0 || status.lowercased().contains("running")
+    }
+
+    public var displayStatus: String {
+        activeServices == nil ? status : "\(runningCount)/\(totalCount) services running"
     }
 
     public var primaryConfigFilenames: String {

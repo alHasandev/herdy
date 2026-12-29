@@ -149,7 +149,19 @@ public final class CaddyManager {
         forExposeBridge: Bool = false,
         into lines: inout [String]
     ) {
-        if site.runtime.usesPHPFPM {
+        if let native = site.nativeProfile, !native.embedded, let port = site.port {
+            lines += [
+                "    encode gzip zstd",
+                "    handle \(native.apiPrefix)* {",
+                "        reverse_proxy 127.0.0.1:\(port)",
+                "    }",
+                "    handle {",
+                "        root * \(escapeCaddyArg((site.path as NSString).appendingPathComponent(native.output)))",
+                "        try_files {path} /index.html",
+                "        file_server",
+                "    }"
+            ]
+        } else if site.runtime.usesPHPFPM {
             let phpVer = site.phpVersion ?? config.globalPHPVersion ?? "8.4"
             let socket = phpManager.socketPath(for: phpVer)
             let docRoot = escapeCaddyArg(site.resolvedDocumentRootPath)

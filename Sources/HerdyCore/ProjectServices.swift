@@ -7,16 +7,6 @@ enum ProjectServices {
     static let pilotURL = "http://127.0.0.1:8731"
     static let pilotDomain = "lms.test"
 
-    static func isPilotProject(_ path: String) -> Bool {
-        let root = URL(fileURLWithPath: path)
-        guard let data = try? Data(contentsOf: root.appendingPathComponent("apps/client/nsh.json")),
-              let client = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              client["id"] as? String == "dev.ruangskd.pilot",
-              let cargo = try? String(contentsOf: root.appendingPathComponent("\(pilotServerDirectory)/Cargo.toml"), encoding: .utf8)
-        else { return false }
-        return cargo.contains(#""ruang-skd""#)
-    }
-
     // All children stay in the supervisor's process group. Also clean up on
     // spontaneous exit of a service, when no explicit Stop was requested.
     static func launch(command: String, services: [String]) -> String {
@@ -88,5 +78,5 @@ enum ProjectServices {
 }
 
 extension DetectedSite {
-    public var isLocalPilot: Bool { command == ProjectServices.pilotCommand }
+    public var isLocalPilot: Bool { nativeProfile?.localOnly == true || command == ProjectServices.pilotCommand }
 }

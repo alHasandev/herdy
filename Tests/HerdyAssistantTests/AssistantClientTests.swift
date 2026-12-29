@@ -187,6 +187,32 @@ final class AssistantClientTests: XCTestCase {
         }
     }
 
+    func testQuickConfigUsesOnlySummaryAndNoTools() async throws {
+        let server = try AssistantMockServer()
+        defer { server.stop() }
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let manifest = root.appendingPathComponent("package.json")
+        try #"{"scripts":{"dev:api":"echo SENTINEL"}}"#.write(to: manifest, atomically: true, encoding: .utf8)
+        try "TOKEN=SENTINEL".write(to: root.appendingPathComponent(".env"), atomically: true, encoding: .utf8)
+        let scan = ProjectScanner.scan(root.path)
+        XCTAssertTrue(scan.needsAI)
+        for provider in AssistantProvider.allCases {
+            var profile = AssistantProfile(provider: provider)
+            profile.baseURL = server.baseURL + "/quick-config"
+            profile.model = "test"
+            profile.streaming = false
+            let client = try AssistantClient(provider: provider, profile: profile, apiKey: nil)
+            let result = try await client.suggestQuickConfig(scan)
+            XCTAssertEqual(result.command, "npm run dev:api")
+            XCTAssertNil(CommandValidator.issue(command: result.command, port: result.port, path: root.path))
+        }
+        try "{}".write(to: manifest, atomically: true, encoding: .utf8)
+        XCTAssertNotEqual(ProjectScanner.scan(root.path), scan)
+        XCTAssertNotNil(CommandValidator.issue(command: "npm run dev:api", port: 8080, path: root.path))
+    }
+
     func testCancellingAnActiveStream() async throws {
         let server = try AssistantMockServer()
         defer { server.stop() }
@@ -268,6 +294,12 @@ final class AssistantMockServer {
             object = openai ? {choices: [{message: {content: 'JSON reply'}, finish_reason: 'stop'}]} : {content: [{type: 'text', text: 'JSON reply'}], stop_reason: 'end_turn'}
             if route == 'saved-credential' && headers['authorization'] != 'Bearer fixture-key'
               status = 401
+            end
+            if route == 'quick-config'
+              serialized = JSON.generate(request)
+              status = 400 if request['tools'] || serialized.include?('SENTINEL') || !serialized.include?('dev:api')
+              answer = JSON.generate(command: 'npm run dev:api', port: 8080, reason: 'Matching script')
+              object = openai ? {choices: [{message: {content: answer}, finish_reason: 'stop'}]} : {content: [{type: 'text', text: answer}], stop_reason: 'end_turn'}
             end
             if route == 'decision-test'
               expected_models = ['openrouter/typesafe/jev-1.14', 'cf/@cf/cloudflare/clef-flash']
