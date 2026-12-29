@@ -176,7 +176,7 @@ Existing `herdy.toml` settings still take precedence. If you set `SERVER_PORT` i
 
 Dari **Setup Assistant** atau **Settings**, buka bagian **Herdy Updates** lalu pilih **Check for Updates**. Fitur ini berlaku baik saat menjalankan `/Applications/Herdy.app`, `~/Applications/Herdy.app`, maupun `dist/Herdy.app`. Jika ada rilis baru di **GitHub Releases**, pilih **Install Update**.
 
-Herdy akan mengunduh `.dmg` resmi, memverifikasi checksum SHA-256 serta `codesign` + metadata `Info.plist` sebelum menutup aplikasi, lalu mengganti bundle `Herdy.app` secara atomik dengan rollback otomatis bila gagal dan membuka ulang aplikasi. Klik **Start Services** setelah Herdy terbuka untuk menyalakan kembali layanan lokal.
+Herdy akan mengunduh `.dmg` resmi, memverifikasi checksum SHA-256 serta `codesign` + metadata `Info.plist` sebelum menutup aplikasi, lalu mengganti bundle `Herdy.app` secara atomik dengan rollback otomatis bila gagal dan membuka ulang aplikasi. Aktifkan **Auto-start with Herdy** di detail situs untuk menjalankan layanan inti dan situs tersebut setiap kali aplikasi dibuka, termasuk setelah pembaruan. Peluncuran otomatis ini tidak menyalakan Colima. Pengaturan dari `herdy.toml` saja tidak memicu peluncuran otomatis saat aplikasi dibuka. Jika tidak ada situs yang dipilih, klik **Start Services**.
 
 Untuk memperbarui `dist/Herdy.app` dari source lewat terminal, jalankan `./scripts/quick-update.sh`. Skrip memerlukan bundle `dist/Herdy.app` yang sudah ada, Git, akses ke `origin`, dan toolchain Swift lokal. Skrip mengkloning branch default dari `origin`, membangun bundle baru, lalu mengganti bundle di `dist/`.
 

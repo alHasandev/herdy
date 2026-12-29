@@ -198,7 +198,7 @@ fi
 if mv "$NEW_APP" "$APP_PATH" && open -n "$APP_PATH" && RUNNING_PID="$(app_lifecycle launch "$PREVIOUS_PIDS")"; then
     echo "Herdy $RELEASE_VERSION (build $BUILD_NUMBER) is running commit $SOURCE_COMMIT (PID $RUNNING_PID)."
     echo "Previous bundle: $BACKUP_APP"
-    echo "Use Start Services in Herdy to bring your local sites back online."
+    echo "Sites marked Auto-start in Herdy start automatically. Use Start Services for manual startup."
     exit 0
 fi
 

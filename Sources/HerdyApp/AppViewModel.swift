@@ -607,14 +607,23 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    func startConfiguredSitesOnLaunch() {
+        guard !engine.launchSiteIDs.isEmpty, !caddyRunning, !dnsRunning else { return }
+        startServices(onLaunch: true)
+    }
+
     public func startAllServices() {
+        startServices(onLaunch: false)
+    }
+
+    private func startServices(onLaunch: Bool) {
         lastError = nil
         defer { scheduleSiteHealthRefresh() }
         do {
-            try engine.startCoreServices()
+            try engine.startCoreServices(onLaunch: onLaunch)
             syncServiceStates()
             refreshDiagnostics()
-            if config.docker.autoStartOnCoreServices {
+            if !onLaunch && config.docker.autoStartOnCoreServices {
                 docker.ensureActiveProfileStartedIfNeeded()
             }
         } catch {

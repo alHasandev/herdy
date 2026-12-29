@@ -207,8 +207,18 @@ public final class HerdyEngine {
         }
     }
 
-    public func startCoreServices() throws {
+    // Only a user preference can run a project on app launch. A newly parked
+    // repository's herdy.toml must not opt itself into unattended execution.
+    public var launchSiteIDs: Set<String> {
+        Set(sites.filter {
+            $0.runtime.usesReverseProxy && $0.autoStart && config.siteOverrides[$0.id]?.autoStart == true
+        }.map(\.id))
+    }
+
+    public func startCoreServices(onLaunch: Bool = false) throws {
         refresh()
+        let launchIDs = onLaunch ? launchSiteIDs : nil
+        if launchIDs?.isEmpty == true { return }
 
         if !dnsServer.isRunning {
             try dnsServer.start(port: config.dnsPort, tld: config.tld)
@@ -224,6 +234,7 @@ public final class HerdyEngine {
         )
 
         for site in sites where site.autoStart && site.runtime.usesReverseProxy {
+            if let launchIDs, !launchIDs.contains(site.id) { continue }
             if !supervisor.state(for: site.id).isRunning {
                 _ = try? startSite(site.id)
             }

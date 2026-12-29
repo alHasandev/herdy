@@ -127,7 +127,7 @@ main() {
         BUILD="$(plutil -extract CFBundleVersion raw "$TARGET_APP/Contents/Info.plist" 2>/dev/null || echo "?")"
         COMMIT="$(plutil -extract HerdySourceCommit raw "$TARGET_APP/Contents/Info.plist" 2>/dev/null || echo "")"
         echo "Herdy $VERSION (build $BUILD) is running${COMMIT:+ commit $COMMIT} (PID $RUNNING_PID)."
-        echo "Use Start Services in Herdy to bring your local sites back online."
+        echo "Sites marked Auto-start in Herdy start automatically. Use Start Services for manual startup."
         rm -rf "$STAGING_DIR"
         exit 0
     fi

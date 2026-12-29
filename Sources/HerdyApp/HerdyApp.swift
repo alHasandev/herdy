@@ -5,11 +5,22 @@ import SwiftUI
 final class HerdyAppDelegate: NSObject, NSApplicationDelegate {
     weak var viewModel: AppViewModel?
     weak var dbViewModel: HerdyDBViewModel?
-    var openWindow: OpenWindowAction?
+    private var showDashboard: (() -> Void)?
+
+    private var didLaunch = false
+
+    // Scene registration can precede the first window and repeat on activation.
+    func connectDashboard(show: @escaping () -> Void, startServices: () -> Void) {
+        showDashboard = show
+        guard !didLaunch else { return }
+        didLaunch = true
+        show()
+        startServices()
+    }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        guard !hasVisibleWindows, let openWindow else { return true }
-        openWindow(id: "dashboard")
+        guard let showDashboard else { return true }
+        showDashboard()
         return false
     }
 
@@ -24,6 +35,7 @@ final class HerdyAppDelegate: NSObject, NSApplicationDelegate {
 @main
 struct HerdyDesktopApp: App {
     @NSApplicationDelegateAdaptor(HerdyAppDelegate.self) private var appDelegate
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.openWindow) private var openWindow
     @StateObject private var viewModel: AppViewModel
     @StateObject private var dbViewModel: HerdyDBViewModel
@@ -36,16 +48,23 @@ struct HerdyDesktopApp: App {
     }
 
     var body: some Scene {
-        WindowGroup("Herdy", id: "dashboard") {
+        Window("Herdy", id: "dashboard") {
             MainDashboardView(viewModel: viewModel, dbViewModel: dbViewModel)
                 .frame(minWidth: 920, minHeight: 600)
-                .onAppear {
-                    appDelegate.viewModel = viewModel
-                    appDelegate.dbViewModel = dbViewModel
-                    appDelegate.openWindow = openWindow
-                }
         }
         .defaultSize(width: 1060, height: 700)
+        .dashboardLaunchBehavior()
+        .onChange(of: scenePhase, initial: true) {
+            appDelegate.viewModel = viewModel
+            appDelegate.dbViewModel = dbViewModel
+            appDelegate.connectDashboard {
+                [openWindow] in openWindow(id: "dashboard")
+            } startServices: {
+                Task { @MainActor [viewModel] in
+                    viewModel.startConfiguredSitesOnLaunch()
+                }
+            }
+        }
 
         WindowGroup("Project Explorer", id: "code-graph", for: String.self) { $siteID in
             if let site = viewModel.sites.first(where: { $0.id == siteID }) {
@@ -70,12 +89,8 @@ struct HerdyDesktopApp: App {
         Window("Herdy DB", id: "herdy-db") {
             HerdyDBWindowView(dbViewModel: dbViewModel, appViewModel: viewModel)
                 .frame(minWidth: 1000, minHeight: 640)
-                .onAppear {
-                    appDelegate.dbViewModel = dbViewModel
-                }
         }
         .defaultSize(width: 1280, height: 820)
-        .asPrincipalWindow()
         .commands {
             CommandMenu("Database") {
                 Button("New SQL Query") {
@@ -138,9 +153,9 @@ struct HerdyDesktopApp: App {
 }
 
 private extension Scene {
-    func asPrincipalWindow() -> some Scene {
+    func dashboardLaunchBehavior() -> some Scene {
         if #available(macOS 15, *) {
-            return windowManagerRole(.principal)
+            return windowManagerRole(.principal).defaultLaunchBehavior(.presented)
         }
         return self
     }
