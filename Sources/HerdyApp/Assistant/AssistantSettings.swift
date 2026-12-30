@@ -70,6 +70,7 @@ final class AssistantSettingsStore {
 
     let file: URL
     private let useDataProtection: Bool
+    private let helper: CredentialHelper?
     private let readKeychain: KeychainRead
     private let updateKeychain: (CFDictionary, CFDictionary) -> OSStatus
     private let addKeychain: KeychainRead
@@ -81,12 +82,14 @@ final class AssistantSettingsStore {
     init(
         file: URL,
         useDataProtection: Bool = Bundle.main.object(forInfoDictionaryKey: "HerdyUsesDataProtectionKeychain") as? Bool == true,
+        helper: CredentialHelper? = nil,
         updateKeychain: @escaping (CFDictionary, CFDictionary) -> OSStatus = SecItemUpdate,
         addKeychain: @escaping KeychainRead = SecItemAdd,
         deleteKeychain: @escaping (CFDictionary) -> OSStatus = SecItemDelete,
         readKeychain: @escaping KeychainRead = SecItemCopyMatching
     ) {
         self.file = file
+        self.helper = useDataProtection ? nil : helper
         self.useDataProtection = useDataProtection
         self.updateKeychain = updateKeychain
         self.addKeychain = addKeychain
@@ -110,6 +113,12 @@ final class AssistantSettingsStore {
 
     func hasKey(account: String) throws -> Bool {
         if cachedKeys[account] != nil { return true }
+        if let helper {
+            let (status, _) = try helper.call("exists", account: itemAccount(account))
+            if status == errSecItemNotFound { return false }
+            try checkKeychain(status)
+            return true
+        }
         if try containsKey(matching: keyQuery(account: account, dataProtection: useDataProtection)) { return true }
         return useDataProtection ? try containsKey(matching: keyQuery(account: account)) : false
     }
@@ -145,6 +154,16 @@ final class AssistantSettingsStore {
             throw KeychainError(status: errSecInteractionNotAllowed)
         }
         defer { pendingReads.remove(account) }
+        if let helper {
+            let (status, data) = try helper.call("read", account: itemAccount(account))
+            if status == errSecItemNotFound { return nil }
+            try checkKeychain(status)
+            guard let data, let key = String(data: data, encoding: .utf8) else {
+                throw KeychainError(status: errSecDecode)
+            }
+            cachedKeys[account] = key
+            return key
+        }
         let key = try readKey(matching: keyQuery(account: account, dataProtection: useDataProtection))
         if let key {
             cachedKeys[account] = key
@@ -194,6 +213,13 @@ final class AssistantSettingsStore {
     }
 
     func setKey(_ key: String?, account: String, label: String) throws {
+        if let helper {
+            let (status, _) = try helper.call(key == nil ? "remove" : "save", account: itemAccount(account),
+                                              value: key.map { Data($0.utf8) }, label: label)
+            if key != nil || status != errSecItemNotFound { try checkKeychain(status) }
+            cachedKeys[account] = key
+            return
+        }
         let legacyQuery = keyQuery(account: account)
         let query = keyQuery(account: account, dataProtection: useDataProtection)
         guard let key else {
@@ -236,11 +262,13 @@ final class AssistantSettingsStore {
         "\(provider.rawValue)\n\(endpoint.baseURL.absoluteString)"
     }
 
+    private func itemAccount(_ account: String) -> String { "\(file.path)\n\(account)" }
+
     private func keyQuery(account: String, dataProtection: Bool = false) -> [String: Any] {
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: "dev.herdy.app.assistant",
-            kSecAttrAccount as String: "\(file.path)\n\(account)"
+            kSecAttrAccount as String: itemAccount(account)
         ]
         if dataProtection { query[kSecUseDataProtectionKeychain as String] = true }
         return query

@@ -344,6 +344,12 @@ final class SourceUpdater: ObservableObject {
         guard (info["CFBundleIdentifier"] as? String) == "dev.herdy.app" else {
             throw ReleaseUpdateError.invalidReleaseData("Staged bundle does not have CFBundleIdentifier dev.herdy.app.")
         }
+        if let helper = CredentialHelper.bundled {
+            guard (info["HerdyHelperSigner"] as? String) == helper.publicKey,
+                  try helper.verify(stagedAppURL).helper == helper.verify(Bundle.main.bundleURL).helper else {
+                throw UpdateInstallError.message("The update changes the trusted Keychain helper. Install the new version manually after verifying its source.")
+            }
+        }
         if Bundle.main.object(forInfoDictionaryKey: "HerdyUsesDataProtectionKeychain") as? Bool == true {
             // Keep access to the same private Keychain group across DMG updates.
             var current: SecStaticCode?

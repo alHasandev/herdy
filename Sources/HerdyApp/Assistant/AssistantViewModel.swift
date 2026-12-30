@@ -237,7 +237,7 @@ final class AssistantViewModel: ObservableObject {
     }
 
     convenience init(paths: HerdyPaths) {
-        self.init(store: AssistantSettingsStore(file: paths.rootDir.appendingPathComponent("assistant.json")))
+        self.init(store: AssistantSettingsStore(file: paths.rootDir.appendingPathComponent("assistant.json"), helper: .bundled))
     }
 
     init(store: AssistantSettingsStore, confirmCredentialSave: @escaping () async throws -> Void = {

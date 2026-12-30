@@ -157,7 +157,18 @@ else
     echo "Code-signing bundle (ad-hoc)..."
 fi
 
-codesign "${SIGN_ARGS[@]}" "$APP_DIR"
+# Ad-hoc releases on an enrolled publisher Mac use an independently signed
+# approval for the exact app/helper pair. Never silently rotate the signing key.
+HELPER_MARKER="$HOME/Library/Application Support/HerdyBuild/helper.json"
+if [[ "$HERDY_SIGN_IDENTITY" == "-" && ( -f "$HELPER_MARKER" || "${HERDY_INIT_CREDENTIAL_HELPER:-0}" == 1 ) ]]; then
+    if [[ -f "$HELPER_MARKER" ]]; then
+        "$ROOT_DIR/scripts/credential-helper.sh" --sign "$APP_DIR"
+    else
+        "$ROOT_DIR/scripts/credential-helper.sh" --init "$APP_DIR"
+    fi
+else
+    codesign "${SIGN_ARGS[@]}" "$APP_DIR"
+fi
 codesign --verify --verbose=2 "$APP_DIR"
 if [[ -n "$HERDY_PROVISIONING_PROFILE" ]]; then
     codesign --verify -R="anchor apple generic and certificate leaf[subject.OU] = \"$PROFILE_TEAM\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$APP_DIR"

@@ -226,7 +226,7 @@ Skrip menghasilkan `dist/Herdy-<version>.dmg`, `dist/Herdy-<version>.dmg.sha256`
   ```bash
   HERDY_SIGN_IDENTITY="Developer ID Application: Nama Anda (TEAMID)" ./scripts/build-dmg.sh
   ```
-- Sertakan `HERDY_PROVISIONING_PROFILE=/path/Herdy.provisionprofile` untuk memakai Data Protection Keychain. Gunakan profil Developer ID untuk App ID `dev.herdy.app` dari tim penandatangan yang sama dan sertakan profil saat membuat build pembaruan. Herdy mengonfirmasi penyimpanan API key dengan Touch ID atau password Mac. Saat pertama kali dipakai, Herdy memindahkan API key lama ke Data Protection Keychain setelah macOS mengizinkan akses. macOS bisa menampilkan beberapa dialog selama migrasi. Setelah itu Herdy membaca kunci dari Data Protection Keychain selama Mac terbuka. Pembaruan DMG dari aplikasi harus mempertahankan identitas penandatanganan dan dukungan Data Protection Keychain. Build ad-hoc memakai login Keychain, yang bisa meminta izin saat Herdy membacanya pertama kali setelah aplikasi dibuka kembali.
+- Sertakan `HERDY_PROVISIONING_PROFILE=/path/Herdy.provisionprofile` untuk memakai Data Protection Keychain. Gunakan profil Developer ID untuk App ID `dev.herdy.app` dari tim penandatangan yang sama dan sertakan profil saat membuat build pembaruan. Herdy mengonfirmasi penyimpanan API key dengan Touch ID atau password Mac. Saat pertama kali dipakai, Herdy memindahkan API key lama ke Data Protection Keychain setelah macOS mengizinkan akses. macOS bisa menampilkan beberapa dialog selama migrasi. Setelah itu Herdy membaca kunci dari Data Protection Keychain selama Mac terbuka. Pembaruan DMG dari aplikasi harus mempertahankan identitas penandatanganan dan dukungan Data Protection Keychain. Build ad-hoc memakai login Keychain. Untuk mempertahankan identitas pengakses kredensial AI, ikuti langkah helper XPC di bawah.
 - **Catatan saat membuka di Mac lain (build ad-hoc tanpa Developer ID)**: klik kanan `Herdy.app` → **Open**, atau jalankan `xattr -dr com.apple.quarantine /Applications/Herdy.app`.
 
 ## CLI Quick Reference
@@ -285,3 +285,14 @@ Open **Sites → Site Actions → Config Site…** to edit or create the project
 Herdy checks site health when it opens, when a site runtime starts, restarts, or stops, and one second after a **Start Services** or **Stop Services** operation finishes. If an automatic check returns **Unhealthy**, Herdy retries up to three times, waiting 3, 6, then 9 seconds after the preceding attempt. **Refresh Health Check** in the site detail runs a single attempt. Each HTTP request has a 5-second timeout. There is no periodic polling.
 
 Changing the health route resets the indicator to pending until the next check. Set **Health Check → Route** in **Config Site…** or `health_route` in `herdy.toml`. By default, Herdy checks `/up` first and checks `/` if `/up` returns HTTP 404 or 410. The indicator is orange while pending, disabled, or when both default routes return HTTP 404 or 410. It is green for HTTP 2xx and red for other errors, including a missing explicitly configured route. Redirects are treated as unhealthy. HTTPS checks use the system certificate trust, so Caddy’s local CA must be trusted.
+
+
+### Helper Keychain untuk build ad-hoc
+
+Di Mac penerbit, jalankan `HERDY_INIT_CREDENTIAL_HELPER=1 ./scripts/bundle-app.sh` sekali. Kunci privat persetujuan build disimpan dalam login Keychain penerbit. Simpan penanda publik di `~/Library/Application Support/HerdyBuild/helper.json`. Build berikutnya di Mac ini otomatis menggunakan kunci yang sama. Saat menerbitkan build, pastikan sumber tepercaya dan pilih **Allow** bila macOS meminta izin membaca **Herdy local build signing key**. Jangan beri izin permanen untuk kunci penerbit.
+
+Herdy memanggil layanan XPC khusus kredensial AI. Setiap sisi memeriksa identitas kode pihak lain. Persetujuan bertanda tangan di `Contents/CodeResources` mengikat kedua hash kode, khusus untuk bundle ad-hoc tanpa notarization. Updater menolak build dengan penerbit atau helper berbeda. Jika toolchain mengubah hash helper, build dihentikan. Jangan menghapus penanda atau kunci untuk melewati pemeriksaan ini.
+
+Untuk kredensial AI lama, macOS dapat meminta izin saat **Herdy Credentials** pertama kali mengakses tiap item. Pilih **Always Allow** hanya untuk item AI yang sesuai. Mengunci Keychain, mengubah izin, atau mengganti helper dapat memunculkan dialog lagi. Aplikasi pengguna tidak memerlukan kunci privat penerbit.
+
+Uji dua build sementara dengan `./scripts/credential-helper.sh --test`. Pengujian membuat lalu menghapus satu kredensial tiruan dan memastikan pemanggil yang diubah ditolak. Kunci uji hanya berada di memori.
