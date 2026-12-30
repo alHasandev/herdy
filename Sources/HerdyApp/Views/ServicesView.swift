@@ -5,6 +5,7 @@ struct ServicesView: View {
     @ObservedObject var viewModel: AppViewModel
     @ObservedObject var dbViewModel: HerdyDBViewModel
     @Environment(\.openWindow) private var openWindow
+    @State private var showDiagnostics = false
     @State private var selectedCategory: ManagedServiceCategory? = nil
     @State private var deleteCandidate: ManagedServiceInstance? = nil
     @State private var editingService: ManagedServiceInstance? = nil
@@ -51,6 +52,16 @@ struct ServicesView: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                Button {
+                    showDiagnostics = true
+                } label: {
+                    let count = viewModel.serviceFindings.filter(\.review).count
+                    Label(count == 0 ? "Diagnostics" : "Diagnostics (\(count))", systemImage: "stethoscope")
+                }
+                .help("Service Diagnostics & Cleanup")
+                .sheet(isPresented: $showDiagnostics) {
+                    ServiceDiagnosticsView(model: viewModel)
+                }
                 Button {
                     viewModel.refreshDetectedLocalDatabases()
                 } label: {

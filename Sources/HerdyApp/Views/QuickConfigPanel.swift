@@ -16,14 +16,20 @@ struct QuickConfigPanel: View {
         let port: String
     }
     private var draft: Draft { Draft(selected: selected, command: command, port: port) }
+    @State private var saveScript = false
+    @State private var scriptName = "dev"
     @State private var command = ""
     @State private var port = ""
     @State private var api = ""
     @State private var selected = ""
     @State private var suggestion: QuickSuggestion?
     @State private var suggestionIssue: String?
-    @State private var request: UUID?
-    @State private var asking = false
+    private enum AIRequest: Equatable {
+        case automatic
+        case manual(UUID)
+    }
+    @State private var request: AIRequest?
+    private var asking: Bool { request != nil }
     @State private var unavailable = false
     @State private var message = ""
     @State private var working = false
@@ -38,7 +44,17 @@ struct QuickConfigPanel: View {
     }
 
     private var paths: HerdyPaths { model.herdyPaths }
+    private var pair: WebAPIScript? {
+        command == WebAPIScript.command ? scan?.webAPI : nil
+    }
+    private var canSaveScript: Bool { !command.hasPrefix("herdy:") && selected != "ai" }
     private var issue: String? {
+        if saveScript && canSaveScript && scriptName.range(of: #"^[A-Za-z0-9_-]{1,48}$"#, options: .regularExpression) == nil {
+            return "Use 1–48 letters, digits, underscores or hyphens for the script name."
+        }
+        if let pair, Int(port) != pair.webPort {
+            return "This launcher requires web port \(pair.webPort)."
+        }
         if command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "Choose or enter a command."
         }
@@ -47,7 +63,7 @@ struct QuickConfigPanel: View {
                 return "Ports must be between 1 and 65535."
             }
         }
-        if let n = Int(api), n == Int(port) { return "Web and API ports must differ." }
+        if pair == nil, let n = Int(api), n == Int(port) { return "Web and API ports must differ." }
         if command == NativeProfile.command, let fixed = scan?.native?.fixedPort,
             Int(port) != fixed, !(site.https && site.env["LOCAL_PILOT_PORT"] == port)
         {
@@ -66,7 +82,8 @@ struct QuickConfigPanel: View {
                 Spacer()
                 if asking { ProgressView().controlSize(.small) }
                 Button {
-                    request = UUID()
+                    guard !asking else { return }
+                    request = .manual(UUID())
                 } label: {
                     Label(unavailable ? "Retry AI" : "Ask AI", systemImage: "sparkles")
                 }.disabled(asking || scan == nil)
@@ -115,12 +132,28 @@ struct QuickConfigPanel: View {
             HStack {
                 Text("Port")
                 TextField("Automatic", text: $port).frame(width: 115)
-                if site.apiPort != nil {
+                if let pair {
+                    Text("API port " + String(pair.apiPort))
+                } else if site.apiPort != nil {
                     Text("API port")
                     TextField("Automatic", text: $api).frame(width: 115)
                 }
                 Spacer()
                 if selected == "ai" { Button("Use manual editor") { selectManual() } }
+            }
+            if canSaveScript {
+                HStack {
+                    Toggle("Save as script in herdy.toml", isOn: $saveScript)
+                    if saveScript {
+                        Text("herdy:run").font(.callout.monospaced())
+                        TextField("Name", text: $scriptName).frame(width: 120)
+                    }
+                    Spacer()
+                }
+            }
+            if pair != nil, scan?.hasWebAPIScript == false {
+                Text("Apply writes the web and API commands, web port and launch command to herdy.toml. Check the project's API proxy and allowed origins.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if let warning = issue ?? validation {
                 Text(warning).foregroundStyle(.orange).textSelection(.enabled)
@@ -148,12 +181,13 @@ struct QuickConfigPanel: View {
             scan = value
             api = site.apiPort.map(String.init) ?? ""
             if site.hasCustomCommand, let existing = site.command, command.isEmpty {
-                choose(value.candidates.first { $0.command == existing }?.id ?? "", existing, site.port)
+                let match = value.candidates.first { $0.command == existing }
+                choose(match?.id ?? "", existing, match?.port ?? site.port)
             } else if let first = value.candidates.first, command.isEmpty {
                 choose(first.id, first.command, first.port)
             }
             refresh()
-            if value.needsAI { request = UUID() }
+            if value.needsAI && !asking { request = .automatic }
         }
         .task(id: draft) {
             let snapshot = draft
@@ -170,19 +204,28 @@ struct QuickConfigPanel: View {
         }
         .task(id: request) {
             guard let request, let scan else { return }
-            asking = true
+            defer {
+                if self.request == request { self.request = nil }
+            }
             do {
                 let path = site.path
                 let latest = await Task.detached { ProjectScanner.scan(path) }.value
+                guard !Task.isCancelled, self.request == request else { return }
                 guard latest == scan else {
-                    asking = false
                     message = "Project files changed. Reopen Quick Config to refresh."
                     return
                 }
-                let response = try await model.assistant.configuredClient().suggestQuickConfig(latest)
+                let client: AssistantClient
+                switch request {
+                case .automatic:
+                    guard let ready = try model.assistant.automaticQuickConfigClient() else { return }
+                    client = ready
+                case .manual:
+                    client = try model.assistant.configuredClient()
+                }
+                let response = try await client.suggestQuickConfig(latest)
                 let refreshed = await Task.detached { ProjectScanner.scan(path) }.value
                 guard refreshed == latest else {
-                    asking = false
                     message = "Project files changed. Reopen Quick Config to refresh."
                     return
                 }
@@ -198,7 +241,6 @@ struct QuickConfigPanel: View {
                 guard !Task.isCancelled else { return }
                 unavailable = true
             }
-            asking = false
         }
         .alert(item: $confirm) { action in
             Alert(
@@ -224,6 +266,7 @@ struct QuickConfigPanel: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(title).fontWeight(.semibold)
                     Text(cmd).font(.callout.monospaced()).lineLimit(3)
+                    if let number { Text("Port \(String(number))").font(.caption.monospacedDigit()) }
                     Text(reason).font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -255,7 +298,24 @@ struct QuickConfigPanel: View {
             currentIssue = error
             return
         }
-        model.saveSiteCommand(site.id, command: command, port: Int(port), apiPort: Int(api))
+        if (pair != nil && scan?.hasWebAPIScript == false) || (saveScript && canSaveScript) {
+            do {
+                let file = try SiteConfigFile(projectPath: site.path)
+                if let pair {
+                    _ = try file.saveWebAPI(pair)
+                } else {
+                    _ = try file.saveScript(name: scriptName, command: command, port: Int(port))
+                }
+                // Let the TOML command and port take effect even if a local override was active.
+                model.saveSiteCommand(site.id, command: nil, port: nil, apiPort: nil)
+                if let error = model.lastError { message = error } else { dismiss() }
+                return
+            } catch {
+                message = error.localizedDescription
+                return
+            }
+        }
+        model.saveSiteCommand(site.id, command: command, port: Int(port), apiPort: pair?.apiPort ?? Int(api))
         if let error = model.lastError { message = error } else { dismiss() }
     }
     private func refresh() {

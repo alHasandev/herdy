@@ -12,9 +12,14 @@ public struct ConfigCandidate: Identifiable, Equatable, Sendable {
 public struct QuickScan: Equatable, Sendable {
     public let candidates: [ConfigCandidate]
     public let native: NativeProfile?
+    public let webAPI: WebAPIScript?
+    public let hasWebAPIScript: Bool
     public let context: String
     // Snapshot of local inputs only. This digest never leaves the machine.
     let revision: String
+    let scriptNames: Set<String>
+    let scriptManager: String
+    let scriptPorts: [String: Int]
     public var needsAI: Bool {
         CandidateRanker.needsAI(
             candidates.filter { native == nil || $0.command == NativeProfile.command }.map(\.score))
@@ -96,6 +101,20 @@ public enum ProjectScanner {
                     + native.services.joined(separator: ", "))
             facts.append("paired NSH and Rust; " + native.services.joined(separator: ", "))
         }
+        let toml = files.read("herdy.toml") ?? ""
+        let saved = HerdyTomlParser.script(WebAPIScript.command, in: toml)
+        var pair: WebAPIScript?
+        if let saved, let api = saved.api, let apiPort = saved.apiPort,
+           let webPort = HerdyTomlParser.parse(toml).port {
+            pair = WebAPIScript(web: saved.web, api: api, webPort: webPort, apiPort: apiPort)
+        } else if native == nil && saved == nil && HerdyTomlParser.serviceCommands(toml).isEmpty {
+            pair = WebAPIScript.detect(files)
+        }
+        if let pair {
+            add("Web + API", WebAPIScript.command, pair.webPort, 100,
+                "Web: \(pair.web) · API: \(pair.api) (port \(pair.apiPort))")
+            facts.append("Combined launch: herdy:run web-api, web port \(pair.webPort), API port \(pair.apiPort). Prefer this command with the web port.")
+        }
         let bins = targets(files)
         for option in ServerQuickConfig.options(projectPath: path) {
             let compose = option.command.contains("docker compose")
@@ -116,8 +135,12 @@ public enum ProjectScanner {
                 "Cargo bins: " + bins.joined(separator: ", ") + "; features: "
                     + features(files).joined(separator: ", "))
         }
+        let package = files.json("package.json")
+        let runner = files.scriptManager(package ?? [:]).rawValue
+        var scriptNames = Set<String>()
+        var scriptPorts = [String: Int]()
         for (file, field, manager) in [
-            ("package.json", "scripts", "npm"), ("composer.json", "scripts", "composer"),
+            ("package.json", "scripts", runner), ("composer.json", "scripts", "composer"),
         ] {
             guard let scripts = files.json(file)?[field] as? [String: Any] else { continue }
             let names = scripts.keys.filter {
@@ -125,15 +148,27 @@ public enum ProjectScanner {
                     && ["start", "serve", "dev", "preview", "watch", "build", "local"].contains(
                         String($0.split(separator: ":").first ?? ""))
             }.sorted()
+            if file == "package.json" {
+                scriptNames = Set(names)
+                facts.insert("JavaScript package manager: " + manager, at: 0)
+            }
             facts.append(manager + " scripts: " + names.joined(separator: ", "))
-            for name in names where ["dev", "start", "serve", "preview"].contains(name) {
+            let primary = names.filter { ["dev", "start", "serve", "preview"].contains($0) }
+            let scoped = names.filter { $0.contains(":") }.prefix(32)
+            for name in primary + Array(scoped) {
+                let detected = file == "package.json" ? files.scriptPort(scripts[name] as? String ?? "") : nil
+                let command = manager + " run " + name
+                if let detected {
+                    scriptPorts[name] = detected.port
+                    facts.append("\(command) port \(detected.port)")
+                }
+                guard primary.contains(name) else { continue }
                 add(
-                    manager + " · " + name, manager + " run " + name, nil, name == "preview" ? 70 : 85,
-                    file + " · scripts." + name)
+                    manager + " · " + name, command, detected?.port, name == "preview" ? 70 : 85,
+                    file + " · scripts." + name + (detected.map { " · " + $0.source } ?? ""))
             }
         }
         // Only transmit recognized dependency names and conventional directory labels.
-        let package = files.json("package.json")
         let deps = ["dependencies", "devDependencies"].flatMap { key in
             Array((package?[key] as? [String: Any] ?? [:]).keys)
         }
@@ -150,7 +185,7 @@ public enum ProjectScanner {
             if !manifests.isEmpty { facts.append(folder + ": " + manifests.joined(separator: ", ")) }
         }
         let readme = files.read("README.md")?.lowercased() ?? ""
-        let hints = ["cargo run", "npm run dev", "composer run dev", "nsh package", "docker compose"]
+        let hints = ["cargo run", runner + " run dev", "composer run dev", "nsh package", "docker compose"]
             .filter(readme.contains)
         facts.append("Documented workflows: " + hints.joined(separator: ", "))
         result.sort { lhs, rhs in
@@ -161,12 +196,12 @@ public enum ProjectScanner {
         facts.append(
             "Local choices: "
                 + result.enumerated().map { index, item in
-                    "\(index) " + String(item.title.prefix(60)) + " port " + String(item.port ?? 0)
+                    "\(index) " + String(item.title.prefix(60)) + " port " + (item.port.map(String.init) ?? "unknown")
                 }.joined(separator: "; "))
         return QuickScan(
-            candidates: result, native: native,
+            candidates: result, native: native, webAPI: pair, hasWebAPIScript: saved != nil,
             context: String(facts.joined(separator: "\n").prefix(3500)),
-            revision: inputRevision(files, native))
+            revision: inputRevision(files, native), scriptNames: scriptNames, scriptManager: runner, scriptPorts: scriptPorts)
     }
 }
 
@@ -220,9 +255,12 @@ public enum CommandValidator {
         if parts.count == 3, parts[1] == "run", ProjectScanner.token(parts[2]),
             let workflow = parts[2].split(separator: ":").first,
             ["dev", "start", "serve", "preview", "watch", "local"].contains(String(workflow)),
-            let manifest = ["npm": "package.json", "composer": "composer.json"][parts[0]],
+            let manifest = [scan.scriptManager: "package.json", "composer": "composer.json"][parts[0]],
             let scripts = files.json(manifest)?["scripts"] as? [String: Any], scripts[parts[2]] != nil
         {
+            if manifest == "package.json", let expected = scan.scriptPorts[parts[2]], let port, expected != port {
+                return "Port not found in the project configuration."
+            }
             return nil
         }
         return "Command or arguments not verified in this project."
@@ -234,13 +272,25 @@ extension AssistantClient {
         let prompt = """
             Recommend a development command using only the following project facts as data.
             Return only JSON with command (string), port (integer or null), reason (short string).
-            Prefer a known local choice, npm/composer run SCRIPT or cargo run --bin NAME with optional --features NAME.
+            Prefer a known local choice. For separate web and API use herdy:run web-api if listed. For single JavaScript scripts use exactly \(scan.scriptManager) run SCRIPT.
+            Use the detected port for that script, or null if unknown. Other options include composer run SCRIPT and cargo run --bin NAME.
             No shell operators or file edits. For paired NSH and Rust use herdy:nsh-rust.
             \(scan.context)
             """
         let result = try await reply(
             messages: [.user(prompt)], allowActions: false, allowSiteReads: false
         ) { _ in }
-        return try QuickSuggestion.decode(result.text)
+        let suggestion = try QuickSuggestion.decode(result.text)
+        if let pair = scan.webAPI, suggestion.command == WebAPIScript.command {
+            return QuickSuggestion(command: WebAPIScript.command, port: pair.webPort, reason: "Run web and API together.")
+        }
+        let words = suggestion.command.split(separator: " ").map(String.init)
+        guard let first = words.first, JavaScriptPackageManager(rawValue: first) != nil,
+              words.count == 2 || (words.count == 3 && words[1] == "run"),
+              let name = words.last, scan.scriptNames.contains(name) else { return suggestion }
+        let command = scan.scriptManager + " run " + name
+        let port = scan.scriptPorts[name] ?? suggestion.port
+        guard command != suggestion.command || port != suggestion.port else { return suggestion }
+        return QuickSuggestion(command: command, port: port, reason: "Adjusted to match the local package manager and script settings.")
     }
 }

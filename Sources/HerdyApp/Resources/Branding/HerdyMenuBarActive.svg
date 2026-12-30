@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 18 18" width="18" height="18">
+  <!-- Left Pillar Modules -->
+  <rect x="2.2" y="2.1" width="3.2" height="6.2" rx="1.6" fill="#000000"/>
+  <rect x="2.2" y="9.7" width="3.2" height="6.2" rx="1.6" fill="#000000"/>
+
+  <!-- Right Pillar Modules -->
+  <rect x="12.6" y="2.1" width="3.2" height="6.2" rx="1.6" fill="#000000"/>
+  <rect x="12.6" y="9.7" width="3.2" height="6.2" rx="1.6" fill="#000000"/>
+
+  <!-- Active Center Connector Capsule -->
+  <rect x="6.3" y="7.4" width="5.4" height="3.2" rx="1.6" fill="#000000"/>
+</svg>

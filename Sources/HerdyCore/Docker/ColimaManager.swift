@@ -350,13 +350,31 @@ public final class ColimaManager: @unchecked Sendable {
         guard let dockerPath = findDockerBinary() else {
             throw DockerError.binaryMissing("docker")
         }
-        let targetContext = contextName(for: profile)
-        let (exitCode, _, errText) = try runCapture(
-            executable: dockerPath,
-            arguments: ["context", "use", targetContext]
-        )
-        guard exitCode == 0 else {
-            throw DockerError.commandFailed(command: "docker context use \(targetContext)", exitCode: exitCode, detail: errText)
+        try activateDockerContext(profile: profile) { arguments in
+            let (code, _, detail) = try runCapture(executable: dockerPath, arguments: arguments)
+            return (code, detail)
+        }
+    }
+
+    func activateDockerContext(profile: String, run: ([String]) throws -> (Int32, String)) throws {
+        guard let name = ColimaConfigParser.validateProfileName(profile) else {
+            throw DockerError.invalidProfileName(profile)
+        }
+        let targetContext = contextName(for: name)
+        let use = ["context", "use", targetContext]
+        var (code, detail) = try run(use)
+        if code != 0 && detail.lowercased().contains("context not found") {
+            // Docker can register the endpoint even while the VM is stopped.
+            let endpoint = "host=unix://\(socketPath(for: name))"
+            let (createCode, createDetail) = try run(["context", "create", targetContext, "--docker", endpoint])
+            guard createCode == 0 else {
+                throw DockerError.commandFailed(command: "docker context create \(targetContext)", exitCode: createCode, detail: createDetail)
+            }
+            emitLog("Created missing Docker CLI context '\(targetContext)'.")
+            (code, detail) = try run(use)
+        }
+        guard code == 0 else {
+            throw DockerError.commandFailed(command: "docker context use \(targetContext)", exitCode: code, detail: detail)
         }
         emitLog("Activated Docker CLI context '\(targetContext)'.")
     }

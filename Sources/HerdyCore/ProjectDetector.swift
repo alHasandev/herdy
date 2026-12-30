@@ -96,8 +96,10 @@ public enum ProjectDetector {
         let fm = FileManager.default
         let tomlPath = (path as NSString).appendingPathComponent("herdy.toml")
         var services: [String] = []
+        var projectToml = ""
         var tomlOverride: SiteOverride? = nil
         if let tomlContent = try? String(contentsOfFile: tomlPath, encoding: .utf8) {
+            projectToml = tomlContent
             services = HerdyTomlParser.serviceCommands(tomlContent)
             tomlOverride = HerdyTomlParser.parse(tomlContent)
         }
@@ -176,7 +178,8 @@ public enum ProjectDetector {
         let api = runtime.usesReverseProxy ? BunWebAPIPort.detect(
             in: URL(fileURLWithPath: path, isDirectory: true), command: command, webPort: effectivePort, environment: env
         ) : nil
-        let apiPort = api.map { mergedOverride.apiPort ?? $0.port }
+        let named = command.flatMap { HerdyTomlParser.script($0, in: projectToml) }
+        let apiPort = named?.apiPort ?? api.map { mergedOverride.apiPort ?? $0.port }
         if let api, let apiPort, apiPort != api.port {
             var url = api.url
             url.port = apiPort

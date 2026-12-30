@@ -121,6 +121,16 @@ final class AssistantViewModel: ObservableObject {
         openCanvasID = nil
     }
 
+    func automaticQuickConfigClient() throws -> AssistantClient? {
+        let endpoint = try AssistantEndpoint(profile.baseURL)
+        let provider = settings.activeProvider
+        let key = store.cachedKey(for: provider, endpoint: endpoint)
+        if key == nil {
+            guard endpoint.isLoopback, try !store.hasKey(for: provider, endpoint: endpoint) else { return nil }
+        }
+        return try AssistantClient(provider: provider, profile: profile, apiKey: key)
+    }
+
     func configuredClient() throws -> AssistantClient {
         try client(for: settings.activeProvider, profile: profile)
     }
@@ -196,7 +206,7 @@ final class AssistantViewModel: ObservableObject {
         case .jev, .clef, .custom:
             let savedKey: String?
             if useSavedKey, key == nil, let account = try decisionCredentialAccount(draft) {
-                savedKey = try store.key(account: account)
+                savedKey = try store.key(account: account, migrationLabel: draft.connection.title)
             } else {
                 savedKey = key
             }
@@ -285,7 +295,7 @@ final class AssistantViewModel: ObservableObject {
         let previous = session
         var updated = settings
         updated[provider] = normalized
-        let oldKey = key.isEmpty ? nil : try store.key(for: provider, endpoint: endpoint)
+        let oldKey = key.isEmpty ? nil : try store.key(for: provider, endpoint: endpoint, migrate: false)
         if !key.isEmpty { try store.setKey(key, for: provider, endpoint: endpoint) }
         do {
             try store.save(updated)

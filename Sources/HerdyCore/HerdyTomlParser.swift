@@ -197,7 +197,7 @@ public enum HerdyTomlParser {
         return matches
     }
 
-    private static func unquote(_ value: String) -> String {
+    static func unquote(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.count >= 2, let quote = trimmed.first, trimmed.last == quote else { return trimmed }
         switch quote {

@@ -18,6 +18,13 @@ final class HerdyAppDelegate: NSObject, NSApplicationDelegate {
         startServices()
     }
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        if Bundle.main.bundleURL.pathExtension != "app",
+           let icon = HerdyBrandAssets.appIconImage {
+            NSApp.applicationIconImage = icon
+        }
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         guard let showDashboard else { return true }
         showDashboard()
@@ -145,7 +152,7 @@ struct HerdyDesktopApp: App {
             Label {
                 Text("Herdy")
             } icon: {
-                Image(systemName: viewModel.caddyRunning ? "server.rack" : "bolt.horizontal.circle")
+                HerdyMenuBarIconView(isActive: viewModel.caddyRunning)
             }
         }
         .menuBarExtraStyle(.window)

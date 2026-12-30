@@ -3,6 +3,42 @@ import XCTest
 @testable import HerdyCore
 
 final class DockerColimaTests: XCTestCase {
+    func testMissingContextIsCreatedAndActivated() throws {
+        let manager = ColimaManager()
+        for (profile, context) in [("default", "colima"), ("dev", "colima-dev")] {
+            var calls = [[String]]()
+            try manager.activateDockerContext(profile: profile) { args in
+                calls.append(args)
+                return calls.count == 1 ? (1, "context not found: open meta.json: no such file or directory") : (0, "")
+            }
+            let use = ["context", "use", context]
+            XCTAssertEqual(calls, [use, ["context", "create", context, "--docker",
+                                         "host=unix://\(manager.socketPath(for: profile))"], use])
+        }
+    }
+
+    func testContextActivationLeavesExistingContextsAlone() throws {
+        let manager = ColimaManager()
+        var calls = [[String]]()
+        try manager.activateDockerContext(profile: "default") { calls.append($0); return (0, "") }
+        XCTAssertThrowsError(try manager.activateDockerContext(profile: "default") {
+            calls.append($0)
+            return (1, "permission denied")
+        })
+        XCTAssertEqual(calls, Array(repeating: ["context", "use", "colima"], count: 2))
+    }
+
+    func testContextRecoveryStopsOnFailure() {
+        for failure in [2, 3] {
+            var count = 0
+            XCTAssertThrowsError(try ColimaManager().activateDockerContext(profile: "default") { _ in
+                count += 1
+                return count == 1 || count == failure ? (1, "context not found") : (0, "")
+            })
+            XCTAssertEqual(count, failure)
+        }
+    }
+
     private var tempRoot: URL!
 
     override func setUpWithError() throws {

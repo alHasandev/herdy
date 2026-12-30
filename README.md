@@ -81,6 +81,16 @@ open dist/Herdy.app
 - **Technology Stack**. Select a site and open **Site Actions → Project Explorer… → Technology Stack**. Under **Info**, inspect detected languages, frameworks, styling/UI, data clients/services, and tooling across the project and its subprojects. Expand a technology to see source files and dependency version declarations. Open **Relations** for a diagram of connections between detected technologies. Use **Rescan** after editing files. The scanner reads project declarations and configuration for common JavaScript/TypeScript, PHP, Python, Rust, Go, Ruby, and Docker Compose stacks. It runs in the background, skips hidden, dependency, and build directories and nested symlinks, and reports partial results when files are unreadable or limits are reached (20,000 entries, eight directory levels, 512 KiB per manifest).
 - **Code Graph**. Open **Site Actions → Project Explorer… → Code Graph** and select **Build Index…** to index the Git worktree locally. Install GitNexus and its required Node.js runtime separately. The index supports symbol search and call graphs, and provides source context for **Feature Graph**.
 
+## Service Diagnostics & Cleanup
+
+Buka **Services → Diagnostics** lalu cari port, PID, proyek, atau direktori. Herdy memindai saat aplikasi dibuka dan saat panel ditampilkan. Gunakan **Refresh** untuk melihat perubahan berikutnya. **Needs review** menandai temuan yang perlu diperiksa, termasuk LaunchAgent lama yang sudah nonaktif. Periksa pemilik proses dan gunakan **Reveal** untuk memastikan lokasi sebelum membersihkan.
+
+- **Stop** meminta layanan berhenti. PostgreSQL sementara menunggu koneksi klien ditutup. Periksa ulang dengan **Refresh**.
+- **Disable Auto-start** mencegah layanan dimulai otomatis. Untuk MinIO lama, nonaktifkan auto-start dan hentikan layanan sebelum memilih **Remove LaunchAgent**.
+- **Delete Data** memindahkan direktori ke Trash setelah konfirmasi. Panel membatasi tindakan ini ke data MinIO lama dan database sementara LMS yang dikenali dan sudah berhenti. Database bersama Herdy dan layanan eksternal seperti Homebrew hanya ditampilkan untuk pemeriksaan.
+
+Herdy menyimpan PID, waktu mulai, ID layanan, ID situs jika tersedia, dan direktori data untuk proses baru dari Managed Services. Setelah aplikasi dibuka kembali, Herdy mencocokkan waktu mulai untuk membedakan proses lama dari proses baru yang menggunakan PID yang sama. Pemindaian tidak menghentikan proses atau menghapus data secara otomatis.
+
 ## AI Assistant (BYOK)
 
 In **Settings → AI Assistant**, save an **OpenAI Compatible** or **Anthropic Compatible** profile with your model ID and API key, then select it as the active profile. Use the default Base URL or point to a compatible gateway. Herdy stores the key in macOS Keychain and sends requests directly to the selected endpoint. HTTP and keyless access are available on loopback endpoints. If your gateway does not support streaming or tool calling, turn off **Stream responses** or **Allow site tools and action proposals** for that profile.
@@ -120,7 +130,21 @@ Setiap perintah berjalan dari root proyek di shell zsh terpisah. Gunakan proses 
 
 ### Quick Config dan profil native NSH + Rust
 
-Pilih **Quick Config…** di detail situs. Pilih kandidat, periksa perintah dan port, lalu pilih **Apply**. Herdy menyimpan pengaturan situs tanpa mengubah berkas proyek atau menjalankan aplikasi. Tekan **Start Server** secara terpisah. Perintah kustom yang sudah tersimpan tetap diprioritaskan.
+Pilih **Quick Config…** di detail situs. Pilih kandidat, periksa perintah dan port, lalu pilih **Apply**. Secara default Herdy menyimpan pengaturan lokal. Pilihan **Web + API** dan **Save as script in herdy.toml** menulis perintah ke berkas proyek saat Anda menekan Apply. Tekan **Start Server** secara terpisah. Perintah kustom yang sudah tersimpan tetap diprioritaskan.
+
+**Web + API** mengenali skrip terpisah seperti `web` dan `dev` atau `dev:web` dan `dev:api`, serta paket di direktori seperti `frontend` dan `backend`. Jika kedua port dapat ditentukan dan berbeda, Herdy menawarkan satu perintah untuk menjalankan keduanya. Contoh hasil Quick Config untuk Vite dan Bun
+
+```toml
+command = "herdy:run web-api"
+port = 5173
+
+[scripts.web-api]
+web = "bun run web"
+api = "bun run dev"
+api_port = 3000
+```
+
+Masukkan `herdy:run web-api` di kolom **Command** untuk memilih skrip ini. Kedua proses dimulai bersama dan menerima `PORT` masing-masing. Herdy mengarahkan domain ke port web. Konfigurasikan proxy API, origin autentikasi, dan database sesuai kebutuhan proyek. Stop menghentikan kedua proses. Untuk skrip tunggal, centang **Save as script in herdy.toml** dan beri nama, misalnya `dev`. Anda juga dapat menulis `dev = "bun run dev"` di bagian `[scripts]` dan memasukkan `herdy:run dev`. Nama yang sudah ada tidak ditimpa. Simpan rahasia di luar perintah karena berkas TOML dapat masuk ke Git.
 
 Herdy menilai kandidat lokal terlebih dahulu. Jika kandidat tidak ada, skor terbaik di bawah 85, atau selisih dua teratas paling banyak 10, Herdy meminta saran ke penyedia AI Assistant yang dikonfigurasi. **Ask AI** tersedia untuk permintaan manual. Penyedia menerima ringkasan terbatas seperti nama target, fitur, skrip, dan port. Berkas mentah dan isi `.env` tidak dikirim. Saran yang belum terverifikasi perlu diperbaiki. Jika penyedia gagal, pilihan lokal dan editor manual tetap tersedia.
 
@@ -202,7 +226,7 @@ Skrip menghasilkan `dist/Herdy-<version>.dmg`, `dist/Herdy-<version>.dmg.sha256`
   ```bash
   HERDY_SIGN_IDENTITY="Developer ID Application: Nama Anda (TEAMID)" ./scripts/build-dmg.sh
   ```
-- Sertakan `HERDY_PROVISIONING_PROFILE=/path/Herdy.provisionprofile` untuk memakai Data Protection Keychain. Gunakan profil Developer ID untuk App ID `dev.herdy.app` dari tim penandatangan yang sama dan sertakan profil saat membuat build pembaruan. Herdy mengonfirmasi penyimpanan API key dengan Touch ID atau password Mac. API key lama pindah ke Data Protection Keychain saat disimpan ulang. Build ad-hoc memakai login Keychain, yang bisa meminta izin saat Herdy membacanya pertama kali setelah aplikasi dibuka kembali.
+- Sertakan `HERDY_PROVISIONING_PROFILE=/path/Herdy.provisionprofile` untuk memakai Data Protection Keychain. Gunakan profil Developer ID untuk App ID `dev.herdy.app` dari tim penandatangan yang sama dan sertakan profil saat membuat build pembaruan. Herdy mengonfirmasi penyimpanan API key dengan Touch ID atau password Mac. Saat pertama kali dipakai, Herdy memindahkan API key lama ke Data Protection Keychain setelah macOS mengizinkan akses. macOS bisa menampilkan beberapa dialog selama migrasi. Setelah itu Herdy membaca kunci dari Data Protection Keychain selama Mac terbuka. Pembaruan DMG dari aplikasi harus mempertahankan identitas penandatanganan dan dukungan Data Protection Keychain. Build ad-hoc memakai login Keychain, yang bisa meminta izin saat Herdy membacanya pertama kali setelah aplikasi dibuka kembali.
 - **Catatan saat membuka di Mac lain (build ad-hoc tanpa Developer ID)**: klik kanan `Herdy.app` → **Open**, atau jalankan `xattr -dr com.apple.quarantine /Applications/Herdy.app`.
 
 ## CLI Quick Reference

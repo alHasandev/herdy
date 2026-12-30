@@ -208,6 +208,17 @@ final class AssistantClientTests: XCTestCase {
             XCTAssertEqual(result.command, "npm run dev:api")
             XCTAssertNil(CommandValidator.issue(command: result.command, port: result.port, path: root.path))
         }
+        try "".write(to: root.appendingPathComponent("bun.lock"), atomically: true, encoding: .utf8)
+        try #"{"scripts":{"dev:api":"bun server.ts"}}"#.write(to: manifest, atomically: true, encoding: .utf8)
+        try "app.listen(3000) // SENTINEL".write(to: root.appendingPathComponent("server.ts"), atomically: true, encoding: .utf8)
+        var bunProfile = AssistantProfile(provider: .openAI)
+        bunProfile.baseURL = server.baseURL + "/quick-config"
+        bunProfile.model = "test"
+        bunProfile.streaming = false
+        let client = try AssistantClient(provider: .openAI, profile: bunProfile, apiKey: nil)
+        let corrected = try await client.suggestQuickConfig(ProjectScanner.scan(root.path))
+        XCTAssertEqual(corrected.command, "bun run dev:api")
+        XCTAssertEqual(corrected.port, 3000)
         try "{}".write(to: manifest, atomically: true, encoding: .utf8)
         XCTAssertNotEqual(ProjectScanner.scan(root.path), scan)
         XCTAssertNotNil(CommandValidator.issue(command: "npm run dev:api", port: 8080, path: root.path))

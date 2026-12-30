@@ -9,9 +9,7 @@ struct OnboardingSheetView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                Image(systemName: "server.rack")
-                    .font(.largeTitle)
-                    .foregroundStyle(Color.accentColor)
+                HerdyAppIconView(size: 48)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Herdy Setup Assistant")
                         .font(.title2.bold())

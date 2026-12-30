@@ -434,6 +434,7 @@ public final class ManagedServiceManager {
             guard let self else { return }
 
             self.lock.lock()
+            try? FileManager.default.removeItem(at: ManagedServiceRecord.url(self.paths, process.processIdentifier))
             if self.running[instance.id]?.process === process {
                 self.running.removeValue(forKey: instance.id)
             }
@@ -457,6 +458,11 @@ public final class ManagedServiceManager {
             throw error
         }
 
+        do {
+            try ManagedServiceRecord.save(paths, pid: proc.processIdentifier, instance: instance, directory: spec.dataDirectory)
+        } catch {
+            onLog?(LogEntry(source: instance.id, stream: .system, message: "Could not save service ownership: \(error.localizedDescription)"))
+        }
         lock.lock()
         running[instance.id] = RunningService(
             type: instance.type,

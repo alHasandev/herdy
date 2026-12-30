@@ -34,14 +34,46 @@ public struct SiteConfigFile {
         )?.url
     }
 
+    public func saveWebAPI(_ pair: WebAPIScript) throws -> SiteConfigFile {
+        try saveScript(name: "web-api", command: pair.web, port: pair.webPort, pair: pair)
+    }
+
+    public func saveScript(name: String, command: String, port: Int?) throws -> SiteConfigFile {
+        try saveScript(name: name, command: command, port: port, pair: nil)
+    }
+
+    private func saveScript(name: String, command: String, port: Int?, pair: WebAPIScript?) throws -> SiteConfigFile {
+        let lines = HerdyTomlParser.lines(in: source)
+        let section = "scripts." + name
+        guard name.range(of: #"^[A-Za-z0-9_-]{1,48}$"#, options: .regularExpression) != nil,
+              !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !command.contains("\0"), !command.hasPrefix("herdy:"),
+              !lines.contains(where: { $0.header == section || ($0.section == "scripts" && $0.key == name) }),
+              (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) != true else {
+            throw ConfigError.scriptConflict
+        }
+        var updated = settings
+        updated.command = "herdy:run " + name
+        updated.port = port
+        var table = "[\(section)]\nweb = \(quote(command))"
+        if let pair {
+            table += "\napi = \(quote(pair.api))\napi_port = \(pair.apiPort)"
+        }
+        return try save(updated, appending: table)
+    }
+
     public func save(_ updated: SiteOverride) throws -> SiteConfigFile {
+        try save(updated, appending: nil)
+    }
+
+    private func save(_ updated: SiteOverride, appending table: String?) throws -> SiteConfigFile {
         let originalValues = encodedSettings(settings)
         let updatedValues = encodedSettings(updated)
         let fields = HerdyTomlParser.Key.allCases.filter { originalValues[$0] != updatedValues[$0] }
         let oldEnv = settings.env ?? [:]
         let newEnv = updated.env ?? [:]
         let envKeys = Set(oldEnv.keys).union(newEnv.keys).filter { oldEnv[$0] != newEnv[$0] }.sorted()
-        guard !fields.isEmpty || !envKeys.isEmpty else { return self }
+        guard table != nil || !fields.isEmpty || !envKeys.isEmpty else { return self }
 
         if fields.contains(.port), let port = updated.port, !(1...65535).contains(port) {
             throw ConfigError.invalidPort
@@ -53,7 +85,16 @@ public struct SiteConfigFile {
             guard !name.isEmpty, !name.contains("="), !name.contains("\0"), !name.contains(where: \.isNewline),
                   newEnv[name]?.contains("\0") != true else { throw ConfigError.invalidVariable }
         }
-        let content = try render(fields: fields, values: updatedValues, envKeys: envKeys, environment: newEnv)
+        var content = try render(fields: fields, values: updatedValues, envKeys: envKeys, environment: newEnv)
+        if let table {
+            let newline = source.contains("\r\n") ? "\r\n" : "\n"
+            content += newline + table.replacingOccurrences(of: "\n", with: newline) + newline
+            guard let command = updated.command,
+                  HerdyTomlParser.script(command, in: content) != nil,
+                  content.utf8.count <= 524288 else {
+                throw ConfigError.scriptConflict
+            }
+        }
         Self.writeLock.lock()
         defer { Self.writeLock.unlock() }
         guard try Self(url: url).original == original else { throw ConfigError.fileChanged }
@@ -170,11 +211,12 @@ public struct SiteConfigFile {
     }
 
     private enum ConfigError: LocalizedError {
-        case invalidEncoding, invalidPort, invalidVariable, fileChanged, invalidHealthRoute
+        case scriptConflict, invalidEncoding, invalidPort, invalidVariable, fileChanged, invalidHealthRoute
         case multilineValue(String)
 
         var errorDescription: String? {
             switch self {
+            case .scriptConflict: return "Cannot save this script. Check the name, existing scripts and links in herdy.toml."
             case .invalidHealthRoute: return "Enter a health route starting with /, or leave it empty to disable checks."
             case .invalidEncoding: return "herdy.toml must use UTF-8 encoding."
             case .invalidPort: return "Enter a web port between 1 and 65535."

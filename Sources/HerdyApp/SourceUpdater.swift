@@ -3,6 +3,7 @@ import Combine
 import Darwin
 import Foundation
 import HerdyCore
+import Security
 
 @MainActor
 final class SourceUpdater: ObservableObject {
@@ -342,6 +343,23 @@ final class SourceUpdater: ObservableObject {
 
         guard (info["CFBundleIdentifier"] as? String) == "dev.herdy.app" else {
             throw ReleaseUpdateError.invalidReleaseData("Staged bundle does not have CFBundleIdentifier dev.herdy.app.")
+        }
+        if Bundle.main.object(forInfoDictionaryKey: "HerdyUsesDataProtectionKeychain") as? Bool == true {
+            // Keep access to the same private Keychain group across DMG updates.
+            var current: SecStaticCode?
+            var staged: SecStaticCode?
+            var requirement: SecRequirement?
+            let flags = SecCSFlags(rawValue: 0)
+            guard info["HerdyUsesDataProtectionKeychain"] as? Bool == true,
+                  SecStaticCodeCreateWithPath(Bundle.main.bundleURL as CFURL, flags, &current) == errSecSuccess,
+                  let current,
+                  SecCodeCopyDesignatedRequirement(current, flags, &requirement) == errSecSuccess,
+                  let requirement,
+                  SecStaticCodeCreateWithPath(stagedAppURL as CFURL, flags, &staged) == errSecSuccess,
+                  let staged,
+                  SecStaticCodeCheckValidity(staged, flags, requirement) == errSecSuccess else {
+                throw UpdateInstallError.message("This update cannot preserve Herdy's Keychain access. Install a signed build from the same team with Data Protection Keychain enabled.")
+            }
         }
         guard (info["CFBundleShortVersionString"] as? String) == release.version else {
             throw ReleaseUpdateError.invalidReleaseData("Staged bundle version does not match \(release.version).")

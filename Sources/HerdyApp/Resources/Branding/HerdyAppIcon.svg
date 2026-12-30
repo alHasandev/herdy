@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <filter id="macos-shadow" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000000" flood-opacity="0.28"/>
+    </filter>
+    <linearGradient id="bg-graphite" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#323238"/>
+      <stop offset="100%" stop-color="#18181B"/>
+    </linearGradient>
+    <linearGradient id="rim-graphite" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.24"/>
+      <stop offset="45%" stop-color="#FFFFFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0.09"/>
+    </linearGradient>
+    <linearGradient id="bar-white" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="100%" stop-color="#E4E4E7"/>
+    </linearGradient>
+    <linearGradient id="bar-cyan" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="100%" stop-color="#0284C7"/>
+    </linearGradient>
+    <radialGradient id="cyan-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.42"/>
+      <stop offset="65%" stop-color="#0EA5E9" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0EA5E9" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Apple HIG macOS Squircle Base -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg-graphite)" filter="url(#macos-shadow)"/>
+  <rect x="102.5" y="102.5" width="819" height="819" rx="182.5" fill="none" stroke="url(#rim-graphite)" stroke-width="5"/>
+
+  <!-- Subtle Glow Behind Accent Bridge -->
+  <ellipse cx="512" cy="512" rx="186" ry="94" fill="url(#cyan-glow)"/>
+
+  <!-- Polyglot Modular Stack Bars forming H -->
+  <!-- Left Pillar Modules -->
+  <rect x="310" y="302" width="85" height="188" rx="42.5" fill="url(#bar-white)"/>
+  <rect x="310" y="534" width="85" height="188" rx="42.5" fill="url(#bar-white)"/>
+
+  <!-- Right Pillar Modules -->
+  <rect x="629" y="302" width="85" height="188" rx="42.5" fill="url(#bar-white)"/>
+  <rect x="629" y="534" width="85" height="188" rx="42.5" fill="url(#bar-white)"/>
+
+  <!-- Luminous Sky-Cyan Unifying Connector Bar -->
+  <rect x="423" y="469.5" width="178" height="85" rx="42.5" fill="url(#bar-cyan)"/>
+</svg>

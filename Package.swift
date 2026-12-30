@@ -44,7 +44,10 @@ let package = Package(
                 .product(name: "BasicCatalogSwiftUI", package: "a2ui"),
                 .product(name: "SwiftTerm", package: "SwiftTerm")
             ],
-            resources: [.copy("Resources/TechnologyLogos")],
+            resources: [
+                .copy("Resources/TechnologyLogos"),
+                .copy("Resources/Branding")
+            ],
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]

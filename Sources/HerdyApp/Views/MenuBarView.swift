@@ -8,7 +8,8 @@ struct MenuBarView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(spacing: 10) {
+                HerdyAppIconView(size: 28)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Herdy")
                         .font(.headline)

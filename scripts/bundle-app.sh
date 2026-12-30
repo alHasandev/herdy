@@ -20,6 +20,11 @@ if [[ -n "$HERDY_PROVISIONING_PROFILE" ]]; then
         echo "Use a provisioning profile for the explicit app identifier dev.herdy.app." >&2
         exit 1
     fi
+    PROFILE_TEAM="$(/usr/libexec/PlistBuddy -c 'Print :TeamIdentifier:0' "$PROFILE_WORK_DIR/profile.plist")"
+    if [[ ! "$PROFILE_TEAM" =~ ^[A-Z0-9]{10}$ ]]; then
+        echo "Invalid provisioning profile team." >&2
+        exit 1
+    fi
     cp "$ENTITLEMENTS" "$PROFILE_WORK_DIR/HerdyApp.entitlements"
     ENTITLEMENTS="$PROFILE_WORK_DIR/HerdyApp.entitlements"
     /usr/libexec/PlistBuddy -c "Add :com.apple.application-identifier string $APP_ID" "$ENTITLEMENTS"
@@ -81,6 +86,7 @@ cp -R "$BIN_DIR/Herdy_HerdyApp.bundle" "$APP_DIR/Contents/Resources/"
 cp -R "$BIN_DIR/A2UISwiftCore_BasicCatalog.bundle" "$APP_DIR/Contents/Resources/"
 cp -R "$BIN_DIR/swift-json-schema_JSONSchema.bundle" "$APP_DIR/Contents/Resources/"
 cp "$BIN_DIR/herdy" "$APP_DIR/Contents/Resources/herdy"
+cp "$ROOT_DIR/Sources/HerdyApp/Resources/Branding/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 cp "$ROOT_DIR/.build/checkouts/libwebp-Xcode/libwebp/COPYING" "$APP_DIR/Contents/Resources/libwebp-LICENSE.txt"
 cp "$ROOT_DIR/.build/checkouts/libwebp-Xcode/libwebp/PATENTS" "$APP_DIR/Contents/Resources/libwebp-PATENTS.txt"
 cp "$ROOT_DIR/.build/checkouts/a2ui/LICENSE" "$APP_DIR/Contents/Resources/a2ui-LICENSE.txt"
@@ -106,6 +112,8 @@ cat > "$APP_DIR/Contents/Info.plist" << EOF
     <string>Herdy</string>
     <key>CFBundleExecutable</key>
     <string>HerdyApp</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>dev.herdy.app</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -151,5 +159,8 @@ fi
 
 codesign "${SIGN_ARGS[@]}" "$APP_DIR"
 codesign --verify --verbose=2 "$APP_DIR"
+if [[ -n "$HERDY_PROVISIONING_PROFILE" ]]; then
+    codesign --verify -R="anchor apple generic and certificate leaf[subject.OU] = \"$PROFILE_TEAM\" and certificate leaf[field.1.2.840.113635.100.6.1.13] exists" "$APP_DIR"
+fi
 
 echo "Bundled successfully at: $APP_DIR"

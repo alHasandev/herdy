@@ -287,3 +287,131 @@ final class NativeQuickConfigTests: XCTestCase {
         XCTAssertTrue(ready(18871, "/"))
     }
 }
+
+extension NativeQuickConfigTests {
+    func testQuickConfigManagersAndScriptPorts() throws {
+        try write("package.json", #"{"scripts":{"dev":"vite --port=4321","start":"PORT=3277 node server.js"}}"#)
+        for (marker, runner) in [("package-lock.json","npm"), ("yarn.lock","yarn"), ("pnpm-lock.yaml","pnpm"), ("bun.lockb","bun"), ("bun.lock","bun")] {
+            try write(marker, "")
+            let scan = ProjectScanner.scan(root.path)
+            XCTAssertEqual(scan.candidates.first?.command, runner + " run dev")
+            XCTAssertEqual(scan.candidates.first?.port, 4321)
+            XCTAssertEqual(scan.candidates.last?.port, 3277)
+            XCTAssertNil(CommandValidator.issue(command: runner + " run dev", port: 4321, path: root.path))
+            try FileManager.default.removeItem(at: root.appendingPathComponent(marker))
+        }
+        try write("bun.lock", "")
+        try write("package.json", #"{"packageManager":"yarn@4.0","scripts":{"dev":"vite","preview":"vite preview"}}"#)
+        try write("vite.config.ts", "export default { server: { port: 5234 }, preview: { port: 4277 } }")
+        let scan = ProjectScanner.scan(root.path)
+        XCTAssertEqual(scan.candidates.first?.command, "yarn run dev")
+        XCTAssertEqual(scan.candidates.first?.port, 5234)
+        XCTAssertEqual(scan.candidates.last?.port, 4277)
+    }
+
+    func testBunEntryPortAndSummary() throws {
+        try write("bun.lock", "")
+        try write("package.json", #"{"scripts":{"dev":"NODE_ENV=development bun apps/api/src/index.ts"}}"#)
+        try write("apps/api/src/index.ts", "// app.listen(1234)\napp.listen({ hostname: '127.0.0.1', port: 3000 }); // SENTINEL")
+        let scan = ProjectScanner.scan(root.path)
+        XCTAssertEqual(scan.candidates.first?.command, "bun run dev")
+        XCTAssertEqual(scan.candidates.first?.port, 3000)
+        XCTAssertTrue(scan.context.contains("bun run dev port 3000"))
+        XCTAssertFalse(scan.context.contains("SENTINEL"))
+        XCTAssertFalse(scan.context.contains("apps/api/src/index.ts"))
+        XCTAssertNotNil(CommandValidator.issue(command: "npm run dev", port: 3000, path: root.path))
+        XCTAssertNotNil(CommandValidator.issue(command: "bun run dev", port: 4237, path: root.path))
+        try write("apps/api/src/index.ts", "Bun.serve({ port: 4567, fetch })")
+        XCTAssertEqual(ProjectScanner.scan(root.path).candidates.first?.port, 4567)
+    }
+
+    func testNodePortFallbackAndUnknownPort() throws {
+        try write("package.json", #"{"scripts":{"dev":"node server.js"}}"#)
+        for (source, port) in [("app.listen(4000)", 4000), ("const PORT = 4040; app.listen(PORT)", 4040),
+                               ("app.listen(process.env.PORT || 4041)", 4041), ("app.listen(90000)", nil),
+                               ("app.listen(resolvePort())", nil)] {
+            try write("server.js", source)
+            XCTAssertEqual(ProjectScanner.scan(root.path).candidates.first?.port, port, source)
+        }
+    }
+}
+
+extension NativeQuickConfigTests {
+    func testWebAPIScriptRoundTrip() throws {
+        try write("package.json", #"{"scripts":{"dev":"NODE_ENV=development bun apps/api/src/index.ts","web":"cd apps/web && bun run vite"}}"#)
+        try write("bun.lock", "")
+        try write("apps/api/src/index.ts", "app.listen({hostname:'127.0.0.1', port:3000})")
+        try write("apps/web/package.json", "{}")
+        try write("apps/web/vite.config.ts", "export default {server:{port:5173,strictPort:true}}")
+        try write("herdy.toml", "# preserve\n[env]\nLANG = 'en'\n[scripts]\nlint = 'bun run lint'\n")
+        let scan = ProjectScanner.scan(root.path)
+        let pair = try XCTUnwrap(scan.webAPI)
+        XCTAssertEqual(pair.web, "bun run web")
+        XCTAssertEqual(pair.api, "bun run dev")
+        XCTAssertEqual(scan.candidates.first?.command, "herdy:run web-api")
+        XCTAssertEqual(scan.candidates.first?.port, 5173)
+        XCTAssertFalse(scan.hasWebAPIScript)
+        let file = try SiteConfigFile(projectPath: root.path).saveWebAPI(pair)
+        let text = try String(contentsOf: file.url, encoding: .utf8)
+        XCTAssertTrue(text.contains("# preserve"))
+        XCTAssertEqual(HerdyTomlParser.script("herdy:run lint", in: text)?.web, "bun run lint")
+        XCTAssertNil(HerdyTomlParser.script("herdy:run lint; echo oops", in: text))
+        XCTAssertThrowsError(try file.saveWebAPI(pair))
+        let saved = ProjectScanner.scan(root.path)
+        XCTAssertTrue(saved.hasWebAPIScript)
+        XCTAssertEqual(saved.webAPI, pair)
+        let site = ProjectDetector.detectProject(name: "demo", path: root.path, config: HerdyConfig(), installedPHPs: [], assignedPort: 4141)
+        XCTAssertEqual(site.command, WebAPIScript.command)
+        XCTAssertEqual(site.port, 5173)
+        XCTAssertEqual(site.apiPort, 3000)
+    }
+
+    func testIndependentPackageFoldersAndPortConflicts() throws {
+        try write("frontend/package.json", #"{"packageManager":"yarn@4","scripts":{"dev":"vite --port 4321"}}"#)
+        try write("backend/package.json", #"{"scripts":{"start":"node server.js"}}"#)
+        try write("backend/pnpm-lock.yaml", "")
+        try write("backend/server.js", "app.listen(4567)")
+        let pair = try XCTUnwrap(ProjectScanner.scan(root.path).webAPI)
+        XCTAssertEqual(pair.web, "cd frontend && yarn run dev")
+        XCTAssertEqual(pair.api, "cd backend && pnpm run start")
+        XCTAssertEqual(pair.webPort, 4321)
+        XCTAssertEqual(pair.apiPort, 4567)
+        try write("backend/server.js", "app.listen(4321)")
+        XCTAssertNil(ProjectScanner.scan(root.path).webAPI)
+        try write("backend/server.js", "app.listen(dynamicPort)")
+        XCTAssertNil(ProjectScanner.scan(root.path).webAPI)
+    }
+}
+
+extension NativeQuickConfigTests {
+    func testSavedCustomScriptAndSupervisorLaunch() throws {
+        try write("herdy.toml", "# existing\n[env]\nMODE = 'test'\n")
+        let file = try SiteConfigFile(projectPath: root.path)
+        XCTAssertThrowsError(try file.saveScript(name: "a] #", command: "true", port: 49180))
+        let custom = try file.saveScript(name: "local", command: #"echo "$MODE # ok" > result"#, port: 49180)
+        let text = try String(contentsOf: custom.url, encoding: .utf8)
+        XCTAssertEqual(custom.settings.command, "herdy:run local")
+        XCTAssertEqual(HerdyTomlParser.script("herdy:run local", in: text)?.web, #"echo "$MODE # ok" > result"#)
+        XCTAssertThrowsError(try custom.saveScript(name: "local", command: "false", port: 49180))
+        XCTAssertThrowsError(try file.saveScript(name: "other", command: "true", port: 49180))
+    }
+
+    func testNamedWebAPIStartsBothProcessesWithSeparatePorts() throws {
+        try write("package.json", "{}")
+        let pair = WebAPIScript(web: #"echo "$PORT $__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS" > web-port; sleep 10"#,
+                               api: #"echo "$PORT" > api-port; sleep 10"#, webPort: 49181, apiPort: 49182)
+        _ = try SiteConfigFile(projectPath: root.path).saveWebAPI(pair)
+        let site = ProjectDetector.detectProject(name: "example", path: root.path, config: HerdyConfig(), installedPHPs: [], assignedPort: 4123)
+        let supervisor = ProcessSupervisor(paths: HerdyPaths(rootDir: root.appendingPathComponent("herdy")))
+        defer { supervisor.stopAll() }
+        XCTAssertTrue(try supervisor.start(site: site))
+        let files = ProjectFiles(root.path)
+        for _ in 0..<100 {
+            if files.read("api-port") != nil && files.read("web-port") != nil { break }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        XCTAssertEqual(files.read("api-port"), "49182\n")
+        XCTAssertEqual(files.read("web-port"), "49181 example.test\n")
+        try supervisor.stop(siteId: site.id)
+    }
+}

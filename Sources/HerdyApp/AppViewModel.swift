@@ -43,6 +43,13 @@ public struct ToastNotification: Equatable, Identifiable {
 
 @MainActor
 public final class AppViewModel: ObservableObject {
+    @Published var serviceFindings: [ServiceFinding] = []
+    @Published var scanningServices = false
+    @Published var scanError: String?
+    @Published var scanDate: Date?
+    var serviceScanner: ServiceDiagnostics {
+        ServiceDiagnostics(paths: engine.paths, services: managedServices, states: serviceStates)
+    }
     @Published public var selectedTab: SidebarTab = .sites
     @Published public var sites: [DetectedSite] = []
     @Published public var phpInstallations: [PHPInstallation] = []
@@ -151,6 +158,7 @@ public final class AppViewModel: ObservableObject {
         }
 
         syncFromEngine()
+        scanServices()
 
         engine.onSitesChanged = { [weak self] _ in
             Task { @MainActor in

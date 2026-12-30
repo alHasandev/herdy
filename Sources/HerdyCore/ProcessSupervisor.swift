@@ -140,6 +140,18 @@ public final class ProcessSupervisor {
                 try finish(record, lease: lease, state: .failed(error.localizedDescription))
                 throw error
             }
+        } else if command.hasPrefix("herdy:run ") {
+            guard let toml = ProjectFiles(site.path).read("herdy.toml"),
+                  let named = HerdyTomlParser.script(command, in: toml), named.apiPort == site.apiPort else {
+                let message = "Missing or invalid script in herdy.toml. Refresh the site and check " + command
+                try finish(record, lease: lease, state: .failed(message))
+                throw NSError(domain: "HerdySupervisor", code: 4, userInfo: [NSLocalizedDescriptionKey: message])
+            }
+            var services = site.serviceCommands
+            if let api = named.api, let port = named.apiPort {
+                services.append("export PORT=\(port)\n" + api)
+            }
+            proc.arguments = ["-lc", ProjectServices.launch(command: named.web, services: services)]
         } else {
             proc.arguments = ["-lc", ProjectServices.launch(command: command, services: site.serviceCommands)]
         }
@@ -189,7 +201,7 @@ public final class ProcessSupervisor {
             env["HERDY_UPSTREAM_PORT"] = String(port)
         }
         env["HERDY_SITE_DOMAIN"] = site.domain
-        if site.runtime == .vite,
+        if site.runtime == .vite || command.hasPrefix("herdy:run "),
            env["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] == nil,
            site.domain.range(of: #"^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$"#, options: .regularExpression) != nil {
             env["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] = site.domain

@@ -1,3 +1,4 @@
+import LocalAuthentication
 import Security
 import XCTest
 import HerdyCore
@@ -73,6 +74,45 @@ final class AssistantWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testFirstUseMigratesLegacyKeyAcrossRelaunches() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        var protected: Data?
+        var legacyReads = 0
+        var deletions = 0
+        func launch() -> AssistantSettingsStore {
+            AssistantSettingsStore(file: file, useDataProtection: true,
+                addKeychain: { query, _ in
+                    let item = query as NSDictionary
+                    XCTAssertEqual(item[kSecUseDataProtectionKeychain] as? Bool, true)
+                    protected = item[kSecValueData] as? Data
+                    return errSecSuccess
+                },
+                deleteKeychain: { query in
+                    XCTAssertNil((query as NSDictionary)[kSecUseDataProtectionKeychain])
+                    XCTAssertEqual(protected, Data("fixture".utf8))
+                    deletions += 1
+                    return errSecSuccess
+                },
+                readKeychain: { query, item in
+                    if (query as NSDictionary)[kSecUseDataProtectionKeychain] as? Bool == true {
+                        guard let protected else { return errSecItemNotFound }
+                        item?.pointee = protected as CFData
+                    } else {
+                        legacyReads += 1
+                        item?.pointee = Data("fixture".utf8) as CFData
+                    }
+                    return errSecSuccess
+                })
+        }
+        let endpoint = try AssistantEndpoint("https://example.com/v1")
+        for _ in 0..<3 {
+            XCTAssertEqual(try launch().key(for: .openAI, endpoint: endpoint), "fixture")
+        }
+        XCTAssertEqual(legacyReads, 1)
+        XCTAssertEqual(deletions, 1)
+    }
+
+    @MainActor
     func testFlowchartRoutesRendersAndRevisesTheOpenVersion() async throws {
         let server = try AssistantMockServer()
         defer { server.stop() }
@@ -134,6 +174,78 @@ final class AssistantWorkflowTests: XCTestCase {
 
         assistant.newChat()
         XCTAssertNil(assistant.openCanvasID)
+    }
+
+    @MainActor
+    func testLoginKeychainOnlyPromptsOnManualRequestAndReusesApprovalAfterRestart() async throws {
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var silentReads = 0
+        var interactiveReads = 0
+        func launch() -> AssistantViewModel {
+            let store = AssistantSettingsStore(
+                file: root.appendingPathComponent("assistant.json"), useDataProtection: false,
+                readKeychain: { query, item in
+                    if let context = (query as NSDictionary)[kSecUseAuthenticationContext] as? LAContext {
+                        XCTAssertTrue(context.interactionNotAllowed)
+                        silentReads += 1
+                        if interactiveReads == 0 { return errSecInteractionNotAllowed }
+                    } else {
+                        interactiveReads += 1
+                    }
+                    item?.pointee = Data("fixture".utf8) as CFData
+                    return errSecSuccess
+                })
+            return AssistantViewModel(store: store)
+        }
+        let assistant = launch()
+        try await configure(assistant, baseURL: "https://example.com/v1")
+        XCTAssertNil(try assistant.automaticQuickConfigClient())
+        XCTAssertEqual(silentReads, 0)
+        XCTAssertEqual(interactiveReads, 0)
+        _ = try assistant.configuredClient()
+        XCTAssertNotNil(try assistant.automaticQuickConfigClient())
+        _ = try assistant.configuredClient()
+        XCTAssertEqual(silentReads, 1)
+        _ = try launch().configuredClient()
+        XCTAssertEqual(silentReads, 2)
+        XCTAssertEqual(interactiveReads, 1)
+    }
+
+    @MainActor
+    func testDeniedLoginKeychainRequestIsNotRetried() throws {
+        var reads = 0
+        let store = AssistantSettingsStore(file: URL(fileURLWithPath: "/tmp/fixture.json"),
+            useDataProtection: false, readKeychain: { _, _ in
+                reads += 1
+                return reads == 1 ? errSecInteractionNotAllowed : errSecUserCanceled
+            })
+        XCTAssertThrowsError(try store.key(account: "fixture"))
+        XCTAssertEqual(reads, 2)
+    }
+
+    @MainActor
+    func testQuickConfigClientDoesNotReopenPendingKeychainPrompt() async throws {
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        var reads = 0
+        weak var pendingAssistant: AssistantViewModel?
+        let store = AssistantSettingsStore(
+            file: root.appendingPathComponent("assistant.json"), useDataProtection: false,
+            readKeychain: { _, item in
+                reads += 1
+                if reads == 1 {
+                    XCTAssertNil(try? pendingAssistant?.configuredClient())
+                }
+                item?.pointee = Data("fixture-key".utf8) as CFData
+                return errSecSuccess
+            })
+        let assistant = AssistantViewModel(store: store)
+        pendingAssistant = assistant
+        try await configure(assistant, baseURL: "https://example.com/v1")
+        _ = try assistant.configuredClient()
+        _ = try assistant.configuredClient()
+        XCTAssertEqual(reads, 1)
     }
 
     @MainActor
