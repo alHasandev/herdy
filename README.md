@@ -263,6 +263,18 @@ The app continues to recognize these CLI sessions after an update. If a session 
 before shared process status was introduced still holds the site's port, stop it with
 Ctrl+C in its original terminal, then start the site from either interface.
 
+## Varlock (opsional per situs)
+
+Di **Sites → pilih situs → Environment**, Herdy mencari `.env.schema` di root proyek dan CLI `varlock` di `node_modules/.bin` lalu PATH server. Gunakan proyek tepercaya karena CLI dan resolver dapat menjalankan kode. Versi yang diuji adalah Varlock 1.26.0.
+
+1. Pasang [Varlock](https://varlock.dev/) bila diperlukan, misalnya `npm install -D varlock` pada proyek npm. Siapkan `.env.schema`, lalu pilih **Refresh**.
+2. Klik **Validate** untuk memeriksa konfigurasi sekali. Tab hanya menampilkan nama variabel dan status hasil pemeriksaan terakhir. Jalankan lagi setelah mengubah berkas.
+3. Aktifkan **Use Varlock on server start** lalu start atau restart server. Pilihan disimpan di Mac ini untuk situs tersebut dan secara default nonaktif. Gunakan perintah server biasa tanpa awalan `varlock run`.
+
+Saat aktif, Herdy menjalankan `varlock run --inject vars --redact-stdout` dari root proyek sebelum shell server dan layanan pendamping. Jika validasi gagal, Varlock tidak menjalankan perintah proyek. Periksa log proses dan klik **Validate** untuk melihat variabel bermasalah. Redaksi output tidak mencakup berkas log aplikasi. Jangan menaruh rahasia di perintah server.
+
+Fitur ini mendukung server pengembangan reverse proxy standar. PHP-FPM, situs statis, profil Native/Local Pilot, Docker Compose dan skrip terpisah di Terminal tidak dibungkus Varlock.
+
 ## `herdy.toml` Example
 
 Place an optional `herdy.toml` in any project root to customize domain, command, port, log files, or environment variables:

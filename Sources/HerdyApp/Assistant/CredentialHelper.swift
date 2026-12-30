@@ -42,3 +42,54 @@ struct CredentialHelper {
         return result
     }
 }
+
+/// Keep the signed XPC executable stable. Only the account namespace changes.
+/// The helper creates the replacement item with its own default Keychain ACL.
+struct HelperCredentials {
+    typealias Result = (OSStatus, Data?)
+    let invoke: (String, String, Data?, String?) throws -> Result
+
+    func call(_ operation: String, account: String, value: Data? = nil, label: String? = nil) throws -> Result {
+        let current = "herdy-xpc-v1:" + account
+        guard current.utf8.count <= 16384 else { return (errSecParam, nil) }
+
+        if operation == "remove" {
+            // A failed removal must not make an obsolete credential visible again.
+            let legacy = try invoke("remove", account, nil, nil).0
+            guard legacy == errSecSuccess || legacy == errSecItemNotFound else { return (legacy, nil) }
+            return try invoke("remove", current, nil, nil)
+        }
+        if operation == "save" {
+            guard let value else { return (errSecParam, nil) }
+            let saved = try invoke("save", current, value, label)
+            guard saved.0 == errSecSuccess else { return saved }
+            return try verify(current, expected: value)
+        }
+        guard operation == "read" || operation == "exists" else { return (errSecParam, nil) }
+        let result = try invoke(operation, current, nil, nil)
+        guard result.0 == errSecItemNotFound else { return result }
+        let legacy = try invoke(operation, account, nil, nil)
+        guard operation == "read", legacy.0 == errSecSuccess else { return legacy }
+        guard let data = legacy.1, !data.isEmpty, String(data: data, encoding: .utf8) != nil else {
+            return (errSecDecode, nil)
+        }
+        // Another instance may have saved a newer key while the OS dialog was open.
+        let latest = try invoke("read", current, nil, nil)
+        guard latest.0 == errSecItemNotFound else { return latest }
+        let saved = try invoke("save", current, data, label ?? "AI")
+        guard saved.0 == errSecSuccess else { return saved }
+        let verified = try verify(current, expected: data)
+        guard verified.0 == errSecSuccess else { return verified }
+        // A cleanup error must not cause a second interactive read of the old item.
+        // Explicit removal also clears any surviving legacy entry.
+        _ = try? invoke("remove", account, nil, nil)
+        return verified
+    }
+
+    private func verify(_ account: String, expected: Data) throws -> Result {
+        let check = try invoke("read", account, nil, nil)
+        guard check.0 == errSecSuccess else { return (check.0 == errSecItemNotFound ? errSecDecode : check.0, nil) }
+        guard check.1 == expected else { return (errSecDecode, nil) }
+        return check
+    }
+}

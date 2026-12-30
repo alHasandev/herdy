@@ -227,6 +227,7 @@ private struct SiteDetailView: View {
     let site: DetectedSite
     let showConfigSheet: () -> Void
 
+    @State private var showEnvironment = false
     @State private var editedCommand: String = ""
     @State private var editedPort: String = ""
     @State private var editedAPIPort: String = ""
@@ -283,63 +284,19 @@ private struct SiteDetailView: View {
 
                 Divider()
 
-                HStack {
-                    Text((viewModel.siteHealth[site.id] ?? .pending).label)
-                    Spacer()
-                    Text(site.healthRoute ?? "/up → /").font(.caption.monospaced())
-                    Button {
-                        viewModel.refreshSiteHealth(site.id, retryOnFailure: false)
-                    } label: {
-                        Label("Health Check", systemImage: "arrow.clockwise")
-                    }
-                    .disabled(site.healthRoute == "")
+                Picker("Site details", selection: $showEnvironment) {
+                    Text("Overview").tag(false)
+                    Text("Environment").tag(true)
                 }
-                .foregroundStyle(.secondary)
+                .pickerStyle(.segmented)
+                .labelsHidden()
 
-                // Routing & HTTPS Settings
-                GroupBox("Routing & Security") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        InfoRow(label: "Project Path", value: site.path)
-                        InfoRow(label: "Document Root", value: site.resolvedDocumentRootPath)
-                        Toggle(
-                            "Enable HTTPS (`tls internal`)",
-                            isOn: Binding(
-                                get: { site.https },
-                                set: { viewModel.setSiteHTTPS(site.id, enabled: $0) }
-                            )
-                        )
-
-                        if site.runtime.usesPHPFPM {
-                            HStack {
-                                Text("PHP Version")
-                                Spacer()
-                                Picker(
-                                    "",
-                                    selection: Binding(
-                                        get: { site.phpVersion ?? viewModel.phpInstallations.first?.version ?? "" },
-                                        set: { newVal in
-                                            viewModel.setSitePHPVersion(site.id, version: newVal.isEmpty ? nil : newVal)
-                                        }
-                                    )
-                                ) {
-                                    ForEach(viewModel.phpInstallations) { php in
-                                        Text("PHP \(php.version) (\(php.fullVersion))").tag(php.version)
-                                    }
-                                }
-                                .labelsHidden()
-                                .frame(width: 240)
-                            }
-                        }
-                    }
-                    .padding(6)
+                if showEnvironment {
+                    SiteEnvironmentView(viewModel: viewModel, site: site)
+                        .id(site.id)
+                } else {
+                    overview
                 }
-
-                if site.runtime.usesReverseProxy {
-                    devServerControls
-                    siteOutputLogs
-                }
-
-                SiteComposeQuickCard(viewModel: viewModel, docker: viewModel.docker, site: site)
             }
             .padding(20)
         }
@@ -532,6 +489,67 @@ private struct SiteDetailView: View {
         }
     }
 
+    @ViewBuilder
+    private var overview: some View {
+        HStack {
+            Text((viewModel.siteHealth[site.id] ?? .pending).label)
+            Spacer()
+            Text(site.healthRoute ?? "/up → /").font(.caption.monospaced())
+            Button {
+                viewModel.refreshSiteHealth(site.id, retryOnFailure: false)
+            } label: {
+                Label("Health Check", systemImage: "arrow.clockwise")
+            }
+            .disabled(site.healthRoute == "")
+        }
+        .foregroundStyle(.secondary)
+
+        // Routing & HTTPS Settings
+        GroupBox("Routing & Security") {
+            VStack(alignment: .leading, spacing: 10) {
+                InfoRow(label: "Project Path", value: site.path)
+                InfoRow(label: "Document Root", value: site.resolvedDocumentRootPath)
+                Toggle(
+                    "Enable HTTPS (`tls internal`)",
+                    isOn: Binding(
+                        get: { site.https },
+                        set: { viewModel.setSiteHTTPS(site.id, enabled: $0) }
+                    )
+                )
+
+                if site.runtime.usesPHPFPM {
+                    HStack {
+                        Text("PHP Version")
+                        Spacer()
+                        Picker(
+                            "",
+                            selection: Binding(
+                                get: { site.phpVersion ?? viewModel.phpInstallations.first?.version ?? "" },
+                                set: { newVal in
+                                    viewModel.setSitePHPVersion(site.id, version: newVal.isEmpty ? nil : newVal)
+                                }
+                            )
+                        ) {
+                            ForEach(viewModel.phpInstallations) { php in
+                                Text("PHP \(php.version) (\(php.fullVersion))").tag(php.version)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 240)
+                    }
+                }
+            }
+            .padding(6)
+        }
+
+        if site.runtime.usesReverseProxy {
+            devServerControls
+            siteOutputLogs
+        }
+
+        SiteComposeQuickCard(viewModel: viewModel, docker: viewModel.docker, site: site)
+    }
+
     private var autoStartToggle: some View {
         Toggle(
             "Auto-start with Herdy",
@@ -684,7 +702,7 @@ private struct SiteDetailView: View {
     }
 }
 
-private struct InfoRow: View {
+struct InfoRow: View {
     let label: String
     let value: String
 

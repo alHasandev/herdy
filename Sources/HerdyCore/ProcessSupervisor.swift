@@ -2,6 +2,59 @@ import Foundation
 import Darwin
 
 public final class ProcessSupervisor {
+    static func launchEnvironment(site: DetectedSite, extraPathDirs: [String]) -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        let home = NSHomeDirectory()
+        var orderedDirs: [String] = []
+        var seenDirs = Set<String>()
+        for dir in extraPathDirs where !dir.isEmpty {
+            if seenDirs.insert(dir).inserted {
+                orderedDirs.append(dir)
+            }
+        }
+        let defaultDirs = [
+            "/opt/homebrew/bin",
+            "/opt/homebrew/sbin",
+            "\(home)/.bun/bin",
+            "\(home)/.cargo/bin",
+            "\(home)/.local/bin",
+            "/usr/local/bin"
+        ]
+        for dir in defaultDirs where seenDirs.insert(dir).inserted {
+            orderedDirs.append(dir)
+        }
+        let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = (orderedDirs + [basePath]).joined(separator: ":")
+        if site.nativeProfile != nil {
+            env.removeValue(forKey: "DATABASE_URL")
+        } else if site.isLocalPilot { env.removeValue(forKey: "DATABASE_URL") }
+        env["HOST"] = "127.0.0.1"
+        if let port = site.port {
+            env["PORT"] = String(port)
+        }
+        for (k, v) in site.env {
+            env[k] = v
+        }
+        if site.nativeProfile != nil {
+            // User-supplied site variables must not redirect database administration.
+            env["PATH"] = (NativeStack.pgDirs + orderedDirs + [basePath]).joined(separator: ":")
+            env["PORT"] = site.port.map(String.init)
+            for key in ["ZDOTDIR", "PGDATA", "PGSERVICE", "PGSERVICEFILE", "PGHOSTADDR", "PGOPTIONS"] {
+                env.removeValue(forKey: key)
+            }
+        }
+        if let port = site.port {
+            env["HERDY_UPSTREAM_PORT"] = String(port)
+        }
+        env["HERDY_SITE_DOMAIN"] = site.domain
+        if site.runtime == .vite || site.command?.hasPrefix("herdy:run ") == true,
+           env["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] == nil,
+           site.domain.range(of: #"^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$"#, options: .regularExpression) != nil {
+            env["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] = site.domain
+        }
+        return env
+    }
+
     private struct ManagedProcess {
         let process: Process
         let outPipe: Pipe
@@ -157,54 +210,17 @@ public final class ProcessSupervisor {
         }
         proc.currentDirectoryURL = URL(fileURLWithPath: site.path, isDirectory: true)
 
-        var env = ProcessInfo.processInfo.environment
-        let home = NSHomeDirectory()
-        var orderedDirs: [String] = []
-        var seenDirs = Set<String>()
-        for dir in extraPathDirs where !dir.isEmpty {
-            if seenDirs.insert(dir).inserted {
-                orderedDirs.append(dir)
+        let env = Self.launchEnvironment(site: site, extraPathDirs: extraPathDirs)
+        if site.varlockEnabled {
+            let integration = Varlock(site: site, environment: env)
+            if let issue = integration.issue {
+                try finish(record, lease: lease, state: .failed(issue))
+                throw NSError(domain: "HerdySupervisor", code: 5, userInfo: [NSLocalizedDescriptionKey: issue])
             }
-        }
-        let defaultDirs = [
-            "/opt/homebrew/bin",
-            "/opt/homebrew/sbin",
-            "\(home)/.bun/bin",
-            "\(home)/.cargo/bin",
-            "\(home)/.local/bin",
-            "/usr/local/bin"
-        ]
-        for dir in defaultDirs where seenDirs.insert(dir).inserted {
-            orderedDirs.append(dir)
-        }
-        let basePath = env["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
-        env["PATH"] = (orderedDirs + [basePath]).joined(separator: ":")
-        if site.nativeProfile != nil {
-            env.removeValue(forKey: "DATABASE_URL")
-        } else if site.isLocalPilot { env.removeValue(forKey: "DATABASE_URL") }
-        env["HOST"] = "127.0.0.1"
-        if let port = site.port {
-            env["PORT"] = String(port)
-        }
-        for (k, v) in site.env {
-            env[k] = v
-        }
-        if site.nativeProfile != nil {
-            // User-supplied site variables must not redirect database administration.
-            env["PATH"] = (NativeStack.pgDirs + orderedDirs + [basePath]).joined(separator: ":")
-            env["PORT"] = site.port.map(String.init)
-            for key in ["ZDOTDIR", "PGDATA", "PGSERVICE", "PGSERVICEFILE", "PGHOSTADDR", "PGOPTIONS"] {
-                env.removeValue(forKey: key)
-            }
-        }
-        if let port = site.port {
-            env["HERDY_UPSTREAM_PORT"] = String(port)
-        }
-        env["HERDY_SITE_DOMAIN"] = site.domain
-        if site.runtime == .vite || command.hasPrefix("herdy:run "),
-           env["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] == nil,
-           site.domain.range(of: #"^[a-zA-Z0-9](?:[a-zA-Z0-9.-]*[a-zA-Z0-9])?$"#, options: .regularExpression) != nil {
-            env["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] = site.domain
+            // run validates before spawning zsh, including all companion services.
+            proc.executableURL = integration.executable
+            proc.arguments = ["run", "--inject", "vars", "--redact-stdout", "--", "/bin/zsh"] + (proc.arguments ?? [])
+            proc.standardInput = FileHandle.nullDevice
         }
         proc.environment = env
 

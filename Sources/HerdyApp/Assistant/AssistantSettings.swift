@@ -70,7 +70,7 @@ final class AssistantSettingsStore {
 
     let file: URL
     private let useDataProtection: Bool
-    private let helper: CredentialHelper?
+    private let helper: HelperCredentials?
     private let readKeychain: KeychainRead
     private let updateKeychain: (CFDictionary, CFDictionary) -> OSStatus
     private let addKeychain: KeychainRead
@@ -89,7 +89,7 @@ final class AssistantSettingsStore {
         readKeychain: @escaping KeychainRead = SecItemCopyMatching
     ) {
         self.file = file
-        self.helper = useDataProtection ? nil : helper
+        self.helper = useDataProtection ? nil : helper.map { HelperCredentials(invoke: $0.call) }
         self.useDataProtection = useDataProtection
         self.updateKeychain = updateKeychain
         self.addKeychain = addKeychain
@@ -155,7 +155,7 @@ final class AssistantSettingsStore {
         }
         defer { pendingReads.remove(account) }
         if let helper {
-            let (status, data) = try helper.call("read", account: itemAccount(account))
+            let (status, data) = try helper.call("read", account: itemAccount(account), label: migrationLabel)
             if status == errSecItemNotFound { return nil }
             try checkKeychain(status)
             guard let data, let key = String(data: data, encoding: .utf8) else {

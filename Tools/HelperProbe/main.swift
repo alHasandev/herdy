@@ -22,10 +22,14 @@ do {
         guard try helper.call("exists", account: account).0 == errSecItemNotFound else { exit(4) }
         let status = try helper.call("save", account: account, value: fixture, label: "Disposable integration test").0; guard status == errSecSuccess else { print("Save failed",status); exit(5) }
     }
-    let result = try helper.call("read", account: account)
+    let credentials = HelperCredentials(invoke: helper.call)
+    let result = try credentials.call("read", account: account)
+    guard try helper.call("exists", account: account).0 == errSecItemNotFound else { exit(9) }
+    guard try credentials.call("exists", account: account).0 == errSecSuccess else { exit(10) }
     guard result.0 == errSecSuccess, result.1 == fixture else { exit(6) }
     if args[1] == "remove" {
-        guard try helper.call("remove", account: account).0 == errSecSuccess else { exit(7) }
+        guard try credentials.call("remove", account: account).0 == errSecSuccess else { exit(7) }
+        guard try credentials.call("exists", account: account).0 == errSecItemNotFound else { exit(11) }
     }
     print("XPC \(args[1]) passed")
 } catch { print(error); exit(8) }

@@ -129,6 +129,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
     public var port: Int?
     public var apiPort: Int?
     public var documentRoot: String?
+    public var varlockEnabled: Bool?
     public var autoStart: Bool?
     public var env: [String: String]?
     public var logFiles: [String]?
@@ -172,6 +173,7 @@ public struct SiteOverride: Codable, Equatable, Sendable {
             port == nil &&
             apiPort == nil &&
             documentRoot == nil &&
+            varlockEnabled == nil &&
             autoStart == nil &&
             (env == nil || env?.isEmpty == true) &&
             (logFiles == nil || logFiles?.isEmpty == true)
@@ -459,6 +461,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
     public let https: Bool
     public let isLinked: Bool
     public let hasHerdyToml: Bool
+    public let varlockEnabled: Bool
     public let autoStart: Bool
     public let env: [String: String]
     public let logFiles: [String]
@@ -488,6 +491,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
         https: Bool = true,
         isLinked: Bool = false,
         hasHerdyToml: Bool = false,
+        varlockEnabled: Bool = false,
         autoStart: Bool = false,
         env: [String: String] = [:],
         logFiles: [String] = [],
@@ -514,6 +518,7 @@ public struct DetectedSite: Identifiable, Equatable, Sendable {
         self.https = https
         self.isLinked = isLinked
         self.hasHerdyToml = hasHerdyToml
+        self.varlockEnabled = varlockEnabled
         self.autoStart = autoStart
         self.env = env
         self.logFiles = logFiles

@@ -924,6 +924,20 @@ public final class AppViewModel: ObservableObject {
         }
     }
 
+    func varlock(for site: DetectedSite) -> Varlock {
+        Varlock(site: site, extraPathDirs: engine.preferredRuntimeBinDirs(for: site))
+    }
+
+    func setVarlock(_ siteID: String, enabled: Bool) {
+        lastError = nil
+        do {
+            try engine.updateSiteOverride(siteName: siteID) { $0.varlockEnabled = enabled ? true : nil }
+            syncFromEngine()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
     public func setSiteAutoStart(_ siteId: String, enabled: Bool) {
         lastError = nil
         do {
