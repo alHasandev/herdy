@@ -182,7 +182,10 @@ public struct AssistantClient {
         Propose site actions only for the selected site when appropriate. Herdy asks for confirmation.
         """
         let readInstruction = """
-        Use diagnose_site when the user needs current health or process information. Use the selected site ID when appropriate.
+        Use diagnose_site for health, process, environment or Varlock problems. Use the selected site ID when appropriate.
+        Optional varlock data describes the selected site's last startup or local validation, not a live check.
+        Explain reported variable names and reasons. For unchecked, absent or stale results suggest enabling Varlock
+        under Sites > Environment and clicking Diagnose locally. Never request .env contents, secret values or raw logs.
         Use list_sites to find available sites and their IDs.
         """
         let instruction = structuredInstruction ?? (allowSiteReads ? "\(baseInstruction)\n\(readInstruction)" : baseInstruction)

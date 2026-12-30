@@ -273,6 +273,47 @@ final class AssistantWorkflowTests: XCTestCase {
     }
 
     @MainActor
+    func testVarlockToolSharesOnlyIssueCodesAndNeverRerunsProjectCLI() async throws {
+        let server = try AssistantMockServer()
+        defer { server.stop() }
+        let root = try testDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = HerdyPaths(rootDir: root.appendingPathComponent("herdy"))
+        let project = root.appendingPathComponent("project")
+        let cli = project.appendingPathComponent("node_modules/.bin/varlock")
+        try FileManager.default.createDirectory(at: cli.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let script = """
+        #!/bin/sh
+        echo ran >> invocations
+        echo '{"config":{"DEMO_PORT":{"value":"SENTINEL"},"SENTINEL_KEY":{}},"errors":{"configItems":{"DEMO_PORT":"SENTINEL Unable to coerce string to number","SENTINEL=secret":"raw"}}}'
+        exit 1
+        """
+        try Data(script.utf8).write(to: cli)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: cli.path)
+        try Data("DEMO_PORT=SENTINEL".utf8).write(to: project.appendingPathComponent(".env.schema"))
+        try Data(#"{"scripts":{"dev":"node server.js"}}"#.utf8).write(to: project.appendingPathComponent("package.json"))
+        try Data("health_route = \"\"\n".utf8).write(to: project.appendingPathComponent("herdy.toml"))
+        let store = ConfigStore(paths: paths)
+        _ = try store.link(name: "demo", path: project.path)
+        _ = try store.setSiteOverride(siteName: "demo") { $0.varlockEnabled = true }
+        let app = AppViewModel(engine: try HerdyEngine(paths: paths))
+        defer { app.shutdown() }
+        let site = try XCTUnwrap(app.sites.first)
+        let assistant = app.assistant
+        try await configure(assistant, baseURL: server.baseURL + "/varlock")
+        app.openAssistant(for: site)
+        assistant.diagnoseSelectedSite(using: app.diagnoseAssistantSite)
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertEqual(assistant.turns.last?.diagnosis?.result.varlock?.issues.first?.reason, .number)
+        XCTAssertTrue(assistant.send("Check environment", context: app.assistantContext(for: site),
+                                     siteName: site.name, logs: nil, readSite: app.readAssistantSite))
+        try await waitUntil { !assistant.isWorking }
+        XCTAssertNil(assistant.turns.last?.error)
+        XCTAssertEqual(assistant.turns.last?.summary, "Health checks disabled")
+        XCTAssertEqual(try String(contentsOf: project.appendingPathComponent("invocations"), encoding: .utf8), "ran\n")
+    }
+
+    @MainActor
     func testDiagnosisUsesCompactContextAndRoutesA2UIButtonToSiteDetails() async throws {
         let server = try AssistantMockServer()
         defer { server.stop() }

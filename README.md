@@ -263,6 +263,12 @@ The app continues to recognize these CLI sessions after an update. If a session 
 before shared process status was introduced still holds the site's port, stop it with
 Ctrl+C in its original terminal, then start the site from either interface.
 
+## Varlock dan Herdy Assistant
+
+Pada situs yang mengaktifkan Varlock, **Assistant → Diagnose** menjalankan validasi lokal tanpa memerlukan model atau API key. Setelah mengubah konfigurasi, klik **Diagnose** lagi. Gunakan hanya pada proyek tepercaya karena validasi dapat menjalankan resolver proyek.
+
+Jika fitur site tools aktif, pertanyaan tentang environment dapat memanggil `diagnose_site`. Untuk situs terpilih, model menerima status dan sumber pemeriksaan, maksimal 32 nama variabel bermasalah yang berformat identifier standar, dan kategori masalah. Model tidak menjalankan Varlock melalui alat ini. Hasil berasal dari pemeriksaan lokal terakhir dalam percakapan atau kegagalan startup yang tersimpan. Nilai variabel, isi berkas, pesan mentah resolver dan log tidak disertakan dalam diagnosis Varlock. Tinjau sendiri log yang dilampirkan secara manual.
+
 ## Varlock (opsional per situs)
 
 Di **Sites → pilih situs → Environment**, Herdy mencari `.env.schema` di root proyek dan CLI `varlock` di `node_modules/.bin` lalu PATH server. Gunakan proyek tepercaya karena CLI dan resolver dapat menjalankan kode. Versi yang diuji adalah Varlock 1.26.0.
@@ -274,6 +280,17 @@ Di **Sites → pilih situs → Environment**, Herdy mencari `.env.schema` di roo
 Saat aktif, Herdy menjalankan `varlock run --inject vars --redact-stdout` dari root proyek sebelum shell server dan layanan pendamping. Jika validasi gagal, Varlock tidak menjalankan perintah proyek. Periksa log proses dan klik **Validate** untuk melihat variabel bermasalah. Redaksi output tidak mencakup berkas log aplikasi. Jangan menaruh rahasia di perintah server.
 
 Fitur ini mendukung server pengembangan reverse proxy standar. PHP-FPM, situs statis, profil Native/Local Pilot, Docker Compose dan skrip terpisah di Terminal tidak dibungkus Varlock.
+
+### Penyimpanan secret per proyek
+
+Di **Sites → Environment**, aktifkan **Use Varlock on server start** dan **Manage secrets for this project**. Keduanya nonaktif secara default. Klik **Validate**, pilih nama yang ditandai sensitif oleh Varlock (misalnya deklarasi `# @sensitive @required` di atas `API_KEY=` di `.env.schema`), lalu pilih penyimpanan.
+
+- **macOS Keychain** memakai `varlock keychain set` dengan akun unik di layanan `varlock`. Herdy menambahkan referensi `keychain(...)` ke `.env.local`.
+- **Local encryption** memakai `varlock encrypt` dan menambahkan `varlock("local:...")` ke `.env.local`. Backend dipilih Varlock sesuai kemampuan perangkat. Simpan salinan pemulihan di tempat terpisah. Lihat [dokumentasi enkripsi lokal](https://varlock.dev/guides/local-encryption/).
+
+Masukkan nilai satu baris (maksimal 4096 byte), klik **Add Secret…**, dan periksa lokasi CLI sebelum **Save**. Gunakan hanya CLI dan proyek tepercaya. Program tersebut menerima nilai melalui stdin. Aplikasi proyek dan proses pendamping menerima hasil resolusi saat dijalankan. Jangan commit `.env.local`. Klik **Validate** lagi dan restart server.
+
+Editor hanya menambah entri baru. Tidak ada migrasi atau penghapusan otomatis untuk nilai lama di `.env`, `.env.local`, atau sumber lain. Periksa apakah sumber lain menimpa variabel yang sama. Menonaktifkan editor mempertahankan referensi dan item Keychain. Selama Varlock masih aktif, referensi tetap dapat diresolusi. Menonaktifkan Varlock juga mematikan editor.
 
 ## `herdy.toml` Example
 

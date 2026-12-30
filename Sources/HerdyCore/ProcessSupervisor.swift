@@ -230,10 +230,12 @@ public final class ProcessSupervisor {
         proc.standardError = errPipe
 
         attachPipe(outPipe, siteId: site.id, stream: .stdout)
-        attachPipe(errPipe, siteId: site.id, stream: .stderr)
+        let diagnostics = site.varlockEnabled ? VarlockStartupDiagnostics() : nil
+        attachPipe(errPipe, siteId: site.id, stream: .stderr, diagnostics: diagnostics)
 
         proc.terminationHandler = { [weak self] process in
-            self?.processExited(process, siteID: site.id)
+            let failure = process.terminationStatus == 0 ? nil : diagnostics?.failure()
+            self?.processExited(process, siteID: site.id, failure: failure)
         }
 
         do {
@@ -541,7 +543,7 @@ public final class ProcessSupervisor {
         onLog?(LogEntry(source: siteID, stream: .system, message: "Stopped process"))
     }
 
-    private func processExited(_ process: Process, siteID: String) {
+    private func processExited(_ process: Process, siteID: String, failure: String?) {
         lock.lock()
         defer { lock.unlock() }
         guard let entry = managed[siteID], entry.process === process else { return }
@@ -551,7 +553,7 @@ public final class ProcessSupervisor {
         let code = process.terminationStatus
         let state: ProcessState = code == 0 || process.terminationReason == .uncaughtSignal
             ? .stopped
-            : .failed("Exited with status \(code)")
+            : .failed(failure ?? "Exited with status \(code)")
         do {
             try finish(entry.record, lease: entry.lease, state: state)
         } catch {
@@ -630,13 +632,15 @@ public final class ProcessSupervisor {
         }
     }
 
-    private func attachPipe(_ pipe: Pipe, siteId: String, stream: LogStream) {
+    private func attachPipe(_ pipe: Pipe, siteId: String, stream: LogStream, diagnostics: VarlockStartupDiagnostics? = nil) {
         pipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
-            guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else {
+            diagnostics?.receive(data)
+            guard !data.isEmpty else {
                 handle.readabilityHandler = nil
                 return
             }
+            let text = String(decoding: data, as: UTF8.self)
             for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
                 self?.onLog?(LogEntry(source: siteId, stream: stream, message: String(line)))
             }

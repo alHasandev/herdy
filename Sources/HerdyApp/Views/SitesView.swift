@@ -326,6 +326,13 @@ private struct SiteDetailView: View {
     private var devServerControls: some View {
         let procState = viewModel.siteStates[site.id] ?? .stopped
 
+        let validation: [String]
+        if case .failed(let message) = procState, message.hasPrefix("Varlock validation failed\n") {
+            validation = message.components(separatedBy: "\n")
+        } else {
+            validation = []
+        }
+
         return GroupBox("Dev Server Process (Reverse Proxy)") {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 8) {
@@ -338,8 +345,11 @@ private struct SiteDetailView: View {
                        event.message.contains("[Degraded]") {
                         Text("Degraded").foregroundStyle(.orange).help(event.message)
                     }
-                    Text(procState.label)
-                        .font(.callout.weight(.medium))
+                    if let title = validation.first {
+                        Text(title).font(.callout.bold()).foregroundStyle(.red)
+                    } else {
+                        Text(procState.label).font(.callout.weight(.medium))
+                    }
 
                     Spacer(minLength: 8)
 
@@ -379,6 +389,16 @@ private struct SiteDetailView: View {
                     }
                     .buttonStyle(.bordered)
                     .fixedSize(horizontal: true, vertical: false)
+                }
+
+                if !validation.isEmpty {
+                    Text(validation.dropFirst().joined(separator: "\n"))
+                        .font(.callout.monospaced())
+                        .lineSpacing(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .textSelection(.enabled)
+                    Button("Check Environment") { showEnvironment = true }
+                        .buttonStyle(.link)
                 }
 
                 Divider()

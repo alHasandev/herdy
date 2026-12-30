@@ -375,12 +375,17 @@ final class AssistantMockServer {
                 status = 400
               end
             end
-            if route == 'diagnosis' && openai
+            if ['diagnosis', 'varlock'].include?(route) && openai
               last = request.fetch('messages').last
               if last['role'] == 'tool'
                 result = JSON.parse(last['content'])
-                status = 400 unless last['tool_call_id'] == 'diagnosis-call' && request['tool_choice'] == 'none' &&
+                if route == 'varlock'
+                  expected = {'source'=>'validation','status'=>'invalid','issues'=>[{'name'=>'DEMO_PORT','reason'=>'number'}]}
+                  status = 400 unless result['varlock'] == expected && !JSON.generate(request).include?('SENTINEL')
+                else
+                  status = 400 unless last['tool_call_id'] == 'diagnosis-call' && request['tool_choice'] == 'none' &&
                                     result['process'] == 'unmanaged' && result['health'] == 'unavailable'
+                end
                 object[:choices][0][:message][:content] = result['health_detail']
               else
                 context = JSON.parse(last['content'])['site_context']

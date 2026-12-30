@@ -11,7 +11,7 @@ struct AssistantDiagnosisView: View {
     @State private var processor: MessageProcessor?
 
     var body: some View {
-        Group {
+        VStack(alignment: .leading, spacing: 8) {
             if let surface = processor?.surfaceGroupModel[Self.surfaceID], surface.rootNode != nil {
                 Surface(viewModel: surface, catalog: Self.catalog)
             } else {
@@ -20,6 +20,27 @@ struct AssistantDiagnosisView: View {
                     Text(verbatim: diagnosis.process.label)
                     Text(verbatim: diagnosis.healthDetail)
                     Button("Open Site Details", action: openDetails)
+                }
+            }
+            if let check = diagnosis.varlock {
+                GroupBox("Varlock · " + (check.source == .startup ? "Last startup" : check.source == .validation ? "Last local validation" : "Environment")) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        switch check.status {
+                        case .passed: Label("Validation passed", systemImage: "checkmark.circle").foregroundStyle(.green)
+                        case .missingSchema: Text("Add .env.schema at the project root.")
+                        case .missingCLI: Text("Install Varlock for this project.")
+                        case .unchecked: Text("Click Diagnose to validate the environment locally.")
+                        case .unavailable: Text("Validation unavailable. Check Sites → Environment.")
+                        case .invalid:
+                            Label("Validation failed", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                            ForEach(check.issues, id: \.name) { issue in
+                                Text(verbatim: issue.name + " — " + issue.reason.label).font(.callout.monospaced())
+                            }
+                            Text("Update the project environment locally, then click Diagnose again.")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .textSelection(.enabled)
                 }
             }
         }

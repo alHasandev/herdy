@@ -98,8 +98,10 @@ public struct SiteDiagnosis: Codable, Equatable, Sendable {
     public let health: Health
     public let healthDetail: String
 
+    public var varlock: VarlockDiagnosis? = nil
+
     enum CodingKeys: String, CodingKey {
-        case site, process, health
+        case site, process, health, varlock
         case healthDetail = "health_detail"
     }
 }

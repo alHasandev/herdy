@@ -214,6 +214,7 @@ struct AssistantView: View {
             ]
         }
         return [
+            ("Environment", "checklist", "Use diagnose_site to explain the last Varlock check and how to fix any environment issues without showing values."),
             ("Runtime status", "cpu", "What does this site's runtime and process status tell me?"),
             ("Site health", "heart.text.square", "What does the current site health indicate, and what should I check next?"),
             ("Diagnose logs", "doc.text.magnifyingglass", "Help me diagnose this site from the process logs I review and attach.")
@@ -339,6 +340,7 @@ struct AssistantView: View {
                         Label("Diagnose", systemImage: "stethoscope")
                     }
                     .disabled(assistant.isWorking || assistant.confirmation != nil)
+                    .help("Check site health and run local validation if Varlock is enabled. Site tools may share failing variable names and issue types with the provider.")
                     Button {
                         showContext.toggle()
                     } label: {

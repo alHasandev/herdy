@@ -28,6 +28,7 @@ struct AssistantActionResult {
 struct AssistantDiagnosis {
     let target: AssistantSite
     let result: SiteDiagnosis
+    var snapshotAtValidation: VarlockDiagnosis? = nil
 }
 
 struct AssistantSiteReadResult {

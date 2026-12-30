@@ -353,12 +353,33 @@ public final class AppViewModel: ObservableObject {
     }
 
     func diagnoseAssistantSite(_ target: AssistantSite) async -> AssistantDiagnosis? {
+        await assistantDiagnosis(target, validateEnvironment: true)
+    }
+
+    private func assistantDiagnosis(_ target: AssistantSite, validateEnvironment: Bool) async -> AssistantDiagnosis? {
         guard let site = engine.sites.first(where: { AssistantSite($0) == target }) else { return nil }
-        let result = await SiteDiagnosisService(paths: engine.paths).diagnose(
+        var result = await SiteDiagnosisService(paths: engine.paths).diagnose(
             site, httpPort: config.httpPort, httpsPort: config.httpsPort
         )
-        guard !Task.isCancelled, engine.sites.contains(where: { AssistantSite($0) == target }) else { return nil }
-        return AssistantDiagnosis(target: target, result: result)
+        guard !Task.isCancelled, engine.sites.contains(site) else { return nil }
+        var snapshotAtValidation: VarlockDiagnosis?
+        if site.varlockEnabled, assistant.site == target {
+            let integration = varlock(for: site)
+            let snapshot = VarlockDiagnosis.snapshot(integration, state: engine.supervisor.state(for: site.id))
+            if validateEnvironment && integration.issue == nil {
+                // Only an explicit local Diagnose click may run project executables.
+                snapshotAtValidation = snapshot
+                result.varlock = await Task.detached { VarlockDiagnosis.validation(integration.validate()) }.value
+            } else {
+                // Prefer a manual recheck over the same, now stale startup failure.
+                let previous = assistant.turns.reversed().lazy.compactMap { $0.diagnosis }.first {
+                    $0.target == target && $0.snapshotAtValidation != nil
+                }
+                result.varlock = previous?.snapshotAtValidation == snapshot ? previous?.result.varlock : snapshot
+            }
+            guard !Task.isCancelled, assistant.site == target, engine.sites.contains(site) else { return nil }
+        }
+        return AssistantDiagnosis(target: target, result: result, snapshotAtValidation: snapshotAtValidation)
     }
 
     func readAssistantSite(_ call: AssistantReadCall) async throws -> AssistantSiteReadResult {
@@ -368,7 +389,7 @@ public final class AppViewModel: ObservableObject {
             return AssistantSiteReadResult(providerMessage: String(decoding: try JSONEncoder().encode(inventory), as: UTF8.self))
         case .diagnoseSite:
             guard let site = engine.sites.first(where: { $0.id == call.siteID }),
-                  let diagnosis = await diagnoseAssistantSite(AssistantSite(site)) else {
+                  let diagnosis = await assistantDiagnosis(AssistantSite(site), validateEnvironment: false) else {
                 return AssistantSiteReadResult(providerMessage: "Site ID is unknown. Call list_sites to find registered sites.", isError: true)
             }
             let data = try JSONEncoder().encode(diagnosis.result)
@@ -931,7 +952,22 @@ public final class AppViewModel: ObservableObject {
     func setVarlock(_ siteID: String, enabled: Bool) {
         lastError = nil
         do {
-            try engine.updateSiteOverride(siteName: siteID) { $0.varlockEnabled = enabled ? true : nil }
+            try engine.updateSiteOverride(siteName: siteID) {
+                $0.varlockEnabled = enabled ? true : nil
+                if !enabled { $0.varlockSecrets = nil }
+            }
+            syncFromEngine()
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func setVarlockSecrets(_ siteID: String, enabled: Bool) {
+        lastError = nil
+        do {
+            try engine.updateSiteOverride(siteName: siteID) {
+                $0.varlockSecrets = enabled && $0.varlockEnabled == true ? true : nil
+            }
             syncFromEngine()
         } catch {
             lastError = error.localizedDescription

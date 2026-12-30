@@ -201,6 +201,7 @@ public enum ProjectDetector {
             https: https,
             isLinked: isLinked,
             hasHerdyToml: tomlOverride != nil,
+            varlockSecrets: uiOverride?.varlockSecrets == true,
             varlockEnabled: uiOverride?.varlockEnabled == true,
             autoStart: autoStart,
             env: env,
